@@ -79,20 +79,23 @@ export function statusLine(node: GraphNode): string {
   return node.statusText ?? STATUS_TEXT[node.status];
 }
 
-/** Kinds a namespace view brings in but never walks on from (spec E §4.7). */
+/** Kinds a namespace view brings in but never walks on from (spec E §4.7, map layouts §4.7). */
 const VIEW_STOPS: ReadonlySet<string> = new Set([
   "GatewayClass",
   "LoadBalancer",
+  "StorageClass",
+  "IngressClass",
 ]);
 
 /**
- * The links a namespace view follows: `routes` and `class` either way, a ServiceAccount to
+ * The links a namespace view follows: `routes`, `class` and `volume` either way, a ServiceAccount to
  * the bindings that bind it, and a binding to the role it grants (spec O §4.5). A binding
  * leads to none of the ServiceAccounts it binds, and a role leads nowhere.
  */
 const joins = (link: Link) =>
   link.rel === "routes" ||
   link.rel === "class" ||
+  link.rel === "volume" ||
   (link.rel === "binds" && !link.out) ||
   (link.rel === "grants" && link.out);
 
@@ -103,8 +106,10 @@ const joins = (link: Link) =>
  * own rule (spec E §4.7, O §4.5), which also brings in the cluster-scoped and load
  * balancer nodes connected to what is shown, the bindings of its ServiceAccounts and the
  * roles of its bindings. A GatewayClass or LoadBalancer is brought in but never walked on
- * from, because many objects share one. Then `viewAdditions` brings the cluster-wide
- * policies and the Argo CD objects of spec §3.3, which are never walked on from either.
+ * from, because many objects share one; so are a StorageClass and an IngressClass, and a
+ * `volume` edge joins a claim and its PersistentVolume. Then `viewAdditions` brings the
+ * controller Service of a member class, the cluster-wide policies and the Argo CD objects
+ * of spec §3.3, which are never walked on from either.
  */
 export function namespaceView(
   model: MapModel,
@@ -143,6 +148,10 @@ function viewAdditions(
   const apps = new Set<string>();
   for (const id of members) {
     for (const link of linksOf(model, id)) {
+      if (link.out && link.rel === "controller") {
+        added.add(link.other);
+        continue;
+      }
       if (link.out || members.has(link.other)) continue;
       const kind = nodeOf(model, link.other).kind;
       if (link.rel === "selects" && kind === "CiliumClusterwideNetworkPolicy") {

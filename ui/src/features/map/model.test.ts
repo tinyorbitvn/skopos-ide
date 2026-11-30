@@ -159,6 +159,45 @@ describe("namespaceView", () => {
     expect(ids).not.toContain(DEMO.account);
   });
 
+  it("brings in a bound volume, its class and the class's controller without widening", () => {
+    const nodes = [
+      gnode("Pod/a/db-0"),
+      gnode("PersistentVolumeClaim/a/data"),
+      gnode("PersistentVolume//pv-1"),
+      gnode("PersistentVolume//pv-9"),
+      gnode("StorageClass//fast"),
+      gnode("Ingress/a/web"),
+      gnode("Ingress/b/api"),
+      gnode("IngressClass//nginx"),
+      gnode("Service/ingress-nginx/controller"),
+      gnode("Service/b/other"),
+    ];
+    const model = buildModel(nodes, [
+      gedge("Pod/a/db-0", "claims", "PersistentVolumeClaim/a/data"),
+      gedge("PersistentVolumeClaim/a/data", "volume", "PersistentVolume//pv-1"),
+      gedge("PersistentVolume//pv-1", "class", "StorageClass//fast"),
+      gedge("PersistentVolume//pv-9", "class", "StorageClass//fast"),
+      gedge("Ingress/a/web", "class", "IngressClass//nginx"),
+      gedge("Ingress/b/api", "class", "IngressClass//nginx"),
+      gedge(
+        "IngressClass//nginx",
+        "controller",
+        "Service/ingress-nginx/controller",
+      ),
+      gedge("StorageClass//fast", "controller", "Service/b/other"),
+    ]);
+    const ids = namespaceView(model, new Set(["b", "ingress-nginx"]));
+    for (const id of [
+      "PersistentVolume//pv-1",
+      "StorageClass//fast",
+      "IngressClass//nginx",
+      "Service/ingress-nginx/controller",
+    ])
+      expect(ids).toContain(id);
+    expect(ids).not.toContain("PersistentVolume//pv-9");
+    expect(ids).not.toContain("Ingress/b/api");
+  });
+
   it("draws nothing when every namespace is hidden", () => {
     expect(
       namespaceView(demoModel(), new Set(["shop", "edge", "jobs"])),
