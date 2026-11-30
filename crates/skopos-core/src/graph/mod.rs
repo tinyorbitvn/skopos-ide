@@ -2,6 +2,7 @@
 //! mounts, reads, runs as and claims what. One graph per cluster, read through the watch hub.
 
 mod build;
+mod classes;
 mod extract;
 mod hub;
 mod kinds;
