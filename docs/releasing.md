@@ -267,6 +267,11 @@ runtime import), keeps the unsigned `.msix` as the workflow artifact `msix` for 
 when the repository variable `STORE_SUBMIT` is `true`, submits it with `msstore publish`. The
 Store signs the package. Pre-release tags skip the job.
 
+- Before `msstore` runs, `scripts/store-app-check.mjs` asks the submission API for the app and
+  prints its HTTP status and error code, because `msstore` reports every refusal as "Could not
+  retrieve your application". It also warns when the app has a pending draft submission:
+  `msstore publish` deletes that draft before it makes its own.
+
 - The job runs after `publish`, so its failure never affects the GitHub release. Rerun it alone
   from the run's page, but only within 7 days of the run: the `windows-app` artifact it downloads
   expires then, and a later rerun fails at download-artifact. Rerunning the whole run would rebuild

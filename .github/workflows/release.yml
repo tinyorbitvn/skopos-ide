@@ -410,8 +410,10 @@ jobs:
           for name in MSSTORE_TENANT_ID MSSTORE_SELLER_ID MSSTORE_CLIENT_ID MSSTORE_CLIENT_SECRET; do
             [ -n "${!name}" ] || { echo "::error::$name is empty in the store environment"; exit 1; }
           done
+          store_id="$(node -p "require('./crates/skopos-app/msix/store.json').storeId")"
+          # msstore hides the submission API's own answer; this prints its HTTP status and error.
+          node scripts/store-app-check.mjs "$store_id"
           msstore reconfigure --tenantId "$MSSTORE_TENANT_ID" --sellerId "$MSSTORE_SELLER_ID" \
             --clientId "$MSSTORE_CLIENT_ID" --clientSecret "$MSSTORE_CLIENT_SECRET"
-          store_id="$(node -p "require('./crates/skopos-app/msix/store.json').storeId")"
           # msstore uses its MSIX publisher only when the first argument is the .msix file.
           msstore publish "tmp/msix/SkoposIDE_${GITHUB_REF_NAME#v}_x64.msix" -id "$store_id"
