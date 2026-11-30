@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use super::classes::class_controllers;
 use super::extract::{extract, node_id, Item, Netpol, Target};
 use super::kinds::Kind;
-use super::types::{GraphEdge, GraphEvent, GraphNamespaceCount, GraphNode, GraphRel, GraphStatus};
+use super::namespaces::{namespace_records, NamespaceOverrides};
+use super::types::{GraphEdge, GraphEvent, GraphNamespace, GraphNode, GraphRel, GraphStatus};
 use crate::netpol::{Index, PolicySource};
 use crate::resources::{WatchEvent, WatchStatus};
 
@@ -176,7 +177,7 @@ impl Store {
 pub(crate) struct Built {
     pub nodes: Vec<GraphNode>,
     pub edges: Vec<GraphEdge>,
-    pub counts: Vec<GraphNamespaceCount>,
+    pub namespaces: Vec<GraphNamespace>,
     pub missing: Vec<String>,
     pub gateway_api: bool,
     /// Which published graph this is: set by `Graph::publish`, `0` until then. Subscribers
@@ -191,7 +192,7 @@ impl PartialEq for Built {
     fn eq(&self, other: &Self) -> bool {
         self.nodes == other.nodes
             && self.edges == other.edges
-            && self.counts == other.counts
+            && self.namespaces == other.namespaces
             && self.missing == other.missing
             && self.gateway_api == other.gateway_api
     }
@@ -385,7 +386,7 @@ fn follow<'a>(
 
 /// The whole graph (spec E §4.4 to §4.6, O §4.3), with the policies' `selects` edges and an
 /// Application's `manages` and `project` edges (network policies spec §3.3).
-pub(crate) fn build(store: &Store) -> Built {
+pub(crate) fn build(store: &Store, overrides: &NamespaceOverrides) -> Built {
     let mut pods_by_namespace: HashMap<&str, Vec<&Item>> = HashMap::new();
     let mut pod_owners = HashSet::new();
     for pod in store.items(Kind::Pod) {
@@ -535,18 +536,11 @@ pub(crate) fn build(store: &Store) -> Built {
         }
     }
 
-    // Cluster-scoped nodes have no namespace to count under.
-    let mut counts: BTreeMap<String, u32> = BTreeMap::new();
-    for node in nodes.values().filter(|node| !node.namespace.is_empty()) {
-        *counts.entry(node.namespace.clone()).or_default() += 1;
-    }
+    let namespaces = namespace_records(store, &nodes, &controllers, overrides);
     Built {
         nodes: nodes.into_values().collect(),
         edges: edges.into_iter().collect(),
-        counts: counts
-            .into_iter()
-            .map(|(namespace, nodes)| GraphNamespaceCount { namespace, nodes })
-            .collect(),
+        namespaces,
         missing: store.missing(),
         gateway_api: store.gateway_api(),
         generation: 0,
@@ -698,7 +692,7 @@ pub(crate) fn view(built: &Built, namespaces: Option<&[String]>) -> GraphEvent {
     GraphEvent::Snapshot {
         nodes,
         edges,
-        counts: built.counts.clone(),
+        namespaces: built.namespaces.clone(),
         missing: built.missing.clone(),
         gateway_api: built.gateway_api,
     }
@@ -710,8 +704,20 @@ mod tests {
 
     use serde_json::{json, Value};
 
+    use std::collections::BTreeSet;
+
     use super::*;
+    use crate::graph::types::{GraphNamespace, NamespaceRole, PlatformBy};
     use crate::resources::{ObjectKey, Row};
+
+    /// The `(namespace, nodes)` pairs of a build.
+    fn counts_of(built: &Built) -> Vec<(&str, u32)> {
+        built
+            .namespaces
+            .iter()
+            .map(|n| (n.namespace.as_str(), n.nodes))
+            .collect()
+    }
 
     fn row(object: &Value) -> Row {
         Row::new(object).unwrap()
@@ -741,7 +747,10 @@ mod tests {
     }
 
     fn built(objects: &[(Kind, Value)]) -> Built {
-        build(&store_of(&Kind::ALL, &[], objects))
+        build(
+            &store_of(&Kind::ALL, &[], objects),
+            &NamespaceOverrides::default(),
+        )
     }
 
     fn ids(built: &Built) -> Vec<&str> {
@@ -826,7 +835,7 @@ mod tests {
                 }],
             },
         );
-        let graph = build(&store);
+        let graph = build(&store, &NamespaceOverrides::default());
         assert!(ids(&graph).contains(&"Pod/a/p2"));
         assert!(!ids(&graph).contains(&"Pod/a/p1"));
         assert_eq!(graph.missing, ["secrets"]);
@@ -839,7 +848,7 @@ mod tests {
                 message: None,
             },
         );
-        let graph = build(&store);
+        let graph = build(&store, &NamespaceOverrides::default());
         assert!(graph.nodes.is_empty());
         assert_eq!(graph.missing, ["pods", "secrets"]);
     }
@@ -1027,14 +1036,17 @@ mod tests {
 
     #[test]
     fn a_service_is_not_blamed_when_pods_cannot_be_listed() {
-        let graph = build(&store_of(
-            &Kind::ALL,
-            &[Kind::Pod],
-            &[(
-                Kind::Service,
-                json!({ "metadata": meta("a", "web"), "spec": { "selector": { "app": "web" } } }),
-            )],
-        ));
+        let graph = build(
+            &store_of(
+                &Kind::ALL,
+                &[Kind::Pod],
+                &[(
+                    Kind::Service,
+                    json!({ "metadata": meta("a", "web"), "spec": { "selector": { "app": "web" } } }),
+                )],
+            ),
+            &NamespaceOverrides::default(),
+        );
         assert_eq!(node(&graph, "Service/a/web").status, GraphStatus::Nominal);
     }
 
@@ -1044,33 +1056,36 @@ mod tests {
             .into_iter()
             .filter(|k| *k != Kind::PersistentVolumeClaim)
             .collect();
-        let graph = build(&store_of(
-            &kinds,
-            &[Kind::Secret],
-            &[
-                (
-                    Kind::ConfigMap,
-                    json!({ "metadata": meta("a", "present"), "data": { "k": "v" } }),
-                ),
-                (Kind::ConfigMap, json!({ "metadata": meta("a", "lonely") })),
-                (
-                    Kind::Pod,
-                    json!({
-                        "metadata": meta("a", "p"),
-                        "spec": {
-                            "serviceAccountName": "web",
-                            "volumes": [
-                                { "configMap": { "name": "present" } },
-                                { "configMap": { "name": "absent" } },
-                                { "secret": { "secretName": "s" } },
-                                { "persistentVolumeClaim": { "claimName": "data" } },
-                            ],
-                            "containers": [{ "name": "app" }],
-                        },
-                    }),
-                ),
-            ],
-        ));
+        let graph = build(
+            &store_of(
+                &kinds,
+                &[Kind::Secret],
+                &[
+                    (
+                        Kind::ConfigMap,
+                        json!({ "metadata": meta("a", "present"), "data": { "k": "v" } }),
+                    ),
+                    (Kind::ConfigMap, json!({ "metadata": meta("a", "lonely") })),
+                    (
+                        Kind::Pod,
+                        json!({
+                            "metadata": meta("a", "p"),
+                            "spec": {
+                                "serviceAccountName": "web",
+                                "volumes": [
+                                    { "configMap": { "name": "present" } },
+                                    { "configMap": { "name": "absent" } },
+                                    { "secret": { "secretName": "s" } },
+                                    { "persistentVolumeClaim": { "claimName": "data" } },
+                                ],
+                                "containers": [{ "name": "app" }],
+                            },
+                        }),
+                    ),
+                ],
+            ),
+            &NamespaceOverrides::default(),
+        );
 
         let present = node(&graph, "ConfigMap/a/present");
         assert_eq!(
@@ -1206,13 +1221,7 @@ mod tests {
         assert!(graph.gateway_api);
         let in_a =
             u32::try_from(graph.nodes.iter().filter(|n| n.namespace == "a").count()).unwrap();
-        assert_eq!(
-            graph.counts,
-            [GraphNamespaceCount {
-                namespace: "a".into(),
-                nodes: in_a
-            }]
-        );
+        assert_eq!(counts_of(&graph), [("a", in_a)]);
     }
 
     #[test]
@@ -1251,25 +1260,95 @@ mod tests {
     }
 
     #[test]
-    fn counts_cover_every_namespace_by_name() {
+    fn namespaces_cover_every_namespace_by_name() {
         let graph = built(&[
             (Kind::Deployment, json!({ "metadata": meta("b", "x") })),
             (Kind::Deployment, json!({ "metadata": meta("a", "y") })),
             (Kind::Deployment, json!({ "metadata": meta("a", "z") })),
             (Kind::GatewayClass, json!({ "metadata": { "name": "cls" } })),
         ]);
+        assert_eq!(counts_of(&graph), [("a", 2), ("b", 1)]);
+    }
+
+    fn record<'a>(built: &'a Built, namespace: &str) -> &'a GraphNamespace {
+        built
+            .namespaces
+            .iter()
+            .find(|n| n.namespace == namespace)
+            .unwrap_or_else(|| panic!("no record of {namespace}"))
+    }
+
+    #[test]
+    fn namespaces_carry_their_role_and_the_applications_that_deploy_into_them() {
+        let graph = built(&[
+            ingress_class("nginx", false),
+            ingress("shop", "web", Some("nginx"), Some("10.0.0.9")),
+            balancer_service("edge", "controller", "10.0.0.9"),
+            // Its own class: a class's addresses are pooled, so sharing `nginx` would give it two
+            // matching Services and no controller at all.
+            ingress_class("mesh-class", false),
+            ingress("mesh", "gw", Some("mesh-class"), Some("10.0.0.7")),
+            balancer_service("mesh", "data-plane", "10.0.0.7"),
+            (
+                Kind::Deployment,
+                json!({ "metadata": meta("kube-system", "coredns") }),
+            ),
+            (
+                Kind::Application,
+                json!({ "metadata": meta("argocd", "shop"), "spec": { "destination": { "server": "https://kubernetes.default.svc", "namespace": "shop" } } }),
+            ),
+            (
+                Kind::Application,
+                json!({ "metadata": meta("argocd", "shop-extras"), "spec": { "destination": { "name": "in-cluster", "namespace": "shop" } } }),
+            ),
+        ]);
+        let shop = record(&graph, "shop");
         assert_eq!(
-            graph.counts,
-            [
-                GraphNamespaceCount {
-                    namespace: "a".into(),
-                    nodes: 2
-                },
-                GraphNamespaceCount {
-                    namespace: "b".into(),
-                    nodes: 1
-                },
-            ]
+            (shop.role, shop.platform_by),
+            (NamespaceRole::Application, None)
+        );
+        assert_eq!(
+            shop.deployed_by,
+            ["Application/argocd/shop", "Application/argocd/shop-extras"]
+        );
+        assert_eq!(
+            record(&graph, "edge").platform_by,
+            Some(PlatformBy::Controller)
+        );
+        assert_eq!(
+            (
+                record(&graph, "mesh").role,
+                record(&graph, "mesh").platform_by
+            ),
+            (NamespaceRole::Application, None),
+            "a controller beside its own class's Ingress stays an application namespace"
+        );
+        assert_eq!(
+            record(&graph, "kube-system").platform_by,
+            Some(PlatformBy::BuiltIn)
+        );
+        assert_eq!(
+            record(&graph, "argocd").platform_by,
+            Some(PlatformBy::BuiltIn)
+        );
+        assert!(graph.namespaces.iter().all(|n| !n.namespace.is_empty()));
+        assert!(graph
+            .namespaces
+            .windows(2)
+            .all(|w| w[0].namespace < w[1].namespace));
+    }
+
+    #[test]
+    fn settings_override_the_role_in_a_build() {
+        let objects = [(Kind::Deployment, json!({ "metadata": meta("tools", "ci") }))];
+        let overrides = NamespaceOverrides {
+            platform: ["tools".to_owned()].into(),
+            application: BTreeSet::new(),
+        };
+        let graph = build(&store_of(&Kind::ALL, &[], &objects), &overrides);
+        assert_eq!(
+            record(&graph, "tools").platform_by,
+            Some(PlatformBy::Setting)
         );
     }
 
@@ -1377,7 +1456,7 @@ mod tests {
         assert!(edges.contains(&("HTTPRoute/b/rb", "Service/b/svc-b")));
         assert!(!edges.contains(&("Service/b/svc-b", "Pod/b/pb")));
         let GraphEvent::Snapshot {
-            counts,
+            namespaces,
             missing,
             gateway_api,
             ..
@@ -1385,7 +1464,10 @@ mod tests {
         else {
             unreachable!()
         };
-        assert_eq!(counts, &graph.counts, "counts describe the whole graph");
+        assert_eq!(
+            namespaces, &graph.namespaces,
+            "namespaces describe the whole graph"
+        );
         assert_eq!((missing.len(), *gateway_api), (0, true));
 
         let GraphEvent::Snapshot { nodes, edges, .. } = view(&graph, None) else {
@@ -1397,10 +1479,10 @@ mod tests {
             let event = view(&graph, Some(filter.as_slice()));
             let (nodes, edges) = snapshot_ids(&event);
             assert!(nodes.is_empty() && edges.is_empty(), "{filter:?}");
-            let GraphEvent::Snapshot { counts, .. } = &event else {
+            let GraphEvent::Snapshot { namespaces, .. } = &event else {
                 unreachable!()
             };
-            assert_eq!(counts, &graph.counts);
+            assert_eq!(namespaces, &graph.namespaces);
         }
     }
 
@@ -1461,7 +1543,7 @@ mod tests {
         ]);
         assert!(graph.nodes.is_empty(), "{:?}", ids(&graph));
         assert!(graph.edges.is_empty());
-        assert!(graph.counts.is_empty());
+        assert!(graph.namespaces.is_empty());
     }
 
     /// A Pod in `namespace` that runs as ServiceAccount `web`.
@@ -1549,11 +1631,8 @@ mod tests {
             ]
         );
         assert_eq!(
-            graph.counts,
-            [GraphNamespaceCount {
-                namespace: "a".into(),
-                nodes: 5
-            }],
+            counts_of(&graph),
+            [("a", 5)],
             "the Deployment, Pod, ServiceAccount, RoleBinding and Role, not the cluster-scoped ones"
         );
     }
@@ -1584,28 +1663,31 @@ mod tests {
 
     #[test]
     fn a_granted_role_that_does_not_exist_is_marked_as_any_absent_object() {
-        let graph = build(&store_of(
-            &Kind::ALL,
-            &[Kind::ClusterRole],
-            &[
-                runs_as_web("a", "p"),
-                account("a", "web"),
-                binding(
-                    Kind::RoleBinding,
-                    "a",
-                    "gone",
-                    ("Role", "gone"),
-                    &[("a", "web")],
-                ),
-                binding(
-                    Kind::ClusterRoleBinding,
-                    "",
-                    "edit",
-                    ("ClusterRole", "edit"),
-                    &[("a", "web")],
-                ),
-            ],
-        ));
+        let graph = build(
+            &store_of(
+                &Kind::ALL,
+                &[Kind::ClusterRole],
+                &[
+                    runs_as_web("a", "p"),
+                    account("a", "web"),
+                    binding(
+                        Kind::RoleBinding,
+                        "a",
+                        "gone",
+                        ("Role", "gone"),
+                        &[("a", "web")],
+                    ),
+                    binding(
+                        Kind::ClusterRoleBinding,
+                        "",
+                        "edit",
+                        ("ClusterRole", "edit"),
+                        &[("a", "web")],
+                    ),
+                ],
+            ),
+            &NamespaceOverrides::default(),
+        );
         let gone = node(&graph, "Role/a/gone");
         assert_eq!(
             (gone.status, gone.status_text.as_deref()),
@@ -1682,7 +1764,10 @@ mod tests {
             ),
             role(Kind::ClusterRole, "", "view"),
         ];
-        let listed = build(&store_of(&Kind::ALL, &[], &objects));
+        let listed = build(
+            &store_of(&Kind::ALL, &[], &objects),
+            &NamespaceOverrides::default(),
+        );
         let mut arrived = Store::new(&Kind::ALL);
         for kind in Kind::ALL.iter().rev() {
             arrived.apply(*kind, WatchEvent::Snapshot { items: vec![] });
@@ -1692,7 +1777,7 @@ mod tests {
             let deletes = vec![];
             arrived.apply(*kind, WatchEvent::Batch { upserts, deletes });
         }
-        assert_eq!(build(&arrived), listed);
+        assert_eq!(build(&arrived, &NamespaceOverrides::default()), listed);
         assert_eq!(
             ids(&listed),
             [
@@ -1836,7 +1921,7 @@ mod tests {
         }
         let store = store_of(&Kind::ALL, &[], &objects);
         let started = Instant::now();
-        let graph = build(&store);
+        let graph = build(&store, &NamespaceOverrides::default());
         let took = started.elapsed();
         assert_eq!(
             graph
@@ -1928,13 +2013,7 @@ mod tests {
             ),
         ]);
         assert_eq!(ids(&built), ["Pod/a/web", "ServiceAccount/a/web"]);
-        assert_eq!(
-            built.counts,
-            [GraphNamespaceCount {
-                namespace: "a".into(),
-                nodes: 2
-            }]
-        );
+        assert_eq!(counts_of(&built), [("a", 2)]);
     }
 
     /// A policy object of `kind`; `namespace` is "" for a cluster-wide one.
@@ -2055,7 +2134,10 @@ mod tests {
             );
         }
 
-        let unknown = build(&store_of(&Kind::ALL, &[Kind::Pod], &objects));
+        let unknown = build(
+            &store_of(&Kind::ALL, &[Kind::Pod], &objects),
+            &NamespaceOverrides::default(),
+        );
         for id in ["NetworkPolicy/a/nothing", "NetworkPolicy/b/empty-namespace"] {
             assert_eq!(
                 status_of(&unknown, id),
@@ -2144,13 +2226,8 @@ mod tests {
                 GraphRel::Selects
             )]
         );
-        let counts: Vec<_> = built
-            .counts
-            .iter()
-            .map(|c| (c.namespace.as_str(), c.nodes))
-            .collect();
         assert_eq!(
-            counts,
+            counts_of(&built),
             [("a", 2), ("b", 2)],
             "a Pod and its ServiceAccount each"
         );
@@ -2234,7 +2311,10 @@ mod tests {
             .into_iter()
             .filter(|kind| !kind.is_gateway_api())
             .collect();
-        let built = build(&store_of(&kinds, &[], &objects));
+        let built = build(
+            &store_of(&kinds, &[], &objects),
+            &NamespaceOverrides::default(),
+        );
 
         assert_eq!(
             ids(&built),
@@ -2516,11 +2596,14 @@ mod tests {
             ),
         ];
         // Forbidden: the volume is a node without "Not found", and the claim keeps its fact.
-        let forbidden = build(&store_of(
-            &Kind::ALL,
-            &[Kind::PersistentVolume, Kind::StorageClass],
-            &objects,
-        ));
+        let forbidden = build(
+            &store_of(
+                &Kind::ALL,
+                &[Kind::PersistentVolume, Kind::StorageClass],
+                &objects,
+            ),
+            &NamespaceOverrides::default(),
+        );
         let pv = node(&forbidden, "PersistentVolume//pv-1");
         assert_eq!(
             (pv.status, pv.status_text.as_deref()),
@@ -2532,11 +2615,10 @@ mod tests {
         assert!(forbidden.missing.contains(&"persistentvolumes".to_owned()));
         assert!(!ids(&forbidden).contains(&"StorageClass//fast"));
         // Not served (a fake or a trimmed discovery): no node and no edge for the volume.
-        let unserved = build(&store_of(
-            &[Kind::Pod, Kind::PersistentVolumeClaim],
-            &[],
-            &objects,
-        ));
+        let unserved = build(
+            &store_of(&[Kind::Pod, Kind::PersistentVolumeClaim], &[], &objects),
+            &NamespaceOverrides::default(),
+        );
         assert!(!ids(&unserved).contains(&"PersistentVolume//pv-1"));
         assert!(unserved.edges.iter().all(|e| e.rel != GraphRel::Volume));
     }

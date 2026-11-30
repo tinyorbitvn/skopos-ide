@@ -77,7 +77,7 @@ mod tests {
             GraphEvent::Snapshot {
                 nodes: Vec::new(),
                 edges: Vec::new(),
-                counts: Vec::new(),
+                namespaces: Vec::new(),
                 missing: vec!["gateways".to_owned()],
                 gateway_api: true,
             },

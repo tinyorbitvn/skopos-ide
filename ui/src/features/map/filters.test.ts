@@ -4,6 +4,7 @@ import {
   demoGraph,
   gedge,
   gnode,
+  ns,
   policyArgoGraph,
 } from "../../test/graph";
 import {
@@ -148,11 +149,7 @@ describe("the view and the drawn model", () => {
   it("the whole graph counts the namespaces' nodes and the cluster-scoped ones", () => {
     const model = demoModel();
     expect(
-      graphTotal(model, [
-        { namespace: "edge", nodes: 1 },
-        { namespace: "jobs", nodes: 4 },
-        { namespace: "shop", nodes: 14 },
-      ]),
+      graphTotal(model, [ns("edge", 1), ns("jobs", 4), ns("shop", 14)]),
     ).toBe(22);
   });
 });

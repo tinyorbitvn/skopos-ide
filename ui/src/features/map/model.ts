@@ -1,5 +1,5 @@
 import type { GraphEdge } from "../../ipc/generated/GraphEdge";
-import type { GraphNamespaceCount } from "../../ipc/generated/GraphNamespaceCount";
+import type { GraphNamespace } from "../../ipc/generated/GraphNamespace";
 import type { GraphNode } from "../../ipc/generated/GraphNode";
 import type { GraphRel } from "../../ipc/generated/GraphRel";
 import { NAV_SECTIONS, pluralKind } from "../../kinds/nav";
@@ -181,7 +181,7 @@ export function levelSort(model: MapModel, ids: readonly string[]): string[] {
 }
 
 /** The namespaces with a chip: every entry of `counts` but cluster scope, by name. */
-export function chipNamespaces(counts: GraphNamespaceCount[]): string[] {
+export function chipNamespaces(counts: GraphNamespace[]): string[] {
   return counts
     .map((c) => c.namespace)
     .filter((ns) => ns !== "")
@@ -198,7 +198,7 @@ export function subscribedNamespaces(
 }
 
 /** How many nodes the whole graph holds, by its counts. */
-function totalNodes(counts: GraphNamespaceCount[]): number {
+function totalNodes(counts: GraphNamespace[]): number {
   return counts.reduce((sum, c) => sum + c.nodes, 0);
 }
 
@@ -209,7 +209,7 @@ function totalNodes(counts: GraphNamespaceCount[]): number {
  */
 export function countsFirst(
   savedHidden: readonly string[] | null,
-  counts: GraphNamespaceCount[] | null,
+  counts: GraphNamespace[] | null,
 ): boolean {
   if (savedHidden === null) {
     return counts === null || totalNodes(counts) > MAX_NODES;
@@ -224,7 +224,7 @@ export function countsFirst(
  */
 export function graphFilter(
   savedHidden: readonly string[] | null,
-  counts: GraphNamespaceCount[] | null,
+  counts: GraphNamespace[] | null,
 ): string[] | null {
   if (countsFirst(savedHidden, counts)) return [];
   if (savedHidden === null || counts === null) return null;
@@ -237,7 +237,7 @@ export function graphFilter(
  * nodes, else the first namespace by name (spec E §9.2).
  */
 export function autoHidden(
-  counts: GraphNamespaceCount[],
+  counts: GraphNamespace[],
   defaultNamespace: string | null,
 ): string[] | null {
   if (totalNodes(counts) <= MAX_NODES) return null;

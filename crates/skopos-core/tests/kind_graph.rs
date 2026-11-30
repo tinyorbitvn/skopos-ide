@@ -18,9 +18,7 @@ use kube::{Api, Client};
 use serde_json::{json, Value};
 use skopos_core::app_core::AppCore;
 use skopos_core::cluster::ConnectionState;
-use skopos_core::graph::{
-    GraphEdge, GraphEvent, GraphNamespaceCount, GraphNode, GraphRel, GraphStatus,
-};
+use skopos_core::graph::{GraphEdge, GraphEvent, GraphNamespace, GraphNode, GraphRel, GraphStatus};
 use skopos_core::kubeconfig::ClusterId;
 use skopos_core::paths::AppPaths;
 use support::{connected_kind, in_namespace};
@@ -579,7 +577,7 @@ fn id(kind: &str, name: &str) -> String {
 struct Snapshot {
     nodes: Vec<GraphNode>,
     edges: Vec<GraphEdge>,
-    counts: Vec<GraphNamespaceCount>,
+    namespaces: Vec<GraphNamespace>,
     missing: Vec<String>,
     gateway_api: bool,
     json: String,
@@ -650,7 +648,7 @@ impl Map {
             let GraphEvent::Snapshot {
                 nodes,
                 edges,
-                counts,
+                namespaces,
                 missing,
                 gateway_api,
             } = event
@@ -660,7 +658,7 @@ impl Map {
             let snapshot = Snapshot {
                 nodes,
                 edges,
-                counts,
+                namespaces,
                 missing,
                 gateway_api,
                 json,
@@ -743,7 +741,7 @@ async fn the_graph_of_the_e2e_fixture() {
             "eleven in the namespace and the GatewayClass"
         );
         let counted = ready
-            .counts
+            .namespaces
             .iter()
             .find(|c| c.namespace == NAMESPACE)
             .map(|c| c.nodes);
@@ -852,7 +850,7 @@ async fn the_access_chain_of_a_service_account() {
             "the built-in view collects the aggregate-to-view roles"
         );
         let counted = chain
-            .counts
+            .namespaces
             .iter()
             .find(|c| c.namespace == NAMESPACE)
             .map(|c| c.nodes);

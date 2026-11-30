@@ -8,9 +8,7 @@ use serde_json::{json, Value};
 use skopos_core::app_core::AppCore;
 use skopos_core::cluster::ConnectionState;
 use skopos_core::error::ErrorCode;
-use skopos_core::graph::{
-    GraphEdge, GraphEvent, GraphNamespaceCount, GraphNode, GraphRel, GraphStatus,
-};
+use skopos_core::graph::{GraphEdge, GraphEvent, GraphNamespace, GraphNode, GraphRel, GraphStatus};
 use skopos_core::kubeconfig::ClusterId;
 use skopos_core::paths::AppPaths;
 use skopos_fakekube::{DenyRule, FakeKube, FakeKubeConfig, FakeResource};
@@ -188,7 +186,7 @@ async fn eventually(what: &str, done: impl Fn() -> bool) {
 struct Snapshot {
     nodes: Vec<GraphNode>,
     edges: Vec<GraphEdge>,
-    counts: Vec<GraphNamespaceCount>,
+    namespaces: Vec<GraphNamespace>,
     missing: Vec<String>,
     gateway_api: bool,
     /// The event as it crosses to the interface.
@@ -215,7 +213,7 @@ impl Snapshot {
     }
 
     fn counts(&self) -> Vec<(&str, u32)> {
-        self.counts
+        self.namespaces
             .iter()
             .map(|c| (c.namespace.as_str(), c.nodes))
             .collect()
@@ -232,13 +230,13 @@ fn into_snapshot(event: Option<Arc<GraphEvent>>) -> Snapshot {
         GraphEvent::Snapshot {
             nodes,
             edges,
-            counts,
+            namespaces,
             missing,
             gateway_api,
         } => Snapshot {
             nodes,
             edges,
-            counts,
+            namespaces,
             missing,
             gateway_api,
             json,

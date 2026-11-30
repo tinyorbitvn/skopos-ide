@@ -5,6 +5,7 @@ import {
   demoGraph,
   gedge,
   gnode,
+  ns,
   POLICY,
   policyArgoGraph,
   RBAC,
@@ -191,10 +192,10 @@ describe("levels", () => {
 
 describe("namespaces", () => {
   const counts = [
-    { namespace: "shop", nodes: 900 },
-    { namespace: "argo", nodes: 400 },
-    { namespace: "default", nodes: 0 },
-    { namespace: "jobs", nodes: 300 },
+    ns("shop", 900),
+    ns("argo", 400),
+    ns("default", 0),
+    ns("jobs", 300),
   ];
 
   it("gives a chip to each namespace, by name", () => {
@@ -211,7 +212,7 @@ describe("namespaces", () => {
 
   it("hides nothing up to 1,500 nodes", () => {
     expect(MAX_NODES).toBe(1500);
-    expect(autoHidden([{ namespace: "shop", nodes: 1500 }], null)).toBeNull();
+    expect(autoHidden([ns("shop", 1500)], null)).toBeNull();
   });
 
   it("keeps the default namespace when it has nodes", () => {
@@ -224,11 +225,7 @@ describe("namespaces", () => {
   });
 
   describe("what the map asks for", () => {
-    const small = [
-      { namespace: "", nodes: 4 },
-      { namespace: "jobs", nodes: 300 },
-      { namespace: "shop", nodes: 1196 },
-    ];
+    const small = [ns("", 4), ns("jobs", 300), ns("shop", 1196)];
 
     it("is the counts alone until it knows them, unless nothing is hidden", () => {
       expect(graphFilter(null, null)).toEqual([]);

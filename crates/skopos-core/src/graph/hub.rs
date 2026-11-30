@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 use super::build::{build, view, Built, Store};
 use super::kinds::served_kinds;
 use super::types::GraphEvent;
+use super::NamespaceOverrides;
 use crate::app_core::AppCore;
 use crate::cluster::ConnectionState;
 use crate::error::{CoreResult, ErrorCode, IpcError};
@@ -323,6 +324,7 @@ async fn build_loop(
         streams.push(events.boxed());
     }
     let mut events = stream::select_all(streams);
+    let overrides = NamespaceOverrides::default();
     let mut open = true;
     let mut dirty = true;
     let mut next_build = Instant::now();
@@ -333,7 +335,7 @@ async fn build_loop(
             biased;
             () = graph.token.cancelled() => return Ok(()),
             () = tokio::time::sleep_until(next_build), if due => {
-                graph.publish(build(&store));
+                graph.publish(build(&store, &overrides));
                 dirty = false;
                 next_build = Instant::now() + interval;
             }
@@ -498,7 +500,7 @@ mod tests {
         Built {
             nodes,
             edges: Vec::new(),
-            counts: Vec::new(),
+            namespaces: Vec::new(),
             missing: Vec::new(),
             gateway_api: false,
             generation: 0,

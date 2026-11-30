@@ -9,7 +9,7 @@ import {
 import type { ApiResourceInfo } from "../ipc/generated/ApiResourceInfo";
 import type { GraphEdge } from "../ipc/generated/GraphEdge";
 import type { GraphEvent } from "../ipc/generated/GraphEvent";
-import type { GraphNamespaceCount } from "../ipc/generated/GraphNamespaceCount";
+import type { GraphNamespace } from "../ipc/generated/GraphNamespace";
 import type { GraphNode } from "../ipc/generated/GraphNode";
 import type { GraphRel } from "../ipc/generated/GraphRel";
 import { type Backend, flush, mockBackend } from "./ipc";
@@ -74,8 +74,19 @@ export function gedge(from: string, rel: GraphRel, to: string): GraphEdge {
   return { from, rel, to };
 }
 
+/** A namespace record of the kind the backend sends: an application namespace, no deployer. */
+export function ns(namespace: string, nodes: number): GraphNamespace {
+  return {
+    namespace,
+    nodes,
+    role: "application",
+    platformBy: null,
+    deployedBy: [],
+  };
+}
+
 /** Node counts per namespace, as the backend sends them: cluster scope left out. */
-export function countsOf(nodes: GraphNode[]): GraphNamespaceCount[] {
+export function countsOf(nodes: GraphNode[]): GraphNamespace[] {
   const counts = new Map<string, number>();
   for (const n of nodes) {
     if (n.namespace !== "") {
@@ -84,7 +95,7 @@ export function countsOf(nodes: GraphNode[]): GraphNamespaceCount[] {
   }
   return [...counts.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([namespace, count]) => ({ namespace, nodes: count }));
+    .map(([namespace, count]) => ns(namespace, count));
 }
 
 export function snapshotOf(
@@ -96,7 +107,7 @@ export function snapshotOf(
     type: "snapshot",
     nodes,
     edges,
-    counts: countsOf(nodes),
+    namespaces: countsOf(nodes),
     missing: [],
     gatewayApi: true,
     ...over,

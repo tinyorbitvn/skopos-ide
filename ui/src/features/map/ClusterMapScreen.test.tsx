@@ -17,6 +17,7 @@ import {
   type GraphBackend,
   gnode,
   graphBackend,
+  ns,
   type SnapshotEvent,
   servedResource,
   snapshotOf,
@@ -203,11 +204,7 @@ describe("ClusterMapScreen", () => {
     await show({}, "jobs");
     await g.send(
       demoSnapshot({
-        counts: [
-          { namespace: "edge", nodes: 1 },
-          { namespace: "jobs", nodes: 600 },
-          { namespace: "shop", nodes: 1000 },
-        ],
+        namespaces: [ns("edge", 1), ns("jobs", 600), ns("shop", 1000)],
       }),
     );
     await act(flush);
@@ -222,10 +219,7 @@ describe("ClusterMapScreen", () => {
     await show({}, "default");
     await g.send(
       demoSnapshot({
-        counts: [
-          { namespace: "edge", nodes: 1 },
-          { namespace: "shop", nodes: 1600 },
-        ],
+        namespaces: [ns("edge", 1), ns("shop", 1600)],
       }),
     );
     await act(flush);
