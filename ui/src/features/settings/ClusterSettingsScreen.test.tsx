@@ -199,7 +199,8 @@ async function save(): Promise<void> {
 /** The settings of the first save. */
 function savedPayload(backend: Backend): ClusterSettings | undefined {
   return backend.callsTo("cluster_settings_set")[0]?.settings as
-    ClusterSettings | undefined;
+    | ClusterSettings
+    | undefined;
 }
 
 test("the head says what the kubeconfig runs and that TLS is not verified", async () => {
