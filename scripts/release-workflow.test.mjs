@@ -394,3 +394,22 @@ test("the store job submits only when STORE_SUBMIT is true, with secrets in env 
     assert.match(line, /^ {10}(MSSTORE_[A-Z_]+): \$\{\{ secrets\.\1 \}\}$/);
   }
 });
+
+test("the store job names an empty Store secret before it signs in", () => {
+  const store = job("store");
+  const check = store.indexOf('[ -n "${!name}" ]');
+  assert.ok(check > 0, "no empty-secret check");
+  assert.ok(check < store.indexOf("msstore reconfigure"), "the check must run before reconfigure");
+  for (const name of ["MSSTORE_TENANT_ID", "MSSTORE_SELLER_ID", "MSSTORE_CLIENT_ID", "MSSTORE_CLIENT_SECRET"]) {
+    assert.match(store, new RegExp(`for name in [A-Z_ ]*\\b${name}\\b`));
+  }
+});
+
+test("the store job pins the Store CLI and publishes the MSIX file itself", () => {
+  const store = job("store");
+  // The action puts the version verbatim into releases/download/<version>/, so it needs the tag's "v".
+  assert.match(store, /- name: Install the Store CLI\n {8}if: vars\.STORE_SUBMIT == 'true'\n {8}uses: [^\n]+\n {8}with:\n(?: {10}#[^\n]*\n)* {10}version: v\d+\.\d+\.\d+\n/);
+  // msstore picks its MSIX publisher only when the first argument is the .msix file; -i takes a folder.
+  assert.match(store, /^ {10}msstore publish "tmp\/msix\/SkoposIDE_\$\{GITHUB_REF_NAME#v\}_x64\.msix" -id "\$store_id"$/m);
+  assert.doesNotMatch(store, /msstore publish .* -i /);
+});
