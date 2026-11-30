@@ -18,7 +18,10 @@ use kube::{Api, Client};
 use serde_json::{json, Value};
 use skopos_core::app_core::AppCore;
 use skopos_core::cluster::ConnectionState;
-use skopos_core::graph::{GraphEdge, GraphEvent, GraphNamespace, GraphNode, GraphRel, GraphStatus};
+use skopos_core::graph::{
+    GraphEdge, GraphEvent, GraphNamespace, GraphNode, GraphRel, GraphStatus, NamespaceRole,
+    PlatformBy,
+};
 use skopos_core::kubeconfig::ClusterId;
 use skopos_core::paths::AppPaths;
 use support::{connected_kind, in_namespace};
@@ -334,6 +337,17 @@ fn gateway_classes(client: &Client) -> Api<DynamicObject> {
     api(client, GATEWAY, "GatewayClass", "gatewayclasses", false)
 }
 
+fn ingress_classes(client: &Client) -> Api<DynamicObject> {
+    versioned_api(
+        client,
+        "networking.k8s.io",
+        "v1",
+        "IngressClass",
+        "ingressclasses",
+        false,
+    )
+}
+
 fn cluster_role_bindings(client: &Client) -> Api<DynamicObject> {
     api(
         client,
@@ -562,6 +576,9 @@ where
     let _ = gateway_classes(client)
         .delete(NAMESPACE, &DeleteParams::default())
         .await;
+    let _ = ingress_classes(client)
+        .delete(NAMESPACE, &DeleteParams::default())
+        .await;
     let _ = cluster_role_bindings(client)
         .delete(VIEW_BINDING, &DeleteParams::default())
         .await;
@@ -685,6 +702,116 @@ fn fact<'a>(snapshot: &'a Snapshot, id: &str, label: &str) -> Option<&'a str> {
         .map(|(_, value)| value.as_str())
 }
 
+/// Map layouts spec §4.10: a claim bound by kind's `standard` class (WaitForFirstConsumer, so
+/// it binds once the Deployment's Pod uses it), an autoscaler on that Deployment, an
+/// IngressClass and an Ingress with a TLS Secret. The Deployment is this test's own, so no
+/// count another test asserts changes.
+#[tokio::test]
+#[ignore = "needs the skopos-e2e kind cluster"]
+async fn the_storage_autoscaling_and_classes_of_a_namespace() {
+    install_gateway_api();
+    let (core, cluster, _root) = connected().await;
+    let client = core.cluster_client(&cluster).unwrap();
+    with_fixture(&client, async {
+        apply(
+            &ingress_classes(&client),
+            json!({
+                "apiVersion": "networking.k8s.io/v1",
+                "kind": "IngressClass",
+                "metadata": { "name": NAMESPACE },
+                "spec": { "controller": "example.com/skopos-test" },
+            }),
+        )
+        .await;
+        let objects = [
+            ("", "v1", "Secret", "secrets", json!({
+                "apiVersion": "v1", "kind": "Secret",
+                "metadata": { "name": "store-tls", "namespace": NAMESPACE },
+                "type": "Opaque", "data": { "note": "c3RvcmU=" },
+            })),
+            ("", "v1", "PersistentVolumeClaim", "persistentvolumeclaims", json!({
+                "apiVersion": "v1", "kind": "PersistentVolumeClaim",
+                "metadata": { "name": "store-data", "namespace": NAMESPACE },
+                "spec": { "storageClassName": "standard", "accessModes": ["ReadWriteOnce"], "resources": { "requests": { "storage": "1Mi" } } },
+            })),
+            ("apps", "v1", "Deployment", "deployments", json!({
+                "apiVersion": "apps/v1", "kind": "Deployment",
+                "metadata": { "name": "store", "namespace": NAMESPACE },
+                "spec": {
+                    "replicas": 1,
+                    "selector": { "matchLabels": { "app": "store" } },
+                    "template": {
+                        "metadata": { "labels": { "app": "store" } },
+                        "spec": {
+                            "terminationGracePeriodSeconds": 0,
+                            "containers": [{
+                                "name": "app", "image": "registry.k8s.io/pause:3.10",
+                                "resources": { "requests": { "cpu": "10m" } },
+                                "volumeMounts": [{ "name": "data", "mountPath": "/data" }],
+                            }],
+                            "volumes": [{ "name": "data", "persistentVolumeClaim": { "claimName": "store-data" } }],
+                        },
+                    },
+                },
+            })),
+            ("autoscaling", "v2", "HorizontalPodAutoscaler", "horizontalpodautoscalers", json!({
+                "apiVersion": "autoscaling/v2", "kind": "HorizontalPodAutoscaler",
+                "metadata": { "name": "store", "namespace": NAMESPACE },
+                "spec": {
+                    "scaleTargetRef": { "apiVersion": "apps/v1", "kind": "Deployment", "name": "store" },
+                    "minReplicas": 1, "maxReplicas": 2,
+                    "metrics": [{ "type": "Resource", "resource": { "name": "cpu", "target": { "type": "Utilization", "averageUtilization": 80 } } }],
+                },
+            })),
+            ("networking.k8s.io", "v1", "Ingress", "ingresses", json!({
+                "apiVersion": "networking.k8s.io/v1", "kind": "Ingress",
+                "metadata": { "name": "store", "namespace": NAMESPACE },
+                "spec": {
+                    "ingressClassName": NAMESPACE,
+                    "tls": [{ "secretName": "store-tls", "hosts": ["store.example.com"] }],
+                    "rules": [{ "host": "store.example.com", "http": { "paths": [{ "path": "/", "pathType": "Prefix", "backend": { "service": { "name": "web", "port": { "number": 80 } } } }] } }],
+                },
+            })),
+        ];
+        for (group, version, kind, plural, object) in objects {
+            apply(&versioned_api(&client, group, version, kind, plural, true), object).await;
+        }
+        let claim = id("PersistentVolumeClaim", "store-data");
+        let mut map = Map::start(&core, &cluster);
+        let ready = map
+            .until("the claim to bind and every link to show", |s| {
+                let volume = s.edges.iter().find(|e| e.from == claim && e.rel == GraphRel::Volume);
+                volume.is_some_and(|v| s.has_edge(&v.to, "StorageClass//standard", GraphRel::Class))
+                    && s.has_edge(&id("HorizontalPodAutoscaler", "store"), &id("Deployment", "store"), GraphRel::Scales)
+                    && s.has_edge(&id("Ingress", "store"), &format!("IngressClass//{NAMESPACE}"), GraphRel::Class)
+                    && s.has_edge(&id("Ingress", "store"), &id("Secret", "store-tls"), GraphRel::Tls)
+            })
+            .await;
+        let volume = ready
+            .edges
+            .iter()
+            .find(|e| e.from == claim && e.rel == GraphRel::Volume)
+            .map(|e| e.to.clone())
+            .unwrap();
+        assert_eq!(fact(&ready, &volume, "Claim"), Some(format!("{NAMESPACE}/store-data").as_str()));
+        assert_eq!(fact(&ready, &id("HorizontalPodAutoscaler", "store"), "Target"), Some("Deployment store"));
+        assert_eq!(
+            fact(&ready, "StorageClass//standard", "Provisioner"),
+            Some("rancher.io/local-path")
+        );
+        let role = |namespace: &str| {
+            ready
+                .namespaces
+                .iter()
+                .find(|n| n.namespace == namespace)
+                .map(|n| (n.role, n.platform_by))
+        };
+        assert_eq!(role("local-path-storage"), Some((NamespaceRole::Platform, Some(PlatformBy::BuiltIn))));
+        assert_eq!(role(NAMESPACE), Some((NamespaceRole::Application, None)));
+    })
+    .await;
+}
+
 #[tokio::test]
 #[ignore = "needs the skopos-e2e kind cluster"]
 async fn the_graph_of_the_e2e_fixture() {
@@ -699,9 +826,22 @@ async fn the_graph_of_the_e2e_fixture() {
                     s.find(node)
                         .is_some_and(|n| n.status == GraphStatus::Nominal)
                 };
-                nominal(&id("Deployment", "web")) && nominal(&id("Service", "web"))
+                nominal(&id("Deployment", "web"))
+                    && nominal(&id("Service", "web"))
+                    && s.edges.iter().any(|e| {
+                        e.from == id("PersistentVolumeClaim", "web-data")
+                            && e.rel == GraphRel::Volume
+                    })
             })
             .await;
+        let volume = ready
+            .edges
+            .iter()
+            .find(|e| {
+                e.from == id("PersistentVolumeClaim", "web-data") && e.rel == GraphRel::Volume
+            })
+            .map(|e| e.to.clone())
+            .unwrap();
 
         let replica_set = ready.only("ReplicaSet").id.clone();
         let pod = ready.only("Pod").id.clone();
@@ -730,6 +870,16 @@ async fn the_graph_of_the_e2e_fixture() {
             ),
             (pod.clone(), id("Secret", "web-secret"), GraphRel::Env),
             (pod.clone(), id("ServiceAccount", "web"), GraphRel::RunsAs),
+            (
+                id("PersistentVolumeClaim", "web-data"),
+                volume.clone(),
+                GraphRel::Volume,
+            ),
+            (
+                volume.clone(),
+                "StorageClass//standard".to_owned(),
+                GraphRel::Class,
+            ),
         ];
         for (from, to, rel) in &expected {
             assert!(ready.has_edge(from, to, *rel), "{from} {rel:?} {to}");
@@ -737,8 +887,8 @@ async fn the_graph_of_the_e2e_fixture() {
         assert_eq!(ready.edges.len(), expected.len(), "{:?}", ready.edges);
         assert_eq!(
             ready.nodes.len(),
-            12,
-            "eleven in the namespace and the GatewayClass"
+            14,
+            "eleven in the namespace, the GatewayClass, the claim's volume and its StorageClass"
         );
         let counted = ready
             .namespaces
