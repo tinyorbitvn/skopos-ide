@@ -45,15 +45,17 @@ export function rfc3339(date) {
 /**
  * latest.json for `version`. `assets` are the draft's file names; `signatures` maps a file
  * name to the content of its `.sig`. Throws, naming every problem, unless each platform has
- * exactly one file and a signature.
+ * exactly one file and a signature. A pre-release has no rpm: an RPM version cannot hold "-".
  */
 export function buildManifest({ version, notes, pubDate, assets, signatures }) {
   if (!VERSION.test(version)) {
     throw new Error(`version ${JSON.stringify(version)} is not x.y.z`);
   }
+  const prerelease = version.includes("-");
   const problems = [];
   const platforms = {};
   for (const [key, suffix] of PLATFORMS) {
+    if (prerelease && key === "linux-x86_64-rpm") continue;
     const found = assets.filter((name) => name.endsWith(suffix));
     if (found.length !== 1) {
       problems.push(

@@ -45,7 +45,7 @@ test("only the release build makes updater files, through an extra configuration
   const build = job("build");
   assert.match(
     build,
-    /^ {10}args: \$\{\{ matrix\.args \}\} --config crates\/skopos-app\/tauri\.conf\.json --config crates\/skopos-app\/tauri\.updater\.conf\.json$/m,
+    /^ {10}args: \$\{\{ matrix\.args \}\} \$\{\{ [^}]+ \}\} --config crates\/skopos-app\/tauri\.conf\.json --config crates\/skopos-app\/tauri\.updater\.conf\.json$/m,
   );
   assert.match(build, /^ {10}includeUpdaterJson: false$/m);
   assert.doesNotMatch(build, /uploadUpdaterJson/);
@@ -108,13 +108,30 @@ test("the Linux build installs its rpm on Fedora and AlmaLinux after building it
   inOrder(build, [
     "uses: tauri-apps/tauri-action@",
     "- name: Install the rpm on Fedora and AlmaLinux",
-    "if: runner.os == 'Linux'",
+    "if: runner.os == 'Linux' && needs.verify.outputs.prerelease != 'true'",
     "run: scripts/check-rpm.sh target/release/bundle/rpm/*.rpm",
   ]);
   const script = fs.readFileSync(path.join(ROOT, "scripts", "check-rpm.sh"), "utf8");
   assert.match(script, /^FEDORA_IMAGE="\$\{FEDORA_IMAGE:-fedora:\d+\}"$/m);
   assert.match(script, /^EL_IMAGE="\$\{EL_IMAGE:-almalinux:10\}"$/m);
   assert.ok(script.includes("dnf install -y -q epel-release"));
+});
+
+test("a pre-release builds no rpm, since an RPM version cannot hold a hyphen", () => {
+  const build = job("build");
+  assert.match(build, /^ {4}needs: \[verify, draft\]$/m);
+  inOrder(build, [
+    "uses: tauri-apps/tauri-action@",
+    "args: ${{ matrix.args }} ${{ matrix.target == 'linux' && needs.verify.outputs.prerelease == 'true' && '--bundles appimage,deb' || '' }} --config",
+  ]);
+  inOrder(job("publish"), [
+    'rpm="SkoposIDE-${version}-1.x86_64.rpm"',
+    'if [ "$PRERELEASE" != true ]; then',
+    'grep -qxF "$rpm" <<<"$names" || missing+=("$rpm")',
+    'updater+=("${rpm}.sig")',
+    "fi",
+    'for name in "${updater[@]}"; do',
+  ]);
 });
 
 test("the release uploads the SBOM to the draft, and publish waits for it", () => {

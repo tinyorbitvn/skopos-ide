@@ -172,7 +172,8 @@ release workflow changes.
 ## RPM
 
 The Linux build makes `SkoposIDE-<version>-1.x86_64.rpm`, named by Tauri unlike the other
-installers, with its updater `.sig`; `latest.json` offers it as `linux-x86_64-rpm`. It needs
+installers, with its updater `.sig`; `latest.json` offers it as `linux-x86_64-rpm`. A
+pre-release (`vX.Y.Z-rc.N`) has no rpm, because an RPM version cannot contain `-`. It needs
 WebKitGTK 4.1 (`libwebkit2gtk-4.1.so.0`), the tray library (`libayatana-appindicator3.so.1`)
 and the glibc of the Ubuntu 24.04 runner, 2.39. Fedora has all three. RHEL 10, Rocky Linux 10
 and AlmaLinux 10 have the glibc and take the two libraries from EPEL; without EPEL, `dnf` refuses

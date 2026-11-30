@@ -128,6 +128,32 @@ describe("buildManifest", () => {
     );
   });
 
+  test("a pre-release has no rpm, since an RPM version cannot hold a hyphen", () => {
+    const version = "0.10.0-rc.1";
+    const files = UPDATER_FILES.filter((name) => !name.endsWith(".rpm")).map(
+      (name) => name.replace(VERSION, version),
+    );
+    const manifest = buildManifest(
+      input({
+        version,
+        assets: [...files, ...files.map((name) => `${name}.sig`)],
+        signatures: Object.fromEntries(
+          files.map((name) => [name, `sig-of-${name}`]),
+        ),
+      }),
+    );
+    assert.equal(manifest.platforms["linux-x86_64-rpm"], undefined);
+    assert.equal(Object.keys(manifest.platforms).length, PLATFORMS.length - 1);
+  });
+
+  test("a stable release still needs its rpm", () => {
+    const assets = ASSETS.filter((name) => !name.includes(".rpm"));
+    assert.throws(
+      () => buildManifest(input({ assets })),
+      /linux-x86_64-rpm: no file ending in \.x86_64\.rpm/,
+    );
+  });
+
   test("the version must be x.y.z, with an optional pre-release", () => {
     assert.throws(
       () => buildManifest(input({ version: "v0.10.0" })),
