@@ -9,7 +9,7 @@ import type { GraphStatus } from "../../../ipc/generated/GraphStatus";
 /**
  * Level order: Argo CD first, as it manages what follows (spec §3.3), then the way in,
  * routes, Services and the policies that select Pods, controllers, Pods and config, then
- * the bindings of ServiceAccounts and the roles they grant (spec O §5.1). The Argo CD kinds
+ * storage after the claims (a volume, then its class), the bindings of ServiceAccounts and the roles they grant (spec O §5.1). Storage follows the claims, and the autoscaler sits above the workload it scales. The Argo CD kinds
  * take levels below 0 so the others keep theirs.
  */
 export const ORDER: Readonly<Record<string, number>> = {
@@ -21,6 +21,8 @@ export const ORDER: Readonly<Record<string, number>> = {
   HTTPRoute: 1,
   Ingress: 1,
   GatewayClass: 2,
+  IngressClass: 2,
+  HorizontalPodAutoscaler: 2,
   Service: 2,
   NetworkPolicy: 2,
   CiliumNetworkPolicy: 2,
@@ -36,10 +38,12 @@ export const ORDER: Readonly<Record<string, number>> = {
   Secret: 7,
   ServiceAccount: 8,
   PersistentVolumeClaim: 9,
-  RoleBinding: 10,
-  ClusterRoleBinding: 10,
-  Role: 11,
-  ClusterRole: 11,
+  PersistentVolume: 10,
+  StorageClass: 11,
+  RoleBinding: 12,
+  ClusterRoleBinding: 12,
+  Role: 13,
+  ClusterRole: 13,
 };
 
 /** A kind's level; a kind the map does not know sits with the Pods. */
@@ -58,6 +62,8 @@ export const LEAVES: ReadonlySet<string> = new Set([
   "ServiceAccount",
   "PersistentVolumeClaim",
   "GatewayClass",
+  "StorageClass",
+  "IngressClass",
   "Role",
   "ClusterRole",
   "AppProject",

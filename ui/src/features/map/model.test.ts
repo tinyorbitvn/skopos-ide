@@ -175,10 +175,10 @@ describe("levels", () => {
     expect(levelOf("Job")).toBe(4);
     expect(levelOf("Pod")).toBe(5);
     expect(levelOf("PersistentVolumeClaim")).toBe(9);
-    expect(levelOf("RoleBinding")).toBe(10);
-    expect(levelOf("ClusterRoleBinding")).toBe(10);
-    expect(levelOf("Role")).toBe(11);
-    expect(levelOf("ClusterRole")).toBe(11);
+    expect(levelOf("RoleBinding")).toBe(12);
+    expect(levelOf("ClusterRoleBinding")).toBe(12);
+    expect(levelOf("Role")).toBe(13);
+    expect(levelOf("ClusterRole")).toBe(13);
     expect(levelOf("Widget")).toBe(5);
   });
 
