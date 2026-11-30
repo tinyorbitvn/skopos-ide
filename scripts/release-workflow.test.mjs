@@ -405,6 +405,15 @@ test("the store job names an empty Store secret before it signs in", () => {
   }
 });
 
+test("the store job asks the submission API for the app before msstore runs", () => {
+  const store = job("store");
+  const check = store.indexOf('node scripts/store-app-check.mjs "$store_id"');
+  assert.ok(check > 0, "no store-app-check step");
+  assert.ok(check > store.indexOf('[ -n "${!name}" ]'), "the empty-secret check must come first");
+  assert.ok(check < store.indexOf("msstore reconfigure"), "the check must run before msstore");
+  assert.ok(store.indexOf("store_id=") < check, "store_id must be set before the check");
+});
+
 test("the store job pins the Store CLI and publishes the MSIX file itself", () => {
   const store = job("store");
   // The action puts the version verbatim into releases/download/<version>/, so it needs the tag's "v".
