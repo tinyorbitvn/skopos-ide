@@ -6,6 +6,8 @@ release notes (see `docs/releasing.md`).
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-11-30
+
 - **Model list in the agent panel:** the chat header's model list opens under the header at the panel's right edge,
   like the scope and agent lists, so it stays inside the window. Before, it could run past the window's right edge.
 
