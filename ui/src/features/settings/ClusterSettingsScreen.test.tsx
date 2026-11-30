@@ -61,6 +61,8 @@ const FULL = clusterSettings({
   icon: ICON,
   defaultNamespace: "shop",
   accessibleNamespaces: ["shop", "default"],
+  platformNamespaces: [],
+  applicationNamespaces: [],
   terminalCwd: "/srv/work",
   tunnel: "t1",
   nodeShellImage: "alpine:3.22",
@@ -375,6 +377,18 @@ test("Save sends the trimmed settings and the tunnel, toasts the reconnect line,
     "Saved. Changes apply at once; the tunnel applies on the next connect.",
   );
   expect(button("settings-save").disabled).toBe(true);
+});
+
+test("Save sends the platform namespaces as a list", async () => {
+  const backend = await show();
+  type("settings-platform-namespaces", "tools");
+  await save();
+  expect(backend.callsTo("cluster_settings_set")).toEqual([
+    {
+      id: "id-x",
+      settings: clusterSettings({ platformNamespaces: ["tools"] }),
+    },
+  ]);
 });
 
 test("New tunnel… opens the tunnel dialog and picks the tunnel it saves", async () => {

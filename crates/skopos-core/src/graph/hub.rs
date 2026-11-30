@@ -71,6 +71,8 @@ struct Graph {
     token: CancellationToken,
     published: watch::Sender<Option<Published>>,
     state: Mutex<GraphState>,
+    /// A settings save: the builder reads the namespace lists again.
+    settings: tokio::sync::Notify,
 }
 
 impl Graph {
@@ -84,6 +86,7 @@ impl Graph {
                 terminal: false,
                 linger_epoch: 0,
             }),
+            settings: tokio::sync::Notify::new(),
         }
     }
 
@@ -182,6 +185,15 @@ impl Default for GraphHub {
 }
 
 impl GraphHub {
+    /// Tells the cluster's running graph that its settings changed, so its next build reads
+    /// the namespace lists again (map layouts spec §4.6). A permit is kept when the builder
+    /// is busy, so no change is lost.
+    pub(crate) fn settings_changed(&self, id: &ClusterId) {
+        if let Some(graph) = self.graphs.get(id) {
+            graph.settings.notify_one();
+        }
+    }
+
     fn interval(&self) -> Duration {
         *lock(&self.interval)
     }
@@ -324,7 +336,7 @@ async fn build_loop(
         streams.push(events.boxed());
     }
     let mut events = stream::select_all(streams);
-    let overrides = NamespaceOverrides::default();
+    let mut overrides = NamespaceOverrides::from_settings(&core.cluster_settings_get(id));
     let mut open = true;
     let mut dirty = true;
     let mut next_build = Instant::now();
@@ -334,6 +346,10 @@ async fn build_loop(
         tokio::select! {
             biased;
             () = graph.token.cancelled() => return Ok(()),
+            () = graph.settings.notified() => {
+                overrides = NamespaceOverrides::from_settings(&core.cluster_settings_get(id));
+                dirty = true;
+            }
             () = tokio::time::sleep_until(next_build), if due => {
                 graph.publish(build(&store, &overrides));
                 dirty = false;

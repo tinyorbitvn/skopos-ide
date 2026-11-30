@@ -36,6 +36,23 @@ pub(crate) struct NamespaceOverrides {
     pub application: BTreeSet<String>,
 }
 
+impl NamespaceOverrides {
+    /// The two lists of the cluster's settings, without blank entries.
+    pub(crate) fn from_settings(settings: &crate::prefs::ClusterSettings) -> Self {
+        let clean = |names: &[String]| {
+            names
+                .iter()
+                .map(|n| n.trim().to_owned())
+                .filter(|n| !n.is_empty())
+                .collect()
+        };
+        Self {
+            platform: clean(&settings.platform_namespaces),
+            application: clean(&settings.application_namespaces),
+        }
+    }
+}
+
 /// The first rule of §4.5 that applies, else application.
 pub(super) fn role_of(
     namespace: &str,
@@ -107,6 +124,18 @@ mod tests {
 
     fn set(names: &[&str]) -> BTreeSet<String> {
         names.iter().map(|n| (*n).to_owned()).collect()
+    }
+
+    #[test]
+    fn overrides_come_from_the_cluster_settings() {
+        let settings = crate::prefs::ClusterSettings {
+            platform_namespaces: vec!["tools".into(), " ".into()],
+            application_namespaces: vec!["kube-flannel".into()],
+            ..Default::default()
+        };
+        let overrides = NamespaceOverrides::from_settings(&settings);
+        assert_eq!(overrides.platform, set(&["tools"]));
+        assert_eq!(overrides.application, set(&["kube-flannel"]));
     }
 
     #[test]

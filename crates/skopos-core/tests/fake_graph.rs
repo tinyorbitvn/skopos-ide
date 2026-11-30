@@ -8,7 +8,10 @@ use serde_json::{json, Value};
 use skopos_core::app_core::AppCore;
 use skopos_core::cluster::ConnectionState;
 use skopos_core::error::ErrorCode;
-use skopos_core::graph::{GraphEdge, GraphEvent, GraphNamespace, GraphNode, GraphRel, GraphStatus};
+use skopos_core::graph::{
+    GraphEdge, GraphEvent, GraphNamespace, GraphNode, GraphRel, GraphStatus, NamespaceRole,
+    PlatformBy,
+};
 use skopos_core::kubeconfig::ClusterId;
 use skopos_core::paths::AppPaths;
 use skopos_fakekube::{DenyRule, FakeKube, FakeKubeConfig, FakeResource};
@@ -1157,4 +1160,37 @@ async fn cilium_and_argo_cd_kinds_become_nodes_with_their_edges() {
         .iter()
         .any(|(from, to, _)| *from == "Application/argocd/other"
             || *to == "Application/argocd/other"));
+}
+
+fn role(snapshot: &Snapshot, namespace: &str) -> (NamespaceRole, Option<PlatformBy>) {
+    let record = snapshot
+        .namespaces
+        .iter()
+        .find(|n| n.namespace == namespace)
+        .unwrap_or_else(|| panic!("no record of {namespace}"));
+    (record.role, record.platform_by)
+}
+
+/// Review Focus 5: a settings save reaches an open map without reconnecting. (The fake serves
+/// none of the four new kinds; a kind that is not served is not missing, so nothing else changes.)
+#[tokio::test]
+async fn a_settings_change_moves_a_namespace_to_platform() {
+    let (core, fake, id, _root) = connected(FakeKubeConfig::default(), true).await;
+    seed_web(&fake, "shop");
+    let mut map = Subscription::start(&core, &id, None);
+    let first = map.snapshot().await;
+    assert_eq!(role(&first, "shop"), (NamespaceRole::Application, None));
+
+    let mut settings = core.cluster_settings_get(&id);
+    settings.platform_namespaces = vec!["shop".into()];
+    core.cluster_settings_set(&id, settings).unwrap();
+    let after = map
+        .until("shop to be platform", |s| {
+            role(s, "shop").0 == NamespaceRole::Platform
+        })
+        .await;
+    assert_eq!(
+        role(&after, "shop"),
+        (NamespaceRole::Platform, Some(PlatformBy::Setting))
+    );
 }

@@ -25,6 +25,10 @@ export interface SettingsDraft {
   defaultNamespace: string | null;
   /** As typed: names split by commas and spaces. */
   accessibleNamespaces: string;
+  /** As typed: names split by commas and spaces. */
+  platformNamespaces: string;
+  /** As typed: names split by commas and spaces. */
+  applicationNamespaces: string;
   terminalCwd: string;
   nodeShellImage: string;
   tunnel: string | null;
@@ -79,6 +83,8 @@ export type FileField = "remoteCa" | "remoteCert" | "remoteKey";
 
 export type DraftField =
   | "accessibleNamespaces"
+  | "platformNamespaces"
+  | "applicationNamespaces"
   | "nodeShellImage"
   | "promNamespace"
   | "promService"
@@ -160,6 +166,8 @@ export function draftFrom(settings: ClusterSettings): SettingsDraft {
     icon: settings.icon,
     defaultNamespace: settings.defaultNamespace,
     accessibleNamespaces: settings.accessibleNamespaces.join(", "),
+    platformNamespaces: settings.platformNamespaces.join(", "),
+    applicationNamespaces: settings.applicationNamespaces.join(", "),
     terminalCwd: settings.terminalCwd ?? "",
     nodeShellImage: settings.nodeShellImage ?? "",
     tunnel: settings.tunnel,
@@ -199,6 +207,8 @@ export function emptyDraft(): SettingsDraft {
     icon: null,
     defaultNamespace: null,
     accessibleNamespaces: "",
+    platformNamespaces: "",
+    applicationNamespaces: "",
     terminalCwd: "",
     nodeShellImage: "",
     tunnel: null,
@@ -427,6 +437,19 @@ export function validate(
   if (bad.length > 0) {
     errors.accessibleNamespaces = `Not a namespace name: ${bad.join(", ")}`;
   }
+  for (const field of ["platformNamespaces", "applicationNamespaces"] as const) {
+    const wrong = splitNamespaces(draft[field]).filter(
+      (name) => !isDnsLabel(name),
+    );
+    if (wrong.length > 0) errors[field] = `Not a namespace name: ${wrong.join(", ")}`;
+  }
+  const platform = new Set(splitNamespaces(draft.platformNamespaces));
+  const both = splitNamespaces(draft.applicationNamespaces).filter((name) =>
+    platform.has(name),
+  );
+  if (both.length > 0 && !errors.applicationNamespaces) {
+    errors.applicationNamespaces = `${both.join(", ")} ${both.length === 1 ? "is" : "are"} in both lists`;
+  }
   if (/\s/.test(draft.nodeShellImage.trim())) {
     errors.nodeShellImage = "An image reference, such as alpine:3.22";
   }
@@ -532,6 +555,8 @@ export function settingsFrom(draft: SettingsDraft): ClusterSettings {
     icon: draft.icon,
     defaultNamespace: draft.defaultNamespace,
     accessibleNamespaces: splitNamespaces(draft.accessibleNamespaces),
+    platformNamespaces: splitNamespaces(draft.platformNamespaces),
+    applicationNamespaces: splitNamespaces(draft.applicationNamespaces),
     terminalCwd: textOrNull(draft.terminalCwd),
     tunnel: draft.tunnel,
     nodeShellImage: textOrNull(draft.nodeShellImage),
