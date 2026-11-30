@@ -49,6 +49,14 @@
   color: var(--text-secondary);
 }
 
+/* The model list sits under the header at the panel's right edge, like the scope and agent popovers. */
+.modelList {
+  top: 44px;
+  right: var(--space-5);
+  max-width: calc(100% - 16px);
+  max-height: calc(100% - 56px);
+}
+
 .modelButton[aria-disabled="true"] {
   color: var(--text-tertiary);
   cursor: default;

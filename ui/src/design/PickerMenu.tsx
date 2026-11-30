@@ -73,6 +73,12 @@ export function PickerMenu(props: {
   empty(query: string): string;
   side?: "top" | "bottom";
   align?: "start" | "end";
+  /**
+   * A class that places the list in the trigger's nearest positioned ancestor, such as
+   * under a side panel's header, in place of `side` and `align`. It also caps the list's
+   * height, which then does not follow the window.
+   */
+  placeClassName?: string;
   width?: number;
   testId: string;
 }) {
@@ -84,6 +90,7 @@ export function PickerMenu(props: {
   const search = useRef<HTMLInputElement>(null);
   const listId = useId();
   const side = props.side ?? "bottom";
+  const placed = props.placeClassName !== undefined;
   const shown = useMemo(
     () => filterSections(props.sections, query),
     [props.sections, query],
@@ -110,11 +117,13 @@ export function PickerMenu(props: {
 
   useLayoutEffect(() => {
     if (!open || !anchor.current) return;
-    const box = anchor.current.getBoundingClientRect();
-    const room = side === "top" ? box.top : window.innerHeight - box.bottom;
-    setMaxHeight(Math.max(MIN_HEIGHT, room - MARGIN * 2));
+    if (!placed) {
+      const box = anchor.current.getBoundingClientRect();
+      const room = side === "top" ? box.top : window.innerHeight - box.bottom;
+      setMaxHeight(Math.max(MIN_HEIGHT, room - MARGIN * 2));
+    }
     search.current?.focus();
-  }, [open, side]);
+  }, [open, side, placed]);
 
   useEffect(() => {
     if (!open) return;
@@ -167,7 +176,12 @@ export function PickerMenu(props: {
   }
 
   return (
-    <div ref={anchor} className={styles.anchor}>
+    <div
+      ref={anchor}
+      className={
+        placed ? `${styles.anchor} ${styles.unpositioned}` : styles.anchor
+      }
+    >
       {props.trigger({
         open,
         toggle: () => (open ? close(false) : setOpen(true)),
@@ -177,8 +191,15 @@ export function PickerMenu(props: {
           role="dialog"
           aria-label={props.label}
           data-testid={props.testId}
-          className={`${styles.panel} ${styles[side]} ${styles[props.align ?? "start"]}`}
-          style={{ width: props.width ?? 280, maxHeight }}
+          className={
+            placed
+              ? `${styles.panel} ${props.placeClassName}`
+              : `${styles.panel} ${styles[side]} ${styles[props.align ?? "start"]}`
+          }
+          style={{
+            width: props.width ?? 280,
+            maxHeight: placed ? undefined : maxHeight,
+          }}
         >
           <input
             ref={search}

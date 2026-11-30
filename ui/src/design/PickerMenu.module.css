@@ -2,6 +2,10 @@
   position: relative;
   display: inline-flex;
 }
+/* The list sits against an outer positioned box, such as a side panel. */
+.unpositioned {
+  position: static;
+}
 .panel {
   position: absolute;
   display: flex;

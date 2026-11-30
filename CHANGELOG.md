@@ -6,6 +6,9 @@ release notes (see `docs/releasing.md`).
 
 ## [Unreleased]
 
+- **Model list in the agent panel:** the chat header's model list opens under the header at the panel's right edge,
+  like the scope and agent lists, so it stays inside the window. Before, it could run past the window's right edge.
+
 ## [0.17.0] - 2026-11-30
 
 - **SkoposIDE is on the Microsoft Store:** on Windows you can install it from the Microsoft Store, which signs it, so Windows shows no SmartScreen warning, and the Store keeps it up to date. The Store copy keeps its own settings, apart from those of the installer on the releases page; both use the same `~/.kube`.
