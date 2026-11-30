@@ -27,6 +27,9 @@ const SET = [
   "c-role",
   "crb",
   "netpol",
+  "sc",
+  "pv",
+  "hpa",
 ] as const;
 
 const POLICY_KINDS = [
@@ -47,7 +50,7 @@ afterEach(() => {
 });
 
 describe("k8sIcons", () => {
-  it("packs the 20 icons of the set as path data", () => {
+  it("packs the 23 icons of the set as path data", () => {
     expect(Object.keys(K8S_ICONS).sort()).toEqual([...SET].sort());
     for (const name of SET) {
       const icon = K8S_ICONS[name];
@@ -58,6 +61,15 @@ describe("k8sIcons", () => {
         expect(p.s, name).toMatch(/^fill:/);
       }
     }
+  });
+});
+
+describe("kind icons of storage, autoscaling and ingress classes", () => {
+  it("names the icons of the storage, autoscaling and ingress class kinds", () => {
+    expect(iconName("StorageClass")).toBe("sc");
+    expect(iconName("PersistentVolume")).toBe("pv");
+    expect(iconName("HorizontalPodAutoscaler")).toBe("hpa");
+    expect(iconName("IngressClass")).toBe("IngressClass");
   });
 });
 

@@ -1,5 +1,5 @@
 import type { GraphEdge } from "../../ipc/generated/GraphEdge";
-import type { GraphNamespaceCount } from "../../ipc/generated/GraphNamespaceCount";
+import type { GraphNamespace } from "../../ipc/generated/GraphNamespace";
 import type { GraphNode } from "../../ipc/generated/GraphNode";
 import type { GraphRel } from "../../ipc/generated/GraphRel";
 import { NAV_SECTIONS, pluralKind } from "../../kinds/nav";
@@ -79,20 +79,23 @@ export function statusLine(node: GraphNode): string {
   return node.statusText ?? STATUS_TEXT[node.status];
 }
 
-/** Kinds a namespace view brings in but never walks on from (spec E §4.7). */
+/** Kinds a namespace view brings in but never walks on from (spec E §4.7, map layouts §4.7). */
 const VIEW_STOPS: ReadonlySet<string> = new Set([
   "GatewayClass",
   "LoadBalancer",
+  "StorageClass",
+  "IngressClass",
 ]);
 
 /**
- * The links a namespace view follows: `routes` and `class` either way, a ServiceAccount to
+ * The links a namespace view follows: `routes`, `class` and `volume` either way, a ServiceAccount to
  * the bindings that bind it, and a binding to the role it grants (spec O §4.5). A binding
  * leads to none of the ServiceAccounts it binds, and a role leads nowhere.
  */
 const joins = (link: Link) =>
   link.rel === "routes" ||
   link.rel === "class" ||
+  link.rel === "volume" ||
   (link.rel === "binds" && !link.out) ||
   (link.rel === "grants" && link.out);
 
@@ -103,8 +106,10 @@ const joins = (link: Link) =>
  * own rule (spec E §4.7, O §4.5), which also brings in the cluster-scoped and load
  * balancer nodes connected to what is shown, the bindings of its ServiceAccounts and the
  * roles of its bindings. A GatewayClass or LoadBalancer is brought in but never walked on
- * from, because many objects share one. Then `viewAdditions` brings the cluster-wide
- * policies and the Argo CD objects of spec §3.3, which are never walked on from either.
+ * from, because many objects share one; so are a StorageClass and an IngressClass, and a
+ * `volume` edge joins a claim and its PersistentVolume. Then `viewAdditions` brings the
+ * controller Service of a member class, the cluster-wide policies and the Argo CD objects
+ * of spec §3.3, which are never walked on from either.
  */
 export function namespaceView(
   model: MapModel,
@@ -143,6 +148,10 @@ function viewAdditions(
   const apps = new Set<string>();
   for (const id of members) {
     for (const link of linksOf(model, id)) {
+      if (link.out && link.rel === "controller") {
+        added.add(link.other);
+        continue;
+      }
       if (link.out || members.has(link.other)) continue;
       const kind = nodeOf(model, link.other).kind;
       if (link.rel === "selects" && kind === "CiliumClusterwideNetworkPolicy") {
@@ -181,7 +190,7 @@ export function levelSort(model: MapModel, ids: readonly string[]): string[] {
 }
 
 /** The namespaces with a chip: every entry of `counts` but cluster scope, by name. */
-export function chipNamespaces(counts: GraphNamespaceCount[]): string[] {
+export function chipNamespaces(counts: GraphNamespace[]): string[] {
   return counts
     .map((c) => c.namespace)
     .filter((ns) => ns !== "")
@@ -198,7 +207,7 @@ export function subscribedNamespaces(
 }
 
 /** How many nodes the whole graph holds, by its counts. */
-function totalNodes(counts: GraphNamespaceCount[]): number {
+function totalNodes(counts: GraphNamespace[]): number {
   return counts.reduce((sum, c) => sum + c.nodes, 0);
 }
 
@@ -209,7 +218,7 @@ function totalNodes(counts: GraphNamespaceCount[]): number {
  */
 export function countsFirst(
   savedHidden: readonly string[] | null,
-  counts: GraphNamespaceCount[] | null,
+  counts: GraphNamespace[] | null,
 ): boolean {
   if (savedHidden === null) {
     return counts === null || totalNodes(counts) > MAX_NODES;
@@ -224,7 +233,7 @@ export function countsFirst(
  */
 export function graphFilter(
   savedHidden: readonly string[] | null,
-  counts: GraphNamespaceCount[] | null,
+  counts: GraphNamespace[] | null,
 ): string[] | null {
   if (countsFirst(savedHidden, counts)) return [];
   if (savedHidden === null || counts === null) return null;
@@ -237,7 +246,7 @@ export function graphFilter(
  * nodes, else the first namespace by name (spec E §9.2).
  */
 export function autoHidden(
-  counts: GraphNamespaceCount[],
+  counts: GraphNamespace[],
   defaultNamespace: string | null,
 ): string[] | null {
   if (totalNodes(counts) <= MAX_NODES) return null;

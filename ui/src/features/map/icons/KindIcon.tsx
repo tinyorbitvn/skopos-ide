@@ -26,6 +26,9 @@ const FILE: Readonly<Record<string, K8sIconName>> = {
   NetworkPolicy: "netpol",
   CiliumNetworkPolicy: "netpol",
   CiliumClusterwideNetworkPolicy: "netpol",
+  StorageClass: "sc",
+  PersistentVolume: "pv",
+  HorizontalPodAutoscaler: "hpa",
 };
 
 /** Kinds the set has no icon for: the set's frame with a white Lucide glyph. */
@@ -33,6 +36,7 @@ const FRAMED: Readonly<Record<string, SvgArt>> = {
   Gateway: SVG_ART.DoorOpen,
   HTTPRoute: SVG_ART.Route,
   GatewayClass: SVG_ART.Layers,
+  IngressClass: SVG_ART.Signpost,
   ApplicationSet: SVG_ART.Boxes,
   AppProject: SVG_ART.FolderKanban,
 };

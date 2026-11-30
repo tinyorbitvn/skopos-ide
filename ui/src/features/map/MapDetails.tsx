@@ -38,6 +38,10 @@ export const REL_OUT: Readonly<Record<GraphRel, string>> = {
   grants: "Grants",
   manages: "Manages",
   project: "Project",
+  volume: "Uses volume",
+  scales: "Scales",
+  tls: "TLS from",
+  controller: "Served by",
 };
 
 export const REL_IN: Readonly<Record<GraphRel, string>> = {
@@ -53,6 +57,10 @@ export const REL_IN: Readonly<Record<GraphRel, string>> = {
   grants: "Granted by",
   manages: "Managed by",
   project: "Applications",
+  volume: "Volume of",
+  scales: "Scaled by",
+  tls: "TLS for",
+  controller: "Serves",
 };
 
 /** The status dot's tone of a node's status. */

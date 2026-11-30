@@ -139,6 +139,7 @@ import {
   type LucideIcon,
   Layers as LucideLayers,
   Route as LucideRoute,
+  Signpost as LucideSignpost,
   Split as LucideSplit,
 } from "lucide-react";
 import type { ComponentType, CSSProperties, ReactElement } from "react";
@@ -220,6 +221,7 @@ export const SVG_ART = {
   FolderKanban: LucideFolderKanban,
   Layers: LucideLayers,
   Route: LucideRoute,
+  Signpost: LucideSignpost,
   Split: LucideSplit,
 } as const;
 

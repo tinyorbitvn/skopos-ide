@@ -28,6 +28,9 @@ const NAMES = [
   "c-role",
   "crb",
   "netpol",
+  "sc",
+  "pv",
+  "hpa",
 ];
 const XLINK = "http://www.w3.org/1999/xlink";
 const PAINT = [

@@ -7,6 +7,7 @@ mod config;
 mod network;
 mod policy;
 mod rbac;
+mod storage;
 mod workloads;
 
 use std::collections::BTreeMap;
@@ -77,6 +78,12 @@ pub(crate) struct Item {
     pub scaled_to_zero: bool,
     /// The load balancer addresses in front of this object.
     pub addresses: Vec<String>,
+    /// An IngressClass marked as the cluster's default (map layouts spec §4.2).
+    pub default_class: bool,
+    /// A PersistentVolume in phase Bound: a node only when a claim node points at it (§4.1).
+    pub bound_volume: bool,
+    /// An Application's in-cluster destination namespace (§4.4).
+    pub destination: Option<String>,
     pub refs: Vec<Ref>,
     /// What the policy module reads of a Pod, a Namespace or a policy.
     pub netpol: Netpol,
@@ -229,6 +236,9 @@ pub(crate) fn extract(kind: Kind, object: &Value) -> Option<Item> {
         ready: false,
         scaled_to_zero: false,
         addresses: Vec::new(),
+        default_class: false,
+        bound_volume: false,
+        destination: None,
         refs: Vec::new(),
         netpol: Netpol::None,
     };
@@ -253,7 +263,11 @@ pub(crate) fn extract(kind: Kind, object: &Value) -> Option<Item> {
         Kind::ConfigMap => config::config_map(&mut item, object),
         Kind::Secret => config::secret(&mut item, object),
         Kind::ServiceAccount => config::service_account(&mut item, object),
-        Kind::PersistentVolumeClaim => config::claim(&mut item, object),
+        Kind::PersistentVolumeClaim => storage::claim(&mut item, object),
+        Kind::PersistentVolume => storage::volume(&mut item, object),
+        Kind::StorageClass => storage::storage_class(&mut item, object),
+        Kind::HorizontalPodAutoscaler => workloads::autoscaler(&mut item, object),
+        Kind::IngressClass => network::ingress_class(&mut item, object),
         Kind::Role | Kind::ClusterRole => rbac::role(&mut item, object),
         Kind::RoleBinding | Kind::ClusterRoleBinding => rbac::binding(&mut item, object),
         Kind::Namespace => {

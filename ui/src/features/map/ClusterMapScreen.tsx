@@ -10,7 +10,7 @@ import { Button } from "../../design/Button";
 import { RotateCcw } from "../../design/icons";
 import { Segmented } from "../../design/Segmented";
 import { api } from "../../ipc/api";
-import type { GraphNamespaceCount } from "../../ipc/generated/GraphNamespaceCount";
+import type { GraphNamespace } from "../../ipc/generated/GraphNamespace";
 import { useClusterName } from "../../stores/catalog";
 import { useGraph } from "../../stores/graph";
 import { useUiState } from "../../stores/uiState";
@@ -98,7 +98,7 @@ export function ClusterMapScreen() {
   const hidden = useMemo(() => new Set(savedHidden ?? []), [savedHidden]);
   const hiddenKinds = useMemo(() => new Set(savedKinds), [savedKinds]);
   // The last counts seen: the filters row stays while a new filter loads.
-  const [counts, setCounts] = useState<GraphNamespaceCount[] | null>(null);
+  const [counts, setCounts] = useState<GraphNamespace[] | null>(null);
   const namespaces = useMemo(() => chipNamespaces(counts ?? []), [counts]);
   // A map starts with the counts alone, unless its saved choice hides nothing.
   const waiting = countsFirst(savedHidden, counts);
@@ -124,7 +124,7 @@ export function ClusterMapScreen() {
   }, [clusterId]);
 
   useEffect(() => {
-    if (snapshot) setCounts(snapshot.counts);
+    if (snapshot) setCounts(snapshot.namespaces);
   }, [snapshot]);
 
   // A cluster with no saved choice and more than 1,500 nodes keeps one namespace, and
@@ -132,7 +132,7 @@ export function ClusterMapScreen() {
   useEffect(() => {
     if (!hiddenLoaded || savedHidden !== null || !snapshot) return;
     if (defaultNamespace === undefined) return;
-    const auto = autoHidden(snapshot.counts, defaultNamespace);
+    const auto = autoHidden(snapshot.namespaces, defaultNamespace);
     if (auto !== null) setSavedHidden(auto);
   }, [hiddenLoaded, savedHidden, snapshot, defaultNamespace, setSavedHidden]);
 
@@ -172,7 +172,7 @@ export function ClusterMapScreen() {
 
   const filtering = filtersActive(namespaces, hidden, groups, hiddenKinds);
   const total = useMemo(
-    () => (model && snapshot ? graphTotal(model, snapshot.counts) : 0),
+    () => (model && snapshot ? graphTotal(model, snapshot.namespaces) : 0),
     [model, snapshot],
   );
 

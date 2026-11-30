@@ -53,7 +53,7 @@ pub(super) fn ingress(item: &mut Item, object: &Value) {
     }
     let class = text(object, "/spec/ingressClassName")
         .or_else(|| text(object, "/metadata/annotations/kubernetes.io~1ingress.class"));
-    item.fact_if("Class", class);
+    item.fact_if("Class", class.clone());
     let rules = items(object, "/spec/rules");
     let hosts = unique(rules.iter().filter_map(|rule| text(rule, "/host")));
     if !hosts.is_empty() {
@@ -73,6 +73,26 @@ pub(super) fn ingress(item: &mut Item, object: &Value) {
     }
     for name in backends {
         item.refer(GraphRel::Routes, Kind::Service, &name);
+    }
+    if let Some(class) = &class {
+        item.refer(GraphRel::Class, Kind::IngressClass, class);
+    }
+    for tls in items(object, "/spec/tls") {
+        if let Some(secret) = text(tls, "/secretName") {
+            item.refer(GraphRel::Tls, Kind::Secret, &secret);
+        }
+    }
+}
+
+const DEFAULT_INGRESS_CLASS: &str =
+    "/metadata/annotations/ingressclass.kubernetes.io~1is-default-class";
+
+pub(super) fn ingress_class(item: &mut Item, object: &Value) {
+    item.status = GraphStatus::Neutral;
+    item.fact_if("Controller", text(object, "/spec/controller"));
+    item.default_class = text(object, DEFAULT_INGRESS_CLASS).as_deref() == Some("true");
+    if item.default_class {
+        item.fact("Default", "Yes");
     }
 }
 
@@ -110,6 +130,30 @@ pub(super) fn gateway(item: &mut Item, object: &Value) {
     }
     if let Some(class) = class {
         item.refer(GraphRel::Class, Kind::GatewayClass, &class);
+    }
+    // Gateway API: a certificate reference's kind defaults to Secret, its group to core and
+    // its namespace to the Gateway's.
+    for listener in items(object, "/spec/listeners") {
+        for certificate in items(listener, "/tls/certificateRefs") {
+            let Some(name) = text(certificate, "/name") else {
+                continue;
+            };
+            let kind = text(certificate, "/kind").unwrap_or_else(|| "Secret".to_owned());
+            let group = certificate
+                .get("group")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if kind == "Secret" && group.is_empty() {
+                let namespace =
+                    text(certificate, "/namespace").unwrap_or_else(|| item.namespace.clone());
+                let target = Target {
+                    kind: Kind::Secret,
+                    namespace,
+                    name,
+                };
+                item.refer_to(GraphRel::Tls, target, false);
+            }
+        }
     }
 }
 
@@ -279,6 +323,7 @@ mod tests {
                 "spec": {
                     "ingressClassName": "nginx",
                     "defaultBackend": { "service": { "name": "fallback", "port": { "number": 80 } } },
+                    "tls": [{ "secretName": "web-tls", "hosts": ["web.example.com"] }, { "hosts": ["x"] }],
                     "rules": [
                         { "host": "web.example.com", "http": { "paths": [
                             { "backend": { "service": { "name": "web", "port": { "number": 80 } } } },
@@ -310,6 +355,8 @@ mod tests {
                 (GraphRel::Routes, "Service/a/fallback".to_owned(), false),
                 (GraphRel::Routes, "Service/a/web".to_owned(), false),
                 (GraphRel::Routes, "Service/a/api".to_owned(), false),
+                (GraphRel::Class, "IngressClass//nginx".to_owned(), false),
+                (GraphRel::Tls, "Secret/a/web-tls".to_owned(), false),
             ]
         );
 
@@ -324,6 +371,66 @@ mod tests {
             (GraphStatus::Warning, Some("No address yet"))
         );
         assert_eq!(facts(&waiting), [("Class", "old")]);
+        assert_eq!(
+            refs(&waiting),
+            [(GraphRel::Class, "IngressClass//old".to_owned(), false)]
+        );
+    }
+
+    #[test]
+    fn an_ingress_class_names_its_controller_and_says_when_it_is_the_default() {
+        let class = item(
+            Kind::IngressClass,
+            json!({
+                "metadata": { "name": "nginx", "annotations": { "ingressclass.kubernetes.io/is-default-class": "true" } },
+                "spec": { "controller": "k8s.io/ingress-nginx" },
+            }),
+        );
+        assert_eq!(class.status, GraphStatus::Neutral);
+        assert!(class.default_class);
+        assert_eq!(
+            facts(&class),
+            [("Controller", "k8s.io/ingress-nginx"), ("Default", "Yes")]
+        );
+        let other = item(
+            Kind::IngressClass,
+            json!({
+                "metadata": { "name": "x", "annotations": { "ingressclass.kubernetes.io/is-default-class": "false" } },
+                "spec": { "controller": "example.com/x" },
+            }),
+        );
+        assert!(!other.default_class);
+        assert_eq!(facts(&other), [("Controller", "example.com/x")]);
+    }
+
+    #[test]
+    fn a_gateway_points_at_its_listener_certificates() {
+        let gateway = item(
+            Kind::Gateway,
+            json!({
+                "metadata": { "name": "edge", "namespace": "a" },
+                "spec": {
+                    "gatewayClassName": "cls",
+                    "listeners": [
+                        { "name": "https", "port": 443, "protocol": "HTTPS", "tls": { "certificateRefs": [
+                            { "name": "edge-cert" },
+                            { "kind": "Secret", "group": "", "name": "shared", "namespace": "certs" },
+                            { "kind": "ConfigMap", "name": "not-a-secret" },
+                            { "group": "example.com", "kind": "Secret", "name": "external" },
+                        ] } },
+                        { "name": "http", "port": 80, "protocol": "HTTP" },
+                    ],
+                },
+            }),
+        );
+        assert_eq!(
+            refs(&gateway),
+            [
+                (GraphRel::Class, "GatewayClass//cls".to_owned(), false),
+                (GraphRel::Tls, "Secret/a/edge-cert".to_owned(), false),
+                (GraphRel::Tls, "Secret/certs/shared".to_owned(), false),
+            ]
+        );
     }
 
     fn gateway(conditions: serde_json::Value) -> serde_json::Value {

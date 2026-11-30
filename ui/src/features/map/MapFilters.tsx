@@ -2,7 +2,7 @@ import { type ReactElement, useState } from "react";
 import { Button } from "../../design/Button";
 import { FilterPopover } from "../../design/FilterPopover";
 import { FunnelX } from "../../design/icons";
-import type { GraphNamespaceCount } from "../../ipc/generated/GraphNamespaceCount";
+import type { GraphNamespace } from "../../ipc/generated/GraphNamespace";
 import {
   filtersActive,
   type GroupState,
@@ -21,7 +21,7 @@ import styles from "./MapFilters.module.css";
 
 export interface MapFiltersProps {
   /** The snapshot's counts; cluster scope is left out of the list. */
-  counts: readonly GraphNamespaceCount[];
+  counts: readonly GraphNamespace[];
   /** `map.hidden.<clusterId>`. */
   hiddenNamespaces: readonly string[];
   onHiddenNamespacesChange(hidden: string[]): void;

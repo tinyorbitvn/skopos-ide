@@ -18,6 +18,10 @@ pub struct ClusterSettings {
     pub icon: Option<String>,
     pub default_namespace: Option<String>,
     pub accessible_namespaces: Vec<String>,
+    /// Namespaces the resource map draws as platform (map layouts spec §4.6).
+    pub platform_namespaces: Vec<String>,
+    /// Namespaces the resource map never draws as platform; wins over `platform_namespaces`.
+    pub application_namespaces: Vec<String>,
     pub terminal_cwd: Option<String>,
     /// The old per-cluster proxy, read from files of earlier versions so the tunnels migration
     /// can move it (tunnels spec §5.4). Never written, never sent to the webview.
@@ -317,6 +321,26 @@ mod tests {
         let settings: ClusterSettings = serde_json::from_str(r#"{"displayName":"Prod"}"#).unwrap();
         assert_eq!(settings.display_name.as_deref(), Some("Prod"));
         assert!(settings.accessible_namespaces.is_empty());
+    }
+
+    #[test]
+    fn settings_saved_before_namespace_roles_read_empty_lists() {
+        let old: ClusterSettings = serde_json::from_str(r#"{"displayName":"Prod"}"#).unwrap();
+        assert!(old.platform_namespaces.is_empty());
+        assert!(old.application_namespaces.is_empty());
+        let saved = ClusterSettings {
+            platform_namespaces: vec!["tools".into()],
+            application_namespaces: vec!["kube-flannel".into()],
+            ..ClusterSettings::default()
+        };
+        let json = serde_json::to_value(&saved).unwrap();
+        assert_eq!(json["platformNamespaces"], serde_json::json!(["tools"]));
+        assert_eq!(
+            json["applicationNamespaces"],
+            serde_json::json!(["kube-flannel"])
+        );
+        let back: ClusterSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(back, saved);
     }
 
     #[test]

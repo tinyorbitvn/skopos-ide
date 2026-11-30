@@ -1,4 +1,4 @@
-import type { GraphNamespaceCount } from "../../ipc/generated/GraphNamespaceCount";
+import type { GraphNamespace } from "../../ipc/generated/GraphNamespace";
 import { NAV_SECTIONS } from "../../kinds/nav";
 import {
   buildModel,
@@ -128,7 +128,7 @@ export function visibleModel(
  */
 export function graphTotal(
   model: MapModel,
-  counts: readonly GraphNamespaceCount[],
+  counts: readonly GraphNamespace[],
 ): number {
   const namespaced = counts.reduce((n, c) => n + c.nodes, 0);
   return namespaced + model.nodes.filter((n) => n.namespace === "").length;

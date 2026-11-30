@@ -87,7 +87,7 @@ const LEGEND_EDGES = [
   ["outside", "Outside the cluster (load balancers)"],
   ["own", "Owns"],
   ["net", "Routes traffic: LB, Gateway, Route, Ingress, Service"],
-  ["use", "Mounts or uses (config, GatewayClass)"],
+  ["use", "Mounts or uses (config, classes, storage, TLS, autoscaling)"],
   ["access", "Grants access: binding to ServiceAccount and role"],
 ] as const;
 

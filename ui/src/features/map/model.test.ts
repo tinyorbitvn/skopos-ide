@@ -5,6 +5,7 @@ import {
   demoGraph,
   gedge,
   gnode,
+  ns,
   POLICY,
   policyArgoGraph,
   RBAC,
@@ -158,6 +159,45 @@ describe("namespaceView", () => {
     expect(ids).not.toContain(DEMO.account);
   });
 
+  it("brings in a bound volume, its class and the class's controller without widening", () => {
+    const nodes = [
+      gnode("Pod/a/db-0"),
+      gnode("PersistentVolumeClaim/a/data"),
+      gnode("PersistentVolume//pv-1"),
+      gnode("PersistentVolume//pv-9"),
+      gnode("StorageClass//fast"),
+      gnode("Ingress/a/web"),
+      gnode("Ingress/b/api"),
+      gnode("IngressClass//nginx"),
+      gnode("Service/ingress-nginx/controller"),
+      gnode("Service/b/other"),
+    ];
+    const model = buildModel(nodes, [
+      gedge("Pod/a/db-0", "claims", "PersistentVolumeClaim/a/data"),
+      gedge("PersistentVolumeClaim/a/data", "volume", "PersistentVolume//pv-1"),
+      gedge("PersistentVolume//pv-1", "class", "StorageClass//fast"),
+      gedge("PersistentVolume//pv-9", "class", "StorageClass//fast"),
+      gedge("Ingress/a/web", "class", "IngressClass//nginx"),
+      gedge("Ingress/b/api", "class", "IngressClass//nginx"),
+      gedge(
+        "IngressClass//nginx",
+        "controller",
+        "Service/ingress-nginx/controller",
+      ),
+      gedge("StorageClass//fast", "controller", "Service/b/other"),
+    ]);
+    const ids = namespaceView(model, new Set(["b", "ingress-nginx"]));
+    for (const id of [
+      "PersistentVolume//pv-1",
+      "StorageClass//fast",
+      "IngressClass//nginx",
+      "Service/ingress-nginx/controller",
+    ])
+      expect(ids).toContain(id);
+    expect(ids).not.toContain("PersistentVolume//pv-9");
+    expect(ids).not.toContain("Ingress/b/api");
+  });
+
   it("draws nothing when every namespace is hidden", () => {
     expect(
       namespaceView(demoModel(), new Set(["shop", "edge", "jobs"])),
@@ -174,10 +214,10 @@ describe("levels", () => {
     expect(levelOf("Job")).toBe(4);
     expect(levelOf("Pod")).toBe(5);
     expect(levelOf("PersistentVolumeClaim")).toBe(9);
-    expect(levelOf("RoleBinding")).toBe(10);
-    expect(levelOf("ClusterRoleBinding")).toBe(10);
-    expect(levelOf("Role")).toBe(11);
-    expect(levelOf("ClusterRole")).toBe(11);
+    expect(levelOf("RoleBinding")).toBe(12);
+    expect(levelOf("ClusterRoleBinding")).toBe(12);
+    expect(levelOf("Role")).toBe(13);
+    expect(levelOf("ClusterRole")).toBe(13);
     expect(levelOf("Widget")).toBe(5);
   });
 
@@ -191,10 +231,10 @@ describe("levels", () => {
 
 describe("namespaces", () => {
   const counts = [
-    { namespace: "shop", nodes: 900 },
-    { namespace: "argo", nodes: 400 },
-    { namespace: "default", nodes: 0 },
-    { namespace: "jobs", nodes: 300 },
+    ns("shop", 900),
+    ns("argo", 400),
+    ns("default", 0),
+    ns("jobs", 300),
   ];
 
   it("gives a chip to each namespace, by name", () => {
@@ -211,7 +251,7 @@ describe("namespaces", () => {
 
   it("hides nothing up to 1,500 nodes", () => {
     expect(MAX_NODES).toBe(1500);
-    expect(autoHidden([{ namespace: "shop", nodes: 1500 }], null)).toBeNull();
+    expect(autoHidden([ns("shop", 1500)], null)).toBeNull();
   });
 
   it("keeps the default namespace when it has nodes", () => {
@@ -224,11 +264,7 @@ describe("namespaces", () => {
   });
 
   describe("what the map asks for", () => {
-    const small = [
-      { namespace: "", nodes: 4 },
-      { namespace: "jobs", nodes: 300 },
-      { namespace: "shop", nodes: 1196 },
-    ];
+    const small = [ns("", 4), ns("jobs", 300), ns("shop", 1196)];
 
     it("is the counts alone until it knows them, unless nothing is hidden", () => {
       expect(graphFilter(null, null)).toEqual([]);

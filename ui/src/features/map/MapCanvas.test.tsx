@@ -438,7 +438,7 @@ describe("MapCanvas", () => {
       "Outside the cluster (load balancers)",
       "Owns",
       "Routes traffic: LB, Gateway, Route, Ingress, Service",
-      "Mounts or uses (config, GatewayClass)",
+      "Mounts or uses (config, classes, storage, TLS, autoscaling)",
       "Grants access: binding to ServiceAccount and role",
     ]) {
       expect(legend.getByText(text)).toBeTruthy();
@@ -449,7 +449,7 @@ describe("MapCanvas", () => {
         li.textContent === "Grants access: binding to ServiceAccount and role",
     );
     expect(lines[access - 1].textContent).toBe(
-      "Mounts or uses (config, GatewayClass)",
+      "Mounts or uses (config, classes, storage, TLS, autoscaling)",
     );
     expect(lines[access].querySelector(".key-access")).not.toBeNull();
   });

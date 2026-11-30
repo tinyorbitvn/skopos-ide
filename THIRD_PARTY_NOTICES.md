@@ -43,12 +43,12 @@ The Argo CD actions write an Application the way the Argo CD API server does
 - License: Apache-2.0, text under [License texts](#license-texts), chosen of the two the set
   offers (Apache-2.0 and CC-BY-4.0). Copyright The Kubernetes Authors.
 
-The resource map draws 20 of these icons (`pod`, `deploy`, `rs`, `sts`, `ds`, `job`,
+The resource map draws 23 of these icons (`pod`, `deploy`, `rs`, `sts`, `ds`, `job`,
 `cronjob`, `svc`, `ing`, `cm`, `secret`, `sa`, `pvc`, `ns`, `crd`, `role`, `rb`, `c-role`,
-`crb`, `netpol`). `ui/scripts/packK8sIcons.mjs` packs them into path data in
+`crb`, `netpol`, `sc`, `pv`, `hpa`). `ui/scripts/packK8sIcons.mjs` packs them into path data in
 `ui/src/features/map/icons/k8sIcons.ts` and leaves their shapes and colours unchanged. The
-Gateway, HTTPRoute, GatewayClass, ApplicationSet and AppProject icons put a Lucide glyph in the
-frame of the set's Ingress icon; see [npm packages](#npm-packages).
+Gateway, HTTPRoute, GatewayClass, IngressClass, ApplicationSet and AppProject icons put a Lucide
+glyph in the frame of the set's Ingress icon; see [npm packages](#npm-packages).
 
 The Kubernetes logo is a registered trademark of The Linux Foundation; its use here does not
 imply endorsement by The Linux Foundation or the CNCF.
@@ -162,8 +162,8 @@ MIT:
 ISC:
 
 - `lucide-react`: Copyright (c) 2026 Lucide Icons and Contributors. The resource map's Gateway,
-  HTTPRoute, GatewayClass, ApplicationSet and AppProject icons put a Lucide glyph in the frame of
-  the Kubernetes Ingress icon.
+  HTTPRoute, GatewayClass, IngressClass, ApplicationSet and AppProject icons put a Lucide glyph in
+  the frame of the Kubernetes Ingress icon.
 - `yaml`: Copyright Eemeli Aro
 
 Apache-2.0, text under [License texts](#license-texts):

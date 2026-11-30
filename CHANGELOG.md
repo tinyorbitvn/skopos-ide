@@ -6,6 +6,11 @@ release notes (see `docs/releasing.md`).
 
 ## [Unreleased]
 
+- **Storage, autoscaling and ingress classes on the resource map:** StorageClasses, PersistentVolumes,
+  HorizontalPodAutoscalers and IngressClasses appear with their links (a claim's volume and class, an autoscaler's
+  target, an Ingress's class and TLS Secret, and the Service a class's controller runs behind), and Cluster settings
+  can mark namespaces as platform or application.
+
 ## [0.17.0-rc.1] - 2026-11-30
 
 - **SkoposIDE is on the Microsoft Store:** on Windows you can install it from the Microsoft Store, which signs it, so Windows shows no SmartScreen warning, and the Store keeps it up to date. The Store copy keeps its own settings, apart from those of the installer on the releases page; both use the same `~/.kube`.

@@ -31,6 +31,14 @@ pub enum GraphRel {
     Grants,
     Manages,
     Project,
+    /// A claim's volume (map layouts spec §4.2).
+    Volume,
+    /// An autoscaler's target.
+    Scales,
+    /// An Ingress's or Gateway's certificate Secret.
+    Tls,
+    /// A class's controller Service (map layouts spec §4.3).
+    Controller,
 }
 
 /// An object, a referenced object that does not exist, or a load balancer address. `id` is
@@ -62,15 +70,42 @@ pub struct GraphEdge {
     pub rel: GraphRel,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+/// What a namespace is to the map (map layouts spec §4.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
 #[ts(export)]
-pub struct GraphNamespaceCount {
-    pub namespace: String,
-    pub nodes: u32,
+#[serde(rename_all = "camelCase")]
+pub enum NamespaceRole {
+    Application,
+    Platform,
 }
 
-/// What a subscriber receives. A snapshot replaces everything it holds: `counts` gives every
-/// namespace of the whole graph with its node count, by name, and `missing` the plurals of the
+/// Why a namespace is platform: the cluster's settings, the built-in list, or a class
+/// controller it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub enum PlatformBy {
+    Setting,
+    BuiltIn,
+    Controller,
+}
+
+/// A namespace that holds a node (map layouts spec §4.4). `deployedBy` holds the ids of the
+/// Application nodes whose in-cluster destination it is, sorted. Fields carry no doc
+/// comments, so the generated type stays on one line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphNamespace {
+    pub namespace: String,
+    pub nodes: u32,
+    pub role: NamespaceRole,
+    pub platform_by: Option<PlatformBy>,
+    pub deployed_by: Vec<String>,
+}
+
+/// What a subscriber receives. A snapshot replaces everything it holds: `namespaces` gives every
+/// namespace of the whole graph that holds a node, by name, with its role, and `missing` the plurals of the
 /// kinds that could not be listed. A failure is the subscription's last event.
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[ts(export)]
@@ -79,7 +114,7 @@ pub enum GraphEvent {
     Snapshot {
         nodes: Vec<GraphNode>,
         edges: Vec<GraphEdge>,
-        counts: Vec<GraphNamespaceCount>,
+        namespaces: Vec<GraphNamespace>,
         missing: Vec<String>,
         #[serde(rename = "gatewayApi")]
         gateway_api: bool,
@@ -115,9 +150,12 @@ mod tests {
                 to: "ServiceAccount/a/web".into(),
                 rel: GraphRel::RunsAs,
             }],
-            counts: vec![GraphNamespaceCount {
+            namespaces: vec![GraphNamespace {
                 namespace: "a".into(),
                 nodes: 1,
+                role: NamespaceRole::Platform,
+                platform_by: Some(PlatformBy::BuiltIn),
+                deployed_by: vec!["Application/argocd/a".into()],
             }],
             missing: vec!["secrets".into()],
             gateway_api: true,
@@ -132,7 +170,7 @@ mod tests {
                     "statusText": "Running", "facts": [["Ready", "1/1"]],
                 }],
                 "edges": [{ "from": "Pod/a/web", "to": "ServiceAccount/a/web", "rel": "runsAs" }],
-                "counts": [{ "namespace": "a", "nodes": 1 }],
+                "namespaces": [{ "namespace": "a", "nodes": 1, "role": "platform", "platformBy": "builtIn", "deployedBy": ["Application/argocd/a"] }],
                 "missing": ["secrets"],
                 "gatewayApi": true,
             })
@@ -159,6 +197,20 @@ mod tests {
         assert_eq!(
             serde_json::to_value([GraphRel::Manages, GraphRel::Project]).unwrap(),
             json!(["manages", "project"])
+        );
+    }
+
+    #[test]
+    fn map_layout_relations_serialize_as_the_interface_reads_them() {
+        assert_eq!(
+            serde_json::to_value([
+                GraphRel::Volume,
+                GraphRel::Scales,
+                GraphRel::Tls,
+                GraphRel::Controller
+            ])
+            .unwrap(),
+            json!(["volume", "scales", "tls", "controller"])
         );
     }
 }
