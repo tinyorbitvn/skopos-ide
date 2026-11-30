@@ -164,3 +164,49 @@ test("a description shows under the label and the checked item is marked", () =>
     screen.getByTestId("menu-item-deep").getAttribute("aria-current"),
   ).toBeNull();
 });
+
+function showPlaced(placeClassName?: string) {
+  render(
+    <PickerMenu
+      trigger={({ open, toggle }) => (
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={toggle}
+          data-testid="open"
+        >
+          Model
+        </button>
+      )}
+      label="Model"
+      searchLabel="Search models"
+      sections={sections(vi.fn())}
+      empty={(query) => `No model matches "${query}".`}
+      placeClassName={placeClassName}
+      testId="models"
+    />,
+  );
+  fireEvent.click(screen.getByTestId("open"));
+  return {
+    anchor: screen.getByTestId("open").parentElement as HTMLElement,
+    list: screen.getByTestId("models"),
+  };
+}
+
+test("without a place class the list opens beside its positioned trigger", () => {
+  const { anchor, list } = showPlaced();
+  expect(anchor.className).toBe("anchor");
+  expect(list.className).toBe("panel bottom start");
+  expect(list.style.maxHeight).not.toBe("");
+});
+
+test("a place class sets where the list sits, against the trigger's positioned ancestor", () => {
+  const { anchor, list } = showPlaced("under-header");
+  expect(anchor.className).toBe("anchor unpositioned");
+  expect(list.className).toBe("panel under-header");
+});
+
+test("a placed list leaves its height cap to the place class", () => {
+  const { list } = showPlaced("under-header");
+  expect(list.style.maxHeight).toBe("");
+});

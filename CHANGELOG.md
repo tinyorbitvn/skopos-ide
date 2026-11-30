@@ -10,6 +10,8 @@ release notes (see `docs/releasing.md`).
   HorizontalPodAutoscalers and IngressClasses appear with their links (a claim's volume and class, an autoscaler's
   target, an Ingress's class and TLS Secret, and the Service a class's controller runs behind), and Cluster settings
   can mark namespaces as platform or application.
+- **Model list in the agent panel:** the chat header's model list opens under the header at the panel's right edge,
+  like the scope and agent lists, so it stays inside the window. Before, it could run past the window's right edge.
 
 ## [0.17.0-rc.1] - 2026-11-30
 

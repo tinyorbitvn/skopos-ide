@@ -54,6 +54,7 @@ export function ModelPicker() {
       searchLabel="Search models"
       testId="agent-model-menu"
       width={300}
+      placeClassName={styles.modelList}
       sections={modelSections(
         model,
         (id) => void useAgentChat.getState().setModel(id),
