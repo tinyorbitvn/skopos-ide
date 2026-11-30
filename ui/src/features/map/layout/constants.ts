@@ -98,7 +98,11 @@ export const ARGO_BOX: ReadonlySet<string> = new Set([
   "Application",
 ]);
 
-/** Relations drawn in the dashed "uses" style; `project` is an Application's AppProject. */
+/**
+ * Relations drawn in the dashed "uses" style: `project` is an Application's AppProject, and
+ * `volume`, `scales`, `tls` and `controller` are the storage, autoscaling, TLS and controller
+ * links of map layouts spec §4.2.
+ */
 export const USE: ReadonlySet<GraphRel> = new Set([
   "mounts",
   "env",
@@ -106,6 +110,10 @@ export const USE: ReadonlySet<GraphRel> = new Set([
   "claims",
   "class",
   "project",
+  "volume",
+  "scales",
+  "tls",
+  "controller",
 ]);
 
 /** Relations drawn in the dotted "access" style: binding to ServiceAccount and role. */

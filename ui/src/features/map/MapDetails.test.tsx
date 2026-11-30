@@ -6,6 +6,7 @@ import {
   DEMO,
   demoGraph,
   drawnHiding,
+  gedge,
   gnode,
   POLICY,
   policyArgoGraph,
@@ -276,6 +277,20 @@ describe("MapDetails of policies and Argo CD", () => {
     expect(connections()).toEqual([
       `in project ${ARGO.app}: Applications Applicationshop`,
       `in project ${ARGO.nightly}: Applications Applicationnightly`,
+    ]);
+  });
+
+  it("labels a claim's volume Uses volume", () => {
+    const claim = "PersistentVolumeClaim/a/data";
+    const volume = "PersistentVolume//pv-1";
+    show(claim, {
+      model: buildModel(
+        [gnode(claim), gnode(volume)],
+        [gedge(claim, "volume", volume)],
+      ),
+    });
+    expect(connections()).toEqual([
+      `out volume ${volume}: Uses volume PersistentVolumepv-1`,
     ]);
   });
 

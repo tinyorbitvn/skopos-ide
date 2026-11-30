@@ -9,6 +9,8 @@ pub(crate) const GATEWAY_GROUP: &str = "gateway.networking.k8s.io";
 pub(crate) const RBAC_GROUP: &str = "rbac.authorization.k8s.io";
 pub(crate) const CILIUM_GROUP: &str = "cilium.io";
 pub(crate) const ARGO_GROUP: &str = "argoproj.io";
+pub(crate) const STORAGE_GROUP: &str = "storage.k8s.io";
+pub(crate) const AUTOSCALING_GROUP: &str = "autoscaling";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Kind {
@@ -40,10 +42,15 @@ pub(crate) enum Kind {
     Application,
     ApplicationSet,
     AppProject,
+    /// Map layouts spec §4.1.
+    StorageClass,
+    PersistentVolume,
+    HorizontalPodAutoscaler,
+    IngressClass,
 }
 
 impl Kind {
-    pub(crate) const ALL: [Kind; 27] = [
+    pub(crate) const ALL: [Kind; 31] = [
         Kind::Pod,
         Kind::Service,
         Kind::Deployment,
@@ -71,6 +78,10 @@ impl Kind {
         Kind::Application,
         Kind::ApplicationSet,
         Kind::AppProject,
+        Kind::StorageClass,
+        Kind::PersistentVolume,
+        Kind::HorizontalPodAutoscaler,
+        Kind::IngressClass,
     ];
 
     /// The Kubernetes kind, as node ids and owner references spell it.
@@ -103,6 +114,10 @@ impl Kind {
             Kind::Application => "Application",
             Kind::ApplicationSet => "ApplicationSet",
             Kind::AppProject => "AppProject",
+            Kind::StorageClass => "StorageClass",
+            Kind::PersistentVolume => "PersistentVolume",
+            Kind::HorizontalPodAutoscaler => "HorizontalPodAutoscaler",
+            Kind::IngressClass => "IngressClass",
         }
     }
 
@@ -110,22 +125,24 @@ impl Kind {
         match self {
             Kind::Deployment | Kind::ReplicaSet | Kind::StatefulSet | Kind::DaemonSet => "apps",
             Kind::Job | Kind::CronJob => "batch",
-            Kind::Ingress | Kind::NetworkPolicy => "networking.k8s.io",
+            Kind::Ingress | Kind::NetworkPolicy | Kind::IngressClass => "networking.k8s.io",
             Kind::GatewayClass | Kind::Gateway | Kind::HttpRoute => GATEWAY_GROUP,
             Kind::Role | Kind::RoleBinding | Kind::ClusterRole | Kind::ClusterRoleBinding => {
                 RBAC_GROUP
             }
             Kind::CiliumNetworkPolicy | Kind::CiliumClusterwideNetworkPolicy => CILIUM_GROUP,
             Kind::Application | Kind::ApplicationSet | Kind::AppProject => ARGO_GROUP,
+            Kind::StorageClass => STORAGE_GROUP,
+            Kind::HorizontalPodAutoscaler => AUTOSCALING_GROUP,
             _ => "",
         }
     }
 
-    /// The version the graph lists (network policies spec §2): `v2` for the Cilium kinds,
-    /// `v1alpha1` for the Argo CD kinds, `v1` for every other.
+    /// The version the graph lists (network policies spec §2): `v2` for the Cilium kinds and
+    /// the autoscaler, `v1alpha1` for the Argo CD kinds, `v1` for every other.
     pub(crate) fn version(self) -> &'static str {
         match self.group() {
-            CILIUM_GROUP => "v2",
+            CILIUM_GROUP | AUTOSCALING_GROUP => "v2",
             ARGO_GROUP => "v1alpha1",
             _ => "v1",
         }
@@ -160,6 +177,10 @@ impl Kind {
             Kind::Application => "applications",
             Kind::ApplicationSet => "applicationsets",
             Kind::AppProject => "appprojects",
+            Kind::StorageClass => "storageclasses",
+            Kind::PersistentVolume => "persistentvolumes",
+            Kind::HorizontalPodAutoscaler => "horizontalpodautoscalers",
+            Kind::IngressClass => "ingressclasses",
         }
     }
 
@@ -171,6 +192,9 @@ impl Kind {
                 | Kind::ClusterRoleBinding
                 | Kind::Namespace
                 | Kind::CiliumClusterwideNetworkPolicy
+                | Kind::StorageClass
+                | Kind::PersistentVolume
+                | Kind::IngressClass
         )
     }
 
@@ -317,6 +341,28 @@ mod tests {
                 ("Application", ARGO_GROUP, "applications", true, false),
                 ("ApplicationSet", ARGO_GROUP, "applicationsets", true, false),
                 ("AppProject", ARGO_GROUP, "appprojects", true, false),
+                (
+                    "StorageClass",
+                    "storage.k8s.io",
+                    "storageclasses",
+                    false,
+                    false
+                ),
+                ("PersistentVolume", "", "persistentvolumes", false, false),
+                (
+                    "HorizontalPodAutoscaler",
+                    "autoscaling",
+                    "horizontalpodautoscalers",
+                    true,
+                    false
+                ),
+                (
+                    "IngressClass",
+                    "networking.k8s.io",
+                    "ingressclasses",
+                    false,
+                    false
+                ),
             ]
         );
         let versions: Vec<_> = Kind::ALL
@@ -332,6 +378,7 @@ mod tests {
                 (Kind::Application, "v1alpha1"),
                 (Kind::ApplicationSet, "v1alpha1"),
                 (Kind::AppProject, "v1alpha1"),
+                (Kind::HorizontalPodAutoscaler, "v2"),
             ]
         );
         let policies: Vec<_> = Kind::ALL.into_iter().filter(|k| k.is_policy()).collect();
@@ -400,6 +447,18 @@ mod tests {
                 kind: "ClusterRoleBinding".into(),
                 namespaced: false,
             }
+        );
+    }
+
+    #[test]
+    fn the_autoscaler_is_read_at_autoscaling_v2() {
+        assert_eq!(Kind::HorizontalPodAutoscaler.version(), "v2");
+        assert_eq!(Kind::StorageClass.version(), "v1");
+        assert_eq!(Kind::IngressClass.version(), "v1");
+        assert_eq!(Kind::PersistentVolume.version(), "v1");
+        assert_eq!(
+            Kind::from_group_kind("autoscaling", "HorizontalPodAutoscaler"),
+            Some(Kind::HorizontalPodAutoscaler)
         );
     }
 

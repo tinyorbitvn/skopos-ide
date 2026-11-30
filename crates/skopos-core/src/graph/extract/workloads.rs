@@ -182,6 +182,48 @@ fn duration(job: &Value) -> Option<String> {
     }
 }
 
+/// Map layouts spec §4.1: a condition that says it cannot scale makes a warning with its
+/// message; only an `apps` target gets a `scales` edge, any other keeps its `Target` fact.
+pub(super) fn autoscaler(item: &mut Item, object: &Value) {
+    let blocked = ["AbleToScale", "ScalingActive"]
+        .into_iter()
+        .find_map(|kind| {
+            let found = condition(object, kind)?;
+            (found["status"] == "False").then(|| {
+                text(found, "/message")
+                    .or_else(|| text(found, "/reason"))
+                    .unwrap_or_else(|| format!("{kind} is false"))
+            })
+        });
+    (item.status, item.status_text) = match blocked {
+        Some(message) => (GraphStatus::Warning, Some(message)),
+        None => (GraphStatus::Nominal, None),
+    };
+    let kind = text(object, "/spec/scaleTargetRef/kind");
+    let name = text(object, "/spec/scaleTargetRef/name");
+    if let (Some(kind), Some(name)) = (kind, name) {
+        item.fact("Target", format!("{kind} {name}"));
+        let apps = text(object, "/spec/scaleTargetRef/apiVersion")
+            .is_some_and(|version| version.starts_with("apps/"));
+        let target = match kind.as_str() {
+            "Deployment" if apps => Some(Kind::Deployment),
+            "StatefulSet" if apps => Some(Kind::StatefulSet),
+            "ReplicaSet" if apps => Some(Kind::ReplicaSet),
+            _ => None,
+        };
+        if let Some(target) = target {
+            item.refer(GraphRel::Scales, target, &name);
+        }
+    }
+    let min = count(object, "/spec/minReplicas", 1);
+    let max = count(object, "/spec/maxReplicas", 0);
+    let current = count(object, "/status/currentReplicas", 0);
+    item.fact("Replicas", format!("{current} ({min}–{max})"));
+    if max > 0 && current == max {
+        item.fact("At maximum", "Yes");
+    }
+}
+
 pub(super) fn cron_job(item: &mut Item, object: &Value) {
     let suspended = object
         .pointer("/spec/suspend")
@@ -576,6 +618,60 @@ mod tests {
             None
         );
         assert_eq!(duration(&job("not a time", "2026-11-12T08:00:00Z")), None);
+    }
+
+    #[test]
+    fn an_autoscaler_scales_its_target_and_says_when_it_cannot() {
+        let autoscaler = |target: serde_json::Value, conditions: serde_json::Value| {
+            item(
+                Kind::HorizontalPodAutoscaler,
+                json!({
+                    "metadata": { "name": "web", "namespace": "a" },
+                    "spec": { "scaleTargetRef": target, "maxReplicas": 5 },
+                    "status": { "currentReplicas": 5, "conditions": conditions },
+                }),
+            )
+        };
+        let deployment = json!({ "apiVersion": "apps/v1", "kind": "Deployment", "name": "web" });
+        let healthy = autoscaler(
+            deployment.clone(),
+            json!([{ "type": "AbleToScale", "status": "True" }, { "type": "ScalingActive", "status": "True" }]),
+        );
+        assert_eq!(
+            (healthy.status, healthy.status_text.as_deref()),
+            (GraphStatus::Nominal, None)
+        );
+        assert_eq!(
+            facts(&healthy),
+            [
+                ("Target", "Deployment web"),
+                ("Replicas", "5 (1–5)"),
+                ("At maximum", "Yes")
+            ]
+        );
+        assert_eq!(
+            refs(&healthy),
+            [(GraphRel::Scales, "Deployment/a/web".to_owned(), false)]
+        );
+
+        let blocked = autoscaler(
+            deployment,
+            json!([{ "type": "ScalingActive", "status": "False", "reason": "FailedGetResourceMetric", "message": "no metrics" }]),
+        );
+        assert_eq!(
+            (blocked.status, blocked.status_text.as_deref()),
+            (GraphStatus::Warning, Some("no metrics"))
+        );
+
+        let rollout = autoscaler(
+            json!({ "apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout", "name": "web" }),
+            json!([]),
+        );
+        assert_eq!(facts(&rollout)[0], ("Target", "Rollout web"));
+        assert!(
+            refs(&rollout).is_empty(),
+            "a target the graph does not read gives no edge"
+        );
     }
 
     #[test]

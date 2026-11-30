@@ -31,6 +31,14 @@ pub enum GraphRel {
     Grants,
     Manages,
     Project,
+    /// A claim's volume (map layouts spec §4.2).
+    Volume,
+    /// An autoscaler's target.
+    Scales,
+    /// An Ingress's or Gateway's certificate Secret.
+    Tls,
+    /// A class's controller Service (map layouts spec §4.3).
+    Controller,
 }
 
 /// An object, a referenced object that does not exist, or a load balancer address. `id` is
@@ -159,6 +167,20 @@ mod tests {
         assert_eq!(
             serde_json::to_value([GraphRel::Manages, GraphRel::Project]).unwrap(),
             json!(["manages", "project"])
+        );
+    }
+
+    #[test]
+    fn map_layout_relations_serialize_as_the_interface_reads_them() {
+        assert_eq!(
+            serde_json::to_value([
+                GraphRel::Volume,
+                GraphRel::Scales,
+                GraphRel::Tls,
+                GraphRel::Controller
+            ])
+            .unwrap(),
+            json!(["volume", "scales", "tls", "controller"])
         );
     }
 }

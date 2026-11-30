@@ -95,6 +95,8 @@ pub(super) fn application(item: &mut Item, object: &Value) {
     item.fact_if("Sync", sync);
     item.fact_if("Revision", revision(object));
     item.fact_if("Destination", destination(object));
+    item.destination =
+        text(object, "/spec/destination/namespace").filter(|_| targets_this_cluster(object));
 
     // An entry without a kind or a name names nothing. A namespaced object Argo CD wrote no
     // namespace for is in the destination's namespace.
@@ -476,6 +478,30 @@ mod tests {
             );
             assert!(set.facts.is_empty() && set.refs.is_empty());
         }
+    }
+
+    #[test]
+    fn an_application_keeps_its_in_cluster_destination_namespace() {
+        let by_server = application(
+            json!({ "destination": { "server": "https://kubernetes.default.svc", "namespace": "shop" } }),
+            json!({}),
+        );
+        assert_eq!(by_server.destination.as_deref(), Some("shop"));
+        let by_name = application(
+            json!({ "destination": { "name": "in-cluster", "namespace": "shop" } }),
+            json!({}),
+        );
+        assert_eq!(by_name.destination.as_deref(), Some("shop"));
+        let remote = application(
+            json!({ "destination": { "server": "https://other.example.com", "namespace": "shop" } }),
+            json!({}),
+        );
+        assert_eq!(remote.destination, None);
+        let no_namespace = application(
+            json!({ "destination": { "name": "in-cluster" } }),
+            json!({}),
+        );
+        assert_eq!(no_namespace.destination, None);
     }
 
     #[test]

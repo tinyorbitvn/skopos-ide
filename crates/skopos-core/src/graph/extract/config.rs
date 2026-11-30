@@ -3,8 +3,7 @@
 
 use serde_json::Value;
 
-use super::{items, text, Item};
-use crate::graph::types::GraphStatus;
+use super::{text, Item};
 
 fn key_count(object: &Value, pointer: &str) -> usize {
     object
@@ -29,26 +28,6 @@ pub(super) fn service_account(item: &mut Item, object: &Value) {
         .and_then(Value::as_bool)
         != Some(false);
     item.fact("Automount token", if automount { "Yes" } else { "No" });
-}
-
-pub(super) fn claim(item: &mut Item, object: &Value) {
-    let phase = text(object, "/status/phase");
-    item.status = match phase.as_deref() {
-        Some("Pending") => GraphStatus::Warning,
-        Some("Lost") => GraphStatus::Critical,
-        _ => GraphStatus::Neutral,
-    };
-    item.status_text.clone_from(&phase);
-    item.fact_if("Status", phase);
-    item.fact_if("Capacity", text(object, "/status/capacity/storage"));
-    item.fact_if("Storage class", text(object, "/spec/storageClassName"));
-    let modes: Vec<String> = items(object, "/spec/accessModes")
-        .iter()
-        .filter_map(|mode| mode.as_str().map(str::to_owned))
-        .collect();
-    if !modes.is_empty() {
-        item.fact("Access modes", modes.join(", "));
-    }
 }
 
 #[cfg(test)]
@@ -108,48 +87,5 @@ mod tests {
             json!({ "metadata": { "name": "o", "namespace": "a" }, "automountServiceAccountToken": false }),
         );
         assert_eq!(facts(&off), [("Automount token", "No")]);
-    }
-
-    #[test]
-    fn a_claim_reads_its_phase() {
-        let claim = |phase: Option<&str>| {
-            item(
-                Kind::PersistentVolumeClaim,
-                json!({
-                    "metadata": { "name": "data", "namespace": "a" },
-                    "spec": { "storageClassName": "standard", "accessModes": ["ReadWriteOnce", "ReadOnlyMany"] },
-                    "status": { "phase": phase, "capacity": { "storage": "1Gi" } },
-                }),
-            )
-        };
-        let bound = claim(Some("Bound"));
-        assert_eq!(
-            (bound.status, bound.status_text.as_deref()),
-            (GraphStatus::Neutral, Some("Bound"))
-        );
-        assert_eq!(
-            facts(&bound),
-            [
-                ("Status", "Bound"),
-                ("Capacity", "1Gi"),
-                ("Storage class", "standard"),
-                ("Access modes", "ReadWriteOnce, ReadOnlyMany"),
-            ]
-        );
-        let pending = claim(Some("Pending"));
-        assert_eq!(
-            (pending.status, pending.status_text.as_deref()),
-            (GraphStatus::Warning, Some("Pending"))
-        );
-        let lost = claim(Some("Lost"));
-        assert_eq!(
-            (lost.status, lost.status_text.as_deref()),
-            (GraphStatus::Critical, Some("Lost"))
-        );
-        let unknown = claim(None);
-        assert_eq!(
-            (unknown.status, unknown.status_text.as_deref()),
-            (GraphStatus::Neutral, None)
-        );
     }
 }
