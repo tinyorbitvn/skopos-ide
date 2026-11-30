@@ -437,11 +437,15 @@ export function validate(
   if (bad.length > 0) {
     errors.accessibleNamespaces = `Not a namespace name: ${bad.join(", ")}`;
   }
-  for (const field of ["platformNamespaces", "applicationNamespaces"] as const) {
+  for (const field of [
+    "platformNamespaces",
+    "applicationNamespaces",
+  ] as const) {
     const wrong = splitNamespaces(draft[field]).filter(
       (name) => !isDnsLabel(name),
     );
-    if (wrong.length > 0) errors[field] = `Not a namespace name: ${wrong.join(", ")}`;
+    if (wrong.length > 0)
+      errors[field] = `Not a namespace name: ${wrong.join(", ")}`;
   }
   const platform = new Set(splitNamespaces(draft.platformNamespaces));
   const both = splitNamespaces(draft.applicationNamespaces).filter((name) =>
