@@ -56,6 +56,8 @@ const edges = () =>
         `${el.getAttribute("data-from")} ${el.getAttribute("data-rel")} ${el.getAttribute("data-to")}`,
     );
 
+const offPath = (el: Element) => el.getAttribute("data-off-path") === "true";
+
 const zoom = () => screen.getByTestId("map-zoom-label").textContent;
 
 beforeEach(() => {
@@ -640,6 +642,80 @@ describe("the selection's halo", () => {
   });
 });
 
+describe("the path", () => {
+  const layered = {
+    layout: "layered" as LayoutName,
+    memoryKey: "c1|cluster|layered",
+  };
+
+  it("draws a hovered node's path and dims the rest, until the pointer leaves", () => {
+    draw(layered);
+    fireEvent.pointerOver(node(DEMO.podA));
+    expect(offPath(node(DEMO.podA))).toBe(false);
+    expect(offPath(node(DEMO.service))).toBe(false);
+    expect(offPath(node(DEMO.jobPod))).toBe(true);
+    // The search's dim class is not the path's.
+    expect(node(DEMO.jobPod).classList.contains("dim")).toBe(false);
+    const marks = screen
+      .getAllByTestId("map-edge")
+      .map((e) => e.getAttribute("data-path"));
+    expect(marks).toContain("true");
+    expect(marks).toContain("false");
+    fireEvent.pointerLeave(screen.getByTestId("map-canvas"));
+    expect(offPath(node(DEMO.jobPod))).toBe(false);
+    expect(
+      screen
+        .getAllByTestId("map-edge")
+        .some((e) => e.hasAttribute("data-path")),
+    ).toBe(false);
+  });
+
+  it("keeps the selection's path, which a hover replaces while it lasts", () => {
+    draw({ ...layered, selected: DEMO.jobPod });
+    expect(offPath(node(DEMO.podA))).toBe(true);
+    fireEvent.pointerOver(node(DEMO.podA));
+    expect(offPath(node(DEMO.podA))).toBe(false);
+    expect(offPath(node(DEMO.jobPod))).toBe(true);
+    fireEvent.pointerLeave(screen.getByTestId("map-canvas"));
+    expect(offPath(node(DEMO.podA))).toBe(true);
+  });
+
+  it("shows the path in Grouped and Force too", () => {
+    for (const layout of ["grouped", "force"] as const) {
+      const { unmount } = draw({
+        layout,
+        memoryKey: `c1|cluster|${layout}`,
+        selected: DEMO.podA,
+      });
+      expect(offPath(node(DEMO.service))).toBe(false);
+      expect(offPath(node(DEMO.jobPod))).toBe(true);
+      unmount();
+    }
+  });
+
+  it("the path clears when its object goes, and the selection's path returns when the pointer leaves", () => {
+    const { rerender, props } = draw({ ...layered, selected: DEMO.jobPod });
+    fireEvent.pointerOver(node(DEMO.podA));
+    const { nodes, edges } = demoGraph();
+    const without = buildModel(
+      nodes.filter((n) => n.id !== DEMO.podA),
+      edges.filter((e) => e.from !== DEMO.podA && e.to !== DEMO.podA),
+    );
+    rerender(
+      <MapCanvas
+        {...props}
+        model={without}
+        ids={without.nodes.map((n) => n.id)}
+      />,
+    );
+    expect(offPath(node(DEMO.jobPod))).toBe(false);
+    expect(offPath(node(DEMO.podB))).toBe(true);
+    fireEvent.pointerLeave(screen.getByTestId("map-canvas"));
+    expect(offPath(node(DEMO.jobPod))).toBe(false);
+    expect(offPath(node(DEMO.podB))).toBe(true);
+  });
+});
+
 describe("MapCanvas in Architecture", () => {
   function drawArch(f: ArchFixture, over: Partial<MapCanvasProps> = {}) {
     return draw({
@@ -881,5 +957,35 @@ describe("MapCanvas in Architecture", () => {
     expect(
       legend.queryByText("Outside the cluster (load balancers)"),
     ).toBeNull();
+  });
+
+  it("draws the path's own edges while it shows, and marks the lines", () => {
+    drawArch(defaultCluster());
+    expect(screen.getAllByTestId("map-edge")).toHaveLength(1);
+    fireEvent.pointerOver(node(IDS.podA));
+    const drawn = screen.getAllByTestId("map-edge");
+    expect(drawn.length).toBeGreaterThan(1);
+    const pathOnly = drawn.filter(
+      (e) => e.getAttribute("data-rest") === "false",
+    );
+    expect(pathOnly.length).toBeGreaterThan(0);
+    expect(pathOnly.every((e) => e.getAttribute("data-path") === "true")).toBe(
+      true,
+    );
+    expect(offPath(node(IDS.podA))).toBe(false);
+    expect(offPath(node(IDS.web))).toBe(false);
+    expect(offPath(node(IDS.db))).toBe(true);
+    expect(
+      screen
+        .getAllByTestId("map-line")
+        .every((l) => l.hasAttribute("data-path")),
+    ).toBe(true);
+    fireEvent.pointerLeave(screen.getByTestId("map-canvas"));
+    expect(screen.getAllByTestId("map-edge")).toHaveLength(1);
+    expect(
+      screen
+        .getAllByTestId("map-line")
+        .some((l) => l.hasAttribute("data-path")),
+    ).toBe(false);
   });
 });

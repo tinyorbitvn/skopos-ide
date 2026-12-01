@@ -596,3 +596,9 @@
   outline: none;
   box-shadow: var(--focus-ring);
 }
+
+/* Off the hovered or selected node's path (map layouts spec §5.3): the dim look, apart from the search's. */
+.svg [data-off-path="true"],
+.compactSvg [data-off-path="true"] {
+  opacity: 0.25;
+}

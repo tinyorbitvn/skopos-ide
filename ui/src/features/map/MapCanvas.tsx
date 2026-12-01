@@ -28,10 +28,11 @@ import {
 } from "./ArchitectureParts";
 import { KindIcon } from "./icons/KindIcon";
 import { columnsFor } from "./layout/architecture";
-import { architectureScene } from "./layout/architectureEdges";
+import { architectureScene, settle } from "./layout/architectureEdges";
 import type { Flow, Positions } from "./layout/grouped";
 import styles from "./MapCanvas.module.css";
 import { levelSort, type MapModel, nodeOf, statusLine } from "./model";
+import { edgeOnPath, lineOnPath, pathOf } from "./path";
 import {
   arrange,
   buildScene,
@@ -200,6 +201,7 @@ const MapBox = memo(function MapBox(props: {
   focus: boolean;
   selected: boolean;
   dim: boolean;
+  off?: boolean;
 }) {
   const { box: b, status } = props;
   const r = b.rect;
@@ -227,6 +229,7 @@ const MapBox = memo(function MapBox(props: {
         props.dim && styles.dim,
       )}
       data-box={b.key}
+      data-off-path={props.off ? "true" : undefined}
       {...nodeProps}
     >
       <rect x={r.x0} y={r.y0} width={r.x1 - r.x0} height={r.y1 - r.y0} />
@@ -249,6 +252,9 @@ const MapBox = memo(function MapBox(props: {
 const MapEdgeLine = memo(function MapEdgeLine(props: {
   edge: SceneEdge;
   dim: boolean;
+  /** Whether it is on the path while one shows; null or absent while none does. */
+  path?: boolean | null;
+  off?: boolean;
 }) {
   const e = props.edge;
   return (
@@ -258,6 +264,8 @@ const MapEdgeLine = memo(function MapEdgeLine(props: {
       data-rel={e.rel}
       data-to={e.to}
       data-rest={String(e.rest)}
+      data-path={props.path == null ? undefined : String(props.path)}
+      data-off-path={props.off ? "true" : undefined}
       data-via={e.via?.join(",")}
       className={classes(styles.edge, styles[e.style], props.dim && styles.dim)}
     >
@@ -306,6 +314,7 @@ const MapIcon = memo(function MapIcon(props: {
   status: GraphStatus;
   selected: boolean;
   dim: boolean;
+  off?: boolean;
 }) {
   const { icon: s, status } = props;
   return (
@@ -316,6 +325,7 @@ const MapIcon = memo(function MapIcon(props: {
       data-kind={s.node.kind}
       data-status={status}
       aria-selected={props.selected}
+      data-off-path={props.off ? "true" : undefined}
       className={classes(
         styles.node,
         props.selected && styles.selected,
@@ -346,12 +356,13 @@ const MapIcon = memo(function MapIcon(props: {
 const HALO_HALF = 3;
 
 /** Around a selected icon, whose 4 px ring ends 2 px outside its radius. */
-function IconHalo(props: { icon: SceneIcon; dim: boolean }) {
+function IconHalo(props: { icon: SceneIcon; dim: boolean; off?: boolean }) {
   const s = props.icon;
   return (
     <g
       data-testid="map-halo"
       data-for={s.id}
+      data-off-path={props.off ? "true" : undefined}
       className={props.dim ? styles.dim : undefined}
       transform={`translate(${s.x} ${s.y})`}
     >
@@ -361,13 +372,19 @@ function IconHalo(props: { icon: SceneIcon; dim: boolean }) {
 }
 
 /** Around a selected box, whose 2.5 px line ends 1.25 px outside its frame. */
-function BoxHalo(props: { box: SceneBox; id: string; dim: boolean }) {
+function BoxHalo(props: {
+  box: SceneBox;
+  id: string;
+  dim: boolean;
+  off?: boolean;
+}) {
   const r = props.box.rect;
   const out = 1.25 + HALO_HALF;
   return (
     <g
       data-testid="map-halo"
       data-for={props.id}
+      data-off-path={props.off ? "true" : undefined}
       className={props.dim ? styles.dim : undefined}
     >
       <rect
@@ -812,6 +829,37 @@ export function MapCanvas({
     (e: SceneEdge) => searching && !lit(e.from) && !lit(e.to),
     [searching, lit],
   );
+  // The path (map layouts spec §5.3): the hovered node's, else the selection's, while it is drawn.
+  const [hover, setHover] = useState<string | null>(null);
+  const pathId =
+    hover !== null && scene.centres[hover]
+      ? hover
+      : selected !== null && scene.centres[selected]
+        ? selected
+        : null;
+  const path = useMemo(() => pathOf(model, pathId), [model, pathId]);
+  const off = useCallback(
+    (id: string) => path !== null && !path.has(id),
+    [path],
+  );
+  const pathNamespaces = useMemo(
+    () =>
+      path === null
+        ? null
+        : new Set([...path].map((id) => model.byId.get(id)?.namespace)),
+    [path, model],
+  );
+  // Architecture draws the path's own edges while it shows, spread off what is drawn at rest.
+  const pathEdges = useMemo(
+    () =>
+      scene.parts && path
+        ? settle(
+            scene,
+            scene.edges.filter((e) => !e.rest && edgeOnPath(e, path)),
+          )
+        : [],
+    [scene, path],
+  );
   // Under Force, edges between namespaces are drawn only for the selected node.
   const edges = useMemo(
     () =>
@@ -848,10 +896,16 @@ export function MapCanvas({
               status={t.id === null ? undefined : model.byId.get(t.id)?.status}
               selected={selected}
               dim={dimId}
+              off={off}
             />
           ))}
           {parts.headers.map((h) => (
-            <ArchHeader key={h.key} header={h} dim={false} />
+            <ArchHeader
+              key={h.key}
+              header={h}
+              dim={false}
+              off={pathNamespaces !== null && !pathNamespaces.has(h.namespace)}
+            />
           ))}
           {parts.items.map((it) => (
             <ArchItem
@@ -860,6 +914,7 @@ export function MapCanvas({
               status={it.node ? model.byId.get(it.key)?.status : undefined}
               selected={it.key === item}
               dim={it.node !== null && dimId(it.key)}
+              off={it.node !== null && off(it.key)}
             />
           ))}
           {parts.squares.map((s) => (
@@ -869,6 +924,7 @@ export function MapCanvas({
               status={model.byId.get(s.id)?.status ?? s.status}
               selected={s.id === selected}
               dim={dimId(s.id)}
+              off={off(s.id)}
             />
           ))}
           {parts.chips.map((c) => (
@@ -876,12 +932,32 @@ export function MapCanvas({
           ))}
           <g>
             {edges.map((e) => (
-              <MapEdgeLine key={e.key} edge={e} dim={dimEdge(e)} />
+              <MapEdgeLine
+                key={e.key}
+                edge={e}
+                dim={dimEdge(e)}
+                path={path === null ? null : edgeOnPath(e, path)}
+                off={path !== null && !edgeOnPath(e, path)}
+              />
             ))}
           </g>
-          {parts.lines.map((l) => (
-            <ArchLine key={l.key} line={l} dim={false} path={null} />
-          ))}
+          <g>
+            {pathEdges.map((e) => (
+              <MapEdgeLine key={e.key} edge={e} dim={dimEdge(e)} path />
+            ))}
+          </g>
+          {parts.lines.map((l) => {
+            const on = path === null ? null : lineOnPath(l, path, model);
+            return (
+              <ArchLine
+                key={l.key}
+                line={l}
+                dim={false}
+                path={on}
+                off={on === false}
+              />
+            );
+          })}
         </>
       );
     }
@@ -897,7 +973,13 @@ export function MapCanvas({
             <Fragment key={b.key}>
               {/* Over the boxes around it, under the box itself. */}
               {on && b.node ? (
-                <BoxHalo key={picks} box={b} id={b.node.id} dim={dim} />
+                <BoxHalo
+                  key={picks}
+                  box={b}
+                  id={b.node.id}
+                  dim={dim}
+                  off={off(b.node.id)}
+                />
               ) : null}
               <MapBox
                 box={b}
@@ -905,18 +987,39 @@ export function MapCanvas({
                 focus={b.node !== null && b.node.id === focusId}
                 selected={on}
                 dim={dim}
+                off={b.node !== null && off(b.node.id)}
               />
             </Fragment>
           );
         })}
         <g>
           {edges.map((e) => (
-            <MapEdgeLine key={e.key} edge={e} dim={dimEdge(e)} />
+            <MapEdgeLine
+              key={e.key}
+              edge={e}
+              dim={dimEdge(e)}
+              path={path === null ? null : edgeOnPath(e, path)}
+              off={path !== null && !edgeOnPath(e, path)}
+            />
           ))}
         </g>
       </>
     );
-  }, [scene, model, edges, focusId, selected, searching, lit, dimEdge, picks]);
+  }, [
+    scene,
+    model,
+    edges,
+    focusId,
+    selected,
+    searching,
+    lit,
+    dimEdge,
+    picks,
+    path,
+    off,
+    pathEdges,
+    pathNamespaces,
+  ]);
   const over = useMemo(() => {
     if (scene.parts) {
       const box = selected === null ? null : archBox(scene.parts, selected);
@@ -928,6 +1031,7 @@ export function MapCanvas({
               box={box}
               id={selected}
               dim={searching && !lit(selected)}
+              off={off(selected)}
             />
           ) : null}
           <g className={styles.hot}>
@@ -946,6 +1050,7 @@ export function MapCanvas({
             key={`${picked.id}|${picks}`}
             icon={picked}
             dim={searching && !lit(picked.id)}
+            off={off(picked.id)}
           />
         ) : null}
         {scene.icons.map((s) => (
@@ -955,6 +1060,7 @@ export function MapCanvas({
             status={model.byId.get(s.id)?.status ?? s.node.status}
             selected={s.id === selected}
             dim={searching && !lit(s.id)}
+            off={off(s.id)}
           />
         ))}
         <g className={styles.hot}>
@@ -968,7 +1074,7 @@ export function MapCanvas({
         </g>
       </>
     );
-  }, [scene, model, hot, selected, searching, lit, picks]);
+  }, [scene, model, hot, selected, searching, lit, picks, off]);
 
   // Nodes, boxes and areas are found from the event's target, so the drawing itself
   // holds no handlers.
@@ -1034,6 +1140,10 @@ export function MapCanvas({
         onKeyDown={onKeyDown}
         onPointerDown={onPointerDown}
         onClick={onClick}
+        onPointerOver={(e) =>
+          setHover(hit(e.target, "[data-id]")?.getAttribute("data-id") ?? null)
+        }
+        onPointerLeave={() => setHover(null)}
       >
         <svg
           className={compact ? styles.compactSvg : styles.svg}

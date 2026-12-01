@@ -70,11 +70,15 @@ export const ArchFrame = memo(function ArchFrame({
 export const ArchHeader = memo(function ArchHeader(props: {
   header: SceneHeader;
   dim: boolean;
+  off?: boolean;
 }) {
   const h = props.header;
   const b = h.box;
   return (
-    <g className={classes(styles.archHeader, props.dim && styles.dim)}>
+    <g
+      className={classes(styles.archHeader, props.dim && styles.dim)}
+      data-off-path={props.off ? "true" : undefined}
+    >
       <title>{h.title}</title>
       <rect x={b.x} y={b.y} width={b.w} height={b.h} />
       <circle
@@ -123,6 +127,7 @@ export const ArchItem = memo(function ArchItem(props: {
   status: GraphStatus | undefined;
   selected: boolean;
   dim: boolean;
+  off?: boolean;
 }) {
   const { item: it, status } = props;
   const b = it.box;
@@ -148,6 +153,7 @@ export const ArchItem = memo(function ArchItem(props: {
         props.selected && styles.selected,
         props.dim && styles.dim,
       )}
+      data-off-path={props.off ? "true" : undefined}
       {...nodeProps}
     >
       <title>{it.title}</title>
@@ -189,6 +195,7 @@ export const ArchSquare = memo(function ArchSquare(props: {
   status: GraphStatus;
   selected: boolean;
   dim: boolean;
+  off?: boolean;
 }) {
   const s = props.square;
   return (
@@ -199,6 +206,7 @@ export const ArchSquare = memo(function ArchSquare(props: {
       data-kind="Pod"
       data-status={props.status}
       aria-selected={props.selected}
+      data-off-path={props.off ? "true" : undefined}
       x={s.box.x}
       y={s.box.y}
       width={s.box.w}
@@ -242,6 +250,7 @@ export const ArchTile = memo(function ArchTile(props: {
   status: GraphStatus | undefined;
   selected: string | null;
   dim(id: string): boolean;
+  off(id: string): boolean;
 }) {
   const t = props.tile;
   const b = t.box;
@@ -263,6 +272,7 @@ export const ArchTile = memo(function ArchTile(props: {
         t.id !== null && props.selected === t.id && styles.selected,
         t.id !== null && props.dim(t.id) && styles.dim,
       )}
+      data-off-path={t.id !== null && props.off(t.id) ? "true" : undefined}
       {...own}
     >
       <rect x={b.x} y={b.y} width={b.w} height={b.h} />
@@ -280,6 +290,7 @@ export const ArchTile = memo(function ArchTile(props: {
           data-testid="map-tile-row"
           data-id={r.id}
           aria-selected={props.selected === r.id}
+          data-off-path={props.off(r.id) ? "true" : undefined}
           className={classes(
             styles.tileRow,
             props.selected === r.id && styles.selected,
@@ -314,6 +325,7 @@ export const ArchLine = memo(function ArchLine(props: {
   dim: boolean;
   /** Whether it is on the path while one shows; null while none does. */
   path: boolean | null;
+  off?: boolean;
 }) {
   const l = props.line;
   return (
@@ -323,6 +335,7 @@ export const ArchLine = memo(function ArchLine(props: {
       data-from={l.from}
       data-to={l.to}
       data-path={props.path === null ? undefined : String(props.path)}
+      data-off-path={props.off ? "true" : undefined}
       className={classes(
         styles.archLine,
         styles[`line-${l.kind}`],
@@ -339,13 +352,19 @@ export const ArchLine = memo(function ArchLine(props: {
 });
 
 /** The selection's halo around a box (spec E §8.4), as `BoxHalo` draws it. */
-export function ArchHalo(props: { box: Box; id: string; dim: boolean }) {
+export function ArchHalo(props: {
+  box: Box;
+  id: string;
+  dim: boolean;
+  off?: boolean;
+}) {
   const b = props.box;
   const out = 1.25 + 3;
   return (
     <g
       data-testid="map-halo"
       data-for={props.id}
+      data-off-path={props.off ? "true" : undefined}
       className={props.dim ? styles.dim : undefined}
     >
       <rect
