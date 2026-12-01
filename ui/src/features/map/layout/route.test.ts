@@ -233,4 +233,42 @@ describe("nudging", () => {
     expect(moving.pts[2][0]).toBe(54);
     expect(moving.pts[0]).toEqual([0, 10]);
   });
+  it("moves a free run out of the gap between two pinned runs", () => {
+    const left: Routed = {
+      pts: [
+        [280, -20],
+        [292, -20],
+        [292, 120],
+        [300, 120],
+      ],
+      cls: "net",
+      ends: ["A", "B"],
+    };
+    const right: Routed = {
+      pts: [
+        [280, -30],
+        [296, -30],
+        [296, 130],
+        [310, 130],
+      ],
+      cls: "net",
+      ends: ["C", "D"],
+    };
+    const free: Routed = {
+      pts: [
+        [200, 0],
+        [294, 0],
+        [294, 100],
+        [400, 100],
+      ],
+      cls: "use",
+      ends: ["E", "F"],
+    };
+    nudge([left, right, free], [], [], () => undefined, 2);
+    expect(left.pts[2][0]).toBe(292);
+    expect(right.pts[2][0]).toBe(296);
+    const x = free.pts[1][0];
+    expect(Math.abs(x - 292) >= 4 && Math.abs(x - 296) >= 4).toBe(true);
+    expect(x <= 288 || x >= 300).toBe(true);
+  });
 });

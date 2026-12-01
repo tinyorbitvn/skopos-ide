@@ -309,13 +309,31 @@ export function nudge(
           } else if (t.c <= c0 + 0.5) hi = Math.min(hi, c0 - 2);
           else lo = Math.max(lo, c1 + 2);
         }
+        const wall: [number, number] = [lo, hi];
+        const near: number[] = [];
         for (const f of attached) {
           if (f.hi <= t.lo + 1 || f.lo >= t.hi - 1 || f.ed === t.ed) continue;
           if (share(edges[f.ed], e)) continue;
+          near.push(f.c);
           if (f.c <= t.c) lo = Math.max(lo, f.c + 4);
           else hi = Math.min(hi, f.c - 4);
         }
-        return [lo, hi];
+        if (lo <= hi) return [lo, hi];
+        // Squeezed between fixed runs: the nearest gap the walls leave beside them.
+        const cs = [...new Set(near)].sort((a, b) => a - b);
+        const gaps: [number, number][] = [];
+        let from = wall[0];
+        for (const c of cs) {
+          gaps.push([from, c - 4]);
+          from = Math.max(from, c + 4);
+        }
+        gaps.push([from, wall[1]]);
+        const dist = (g: [number, number]) =>
+          Math.max(0, g[0] - t.c, t.c - g[1]);
+        const fit = gaps
+          .filter((g) => g[0] <= g[1])
+          .sort((a, b) => dist(a) - dist(b) || b[1] - b[0] - (a[1] - a[0]));
+        return fit[0] ?? [lo, hi];
       };
       const free = segs.filter((s) => !s.fixed);
       for (const s of free) {
