@@ -41,6 +41,7 @@ const CSS = `
   stroke-linecap: round;
 }
 .dim { opacity: 0.25; }
+.svg [data-off-path="true"] { opacity: 0.25; }
 .label {
   fill: rgb(20, 22, 24);
   font-family: "Manrope", sans-serif;
@@ -185,6 +186,52 @@ describe("mapSvgForExport", () => {
     const halo = svg.querySelector<SVGElement>('[data-testid="map-halo"]');
     expect(halo?.style.opacity).toBe("0.25");
     expect(halo?.querySelector<SVGElement>("circle")?.style.opacity).toBe("");
+  });
+
+  it("saves the map at rest: no path edges and no path dimming, the search's dimming kept", () => {
+    const canvas = canvasOf(1000, 600);
+    // A path shows: one edge drawn only on it, one rest edge and a node off it, and a node off it
+    // that the search dims too.
+    canvas
+      .querySelector("svg > g")
+      ?.insertAdjacentHTML(
+        "beforeend",
+        '<g data-testid="map-edge" data-rest="false" data-path="true"><path class="line" d="M0 0L5 5"/></g>' +
+          '<g data-testid="map-edge" data-rest="true" data-path="false" data-off-path="true"><path class="line" d="M0 9L5 9"/></g>' +
+          '<g data-testid="map-line" data-path="true"><path class="line" d="M0 20L5 20"/></g>' +
+          '<g class="node" data-id="Pod/shop/db" data-off-path="true"><circle r="5"/></g>' +
+          '<g class="node dim" data-id="Pod/shop/api" data-off-path="true"><circle r="5"/></g>',
+      );
+    const before = canvas.innerHTML;
+    const { svg } = mapSvgForExport(canvas, "", "view");
+    expect(canvas.innerHTML).toBe(before);
+    expect(svg.querySelectorAll('[data-rest="false"]')).toHaveLength(0);
+    expect(svg.querySelectorAll('[data-testid="map-edge"]')).toHaveLength(1);
+    expect(svg.querySelectorAll('[data-testid="map-line"]')).toHaveLength(1);
+    expect(svg.querySelectorAll("[data-off-path], [data-path]")).toHaveLength(
+      0,
+    );
+    const opacity = (sel: string) =>
+      svg.querySelector<SVGElement>(sel)?.style.opacity;
+    expect(opacity('[data-rest="true"]')).not.toBe("0.25");
+    expect(opacity('[data-id="Pod/shop/db"]')).not.toBe("0.25");
+    expect(opacity('[data-id="Pod/shop/api"]')).toBe("0.25");
+  });
+
+  it("puts the path's dimming back on the page even when reading a style fails", () => {
+    const canvas = canvasOf(1000, 600);
+    canvas
+      .querySelector("svg > g")
+      ?.insertAdjacentHTML(
+        "beforeend",
+        '<g class="node" data-id="Pod/shop/db" data-off-path="true"><circle r="5"/></g>',
+      );
+    const before = canvas.innerHTML;
+    vi.spyOn(globalThis, "getComputedStyle").mockImplementation(() => {
+      throw new Error("no style");
+    });
+    expect(() => mapSvgForExport(canvas, "", "view")).toThrow("no style");
+    expect(canvas.innerHTML).toBe(before);
   });
 
   it("leaves the canvas on the page as it was", () => {

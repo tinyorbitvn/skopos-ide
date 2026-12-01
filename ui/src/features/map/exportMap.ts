@@ -138,7 +138,8 @@ function extentOf(svg: SVGSVGElement): [number, number, number, number] {
  * CSS size and the width and height are the image's, so the webview draws the vectors
  * at the image's resolution rather than scaling a smaller bitmap. For the whole map, the
  * CSS size is the drawing's extent with the fit's room around it, the drawing is moved
- * there at zoom 1, and the via marks take their size at zoom 1.
+ * there at zoom 1, and the via marks take their size at zoom 1. The path's own edges are
+ * left out and its dimming is not written (map layouts spec §10); the search's dimming stays.
  */
 export function mapSvgForExport(
   canvas: HTMLElement,
@@ -160,14 +161,31 @@ export function mapSvgForExport(
   const copy = svg.cloneNode(true) as SVGSVGElement;
   const sources = [svg, ...svg.querySelectorAll<SVGElement>("*")];
   const copies = [copy, ...copy.querySelectorAll<SVGElement>("*")];
-  sources.forEach((source, i) => {
-    const computed = getComputedStyle(source);
-    const target = copies[i];
-    for (const name of INLINED) {
-      target.style.setProperty(name, computed.getPropertyValue(name));
-    }
-    target.removeAttribute("class");
-  });
+  // The map is saved at rest (map layouts spec §10): the path's dimming is taken off the page
+  // while the styles are read, and put back before anything else runs.
+  const offPath = [...svg.querySelectorAll<SVGElement>("[data-off-path]")].map(
+    (el) => [el, el.getAttribute("data-off-path") ?? ""] as const,
+  );
+  for (const [el] of offPath) el.removeAttribute("data-off-path");
+  try {
+    sources.forEach((source, i) => {
+      const computed = getComputedStyle(source);
+      const target = copies[i];
+      for (const name of INLINED) {
+        target.style.setProperty(name, computed.getPropertyValue(name));
+      }
+      target.removeAttribute("class");
+    });
+  } finally {
+    for (const [el, value] of offPath) el.setAttribute("data-off-path", value);
+  }
+  // The path's own edges are not drawn at rest, and nothing in the copy marks the path.
+  for (const edge of copy.querySelectorAll('[data-rest="false"]'))
+    edge.remove();
+  for (const el of copy.querySelectorAll("[data-off-path], [data-path]")) {
+    el.removeAttribute("data-off-path");
+    el.removeAttribute("data-path");
+  }
   // The selection's halo is saved at rest, whatever moment of its grow-in or blink the
   // export catches; its group keeps its own opacity, the dim one.
   for (const line of copy.querySelectorAll<SVGElement>(
