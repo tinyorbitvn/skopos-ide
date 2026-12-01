@@ -274,3 +274,25 @@
   align-items: center;
   gap: var(--space-4);
 }
+
+/* The SSH dialog's Host field: its label shares a line with `Choose a host`, and the list opens
+   under the field (host suggestions spec §5.1). */
+.hostField {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.hostLabelRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+/* Input's own label style. */
+.hostLabel {
+  color: var(--text-secondary);
+  font: var(--type-caption);
+}

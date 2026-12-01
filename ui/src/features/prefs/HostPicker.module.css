@@ -1,0 +1,7 @@
+/* Under the SSH dialog's Host field, its positioned box, and short enough to stay inside the
+   dialog (host suggestions spec §5.1). */
+.list {
+  top: calc(100% + var(--space-2));
+  right: 0;
+  max-height: 280px;
+}
