@@ -12,8 +12,23 @@ import {
 } from "react";
 import { IconButton } from "../../design/IconButton";
 import { Info, Scan, ZoomIn, ZoomOut } from "../../design/icons";
+import type { GraphNamespace } from "../../ipc/generated/GraphNamespace";
 import type { GraphStatus } from "../../ipc/generated/GraphStatus";
+import {
+  ArchChip,
+  ArchFrame,
+  ArchHalo,
+  ArchHeader,
+  ArchItem,
+  ArchLine,
+  ArchOverlay,
+  ArchSquare,
+  ArchTile,
+  archBox,
+} from "./ArchitectureParts";
 import { KindIcon } from "./icons/KindIcon";
+import { columnsFor } from "./layout/architecture";
+import { architectureScene } from "./layout/architectureEdges";
 import type { Flow, Positions } from "./layout/grouped";
 import styles from "./MapCanvas.module.css";
 import { levelSort, type MapModel, nodeOf, statusLine } from "./model";
@@ -24,6 +39,7 @@ import {
   type LayoutName,
   type SceneBox,
   type SceneEdge,
+  type SceneFrame,
   type SceneIcon,
   viaMark,
 } from "./scene";
@@ -73,6 +89,10 @@ export interface MapCanvasProps {
   compact?: boolean;
   /** Pointed at the `map-canvas` element, for the page's Export (spec O §6.2). */
   canvasRef?: RefObject<HTMLDivElement | null>;
+  /** Architecture: the snapshot's namespace records (map layouts spec §4.4), roles as the menu saved them. */
+  namespaces?: readonly GraphNamespace[];
+  /** Architecture: the plurals of the kinds the account cannot list. */
+  missing?: readonly string[];
 }
 
 const LEGEND_STATUS = [
@@ -90,6 +110,28 @@ const LEGEND_EDGES = [
   ["use", "Mounts or uses (config, classes, storage, TLS, autoscaling)"],
   ["access", "Grants access: binding to ServiceAccount and role"],
 ] as const;
+
+/** Architecture's lines that are not graph edges; it has no outside box. */
+const LEGEND_LINES = [
+  ["served", "Entry served by a platform namespace"],
+  ["argo", "Deployed by an Argo CD Application"],
+] as const;
+
+const NO_NAMESPACES: readonly GraphNamespace[] = [];
+const NO_MISSING: readonly string[] = [];
+
+/** Frames under the frames they hold. */
+const FRAME_DEPTH: Readonly<Record<SceneFrame["kind"], number>> = {
+  strip: 0,
+  platform: 0,
+  namespace: 0,
+  band: 0,
+  lane: 1,
+  argo: 1,
+  card: 1,
+  owner: 2,
+  section: 2,
+};
 
 /** The icon in the head of a box that is not an owner (spec E §8.1, O §5.2). */
 const BOX_ICON: Readonly<Record<string, string>> = {
@@ -215,6 +257,7 @@ const MapEdgeLine = memo(function MapEdgeLine(props: {
       data-from={e.from}
       data-rel={e.rel}
       data-to={e.to}
+      data-rest={String(e.rest)}
       data-via={e.via?.join(",")}
       className={classes(styles.edge, styles[e.style], props.dim && styles.dim)}
     >
@@ -375,6 +418,8 @@ export function MapCanvas({
   centre,
   compact = false,
   canvasRef,
+  namespaces = NO_NAMESPACES,
+  missing = NO_MISSING,
 }: MapCanvasProps) {
   const options = useMemo(
     () => ({ layout, page, flow, focusId }),
@@ -382,8 +427,8 @@ export function MapCanvas({
   );
   // The layout and the scene follow the shape alone, built from the newest model and ids.
   const shape = useMemo(() => shapeOf(model, ids), [model, ids]);
-  const latest = useRef({ model, ids });
-  latest.current = { model, ids };
+  const latest = useRef({ model, ids, namespaces, missing });
+  latest.current = { model, ids, namespaces, missing };
   const lastBase = useRef<{
     options: typeof options;
     key: string;
@@ -413,10 +458,65 @@ export function MapCanvas({
     for (const [k, p] of Object.entries(moved ?? {})) if (k in out) out[k] = p;
     return out;
   }, [base, moved]);
+  const searching = search.trim() !== "";
+  const lit = useCallback(
+    (id: string) => {
+      const node = model.byId.get(id);
+      return node ? matches(search, node.name, node.kind) : false;
+    },
+    [model, search],
+  );
+
+  const arch = layout === "architecture";
+  // Fold chips and tiles that are open, by owner or tile key.
+  const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
+  const [columns, setColumns] = useState(3);
+  // The selection and the search's matches are never folded (map layouts spec §5.2).
+  const keep = useMemo(() => {
+    const out = new Set<string>();
+    if (!arch) return out;
+    if (selected !== null) out.add(selected);
+    if (searching) for (const id of ids) if (lit(id)) out.add(id);
+    return out;
+  }, [arch, selected, searching, ids, lit]);
+  // Roles, missing kinds and statuses change Architecture's drawing without changing its shape.
+  const namespacesKey = useMemo(() => JSON.stringify(namespaces), [namespaces]);
+  const missingKey = missing.join(",");
+  const statuses = useMemo(
+    () =>
+      arch ? ids.map((id) => model.byId.get(id)?.status ?? "").join(",") : "",
+    [arch, model, ids],
+  );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: as for `base`: the shape and the keys rebuild the drawing; the model, ids and records are read from `latest`.
+  const archScene = useMemo(
+    () =>
+      arch
+        ? architectureScene({
+            model: latest.current.model,
+            ids: latest.current.ids,
+            namespaces: latest.current.namespaces,
+            missing: latest.current.missing,
+            columns,
+            open,
+            keep,
+          })
+        : null,
+    [arch, shape, namespacesKey, missingKey, statuses, columns, open, keep],
+  );
   // biome-ignore lint/correctness/useExhaustiveDependencies: as for `base`: the shape, not each snapshot, rebuilds the scene.
-  const scene = useMemo(
+  const built = useMemo(
     () => buildScene(latest.current.model, latest.current.ids, options, pos),
     [shape, options, pos],
+  );
+  const scene = archScene ?? built;
+  const toggle = useCallback(
+    (key: string) =>
+      setOpen((prev) => {
+        const next = new Set(prev);
+        if (!next.delete(key)) next.add(key);
+        return next;
+      }),
+    [],
   );
 
   const root = useRef<HTMLDivElement>(null);
@@ -443,7 +543,7 @@ export function MapCanvas({
     const h = el.clientHeight;
     const ew = Math.max(extent.x1 - extent.x0, 1);
     const eh = Math.max(extent.y1 - extent.y0, 1);
-    if (compact) {
+    if (compact || arch) {
       if (!w) return;
       const k = clampZoom(Math.min((w - 2 * FIT_PAD) / ew, 1));
       setView({
@@ -462,7 +562,7 @@ export function MapCanvas({
       tx: (w - ew * k) / 2 - extent.x0 * k,
       ty: (h - eh * k) / 2 - extent.y0 * k,
     });
-  }, [extent.x0, extent.y0, extent.x1, extent.y1, compact]);
+  }, [extent.x0, extent.y0, extent.x1, extent.y1, compact, arch]);
 
   // A new memoryKey (cluster, page, focus or layout) is a new drawing: forget the
   // old pan and zoom. Declared before the fit effect so it runs first.
@@ -471,6 +571,7 @@ export function MapCanvas({
     if (lastKey.current === memoryKey) return;
     lastKey.current = memoryKey;
     userMoved.current = false;
+    setOpen(new Set());
   }, [memoryKey]);
 
   // Fit on load and whenever the drawing changes, until the user pans or zooms.
@@ -482,7 +583,9 @@ export function MapCanvas({
   useEffect(() => {
     const el = root.current;
     if (!el) return;
+    setColumns(columnsFor(el.clientWidth || null));
     const observer = new ResizeObserver(() => {
+      setColumns(columnsFor(el.clientWidth || null));
       if (!userMoved.current) fitView();
     });
     observer.observe(el);
@@ -705,14 +808,6 @@ export function MapCanvas({
     }
   };
 
-  const searching = search.trim() !== "";
-  const lit = useCallback(
-    (id: string) => {
-      const node = model.byId.get(id);
-      return node ? matches(search, node.name, node.kind) : false;
-    },
-    [model, search],
-  );
   const dimEdge = useCallback(
     (e: SceneEdge) => searching && !lit(e.from) && !lit(e.to),
     [searching, lit],
@@ -721,7 +816,8 @@ export function MapCanvas({
   const edges = useMemo(
     () =>
       scene.edges.filter(
-        (e) => layout !== "force" || !e.across || touches(e, selected),
+        (e) =>
+          e.rest && (layout !== "force" || !e.across || touches(e, selected)),
       ),
     [scene.edges, layout, selected],
   );
@@ -732,8 +828,64 @@ export function MapCanvas({
   const selectedNode = selected === null ? undefined : model.byId.get(selected);
 
   // What is under the bridges' marks, and what is over them. Neither depends on the view.
-  const under = useMemo(
-    () => (
+  const under = useMemo(() => {
+    const parts = scene.parts;
+    if (parts) {
+      const dimId = (id: string) => searching && !lit(id);
+      const item =
+        selected === null ? null : (parts.alias[selected] ?? selected);
+      return (
+        <>
+          {[...parts.frames]
+            .sort((a, b) => FRAME_DEPTH[a.kind] - FRAME_DEPTH[b.kind])
+            .map((f) => (
+              <ArchFrame key={f.key} frame={f} />
+            ))}
+          {parts.tiles.map((t) => (
+            <ArchTile
+              key={t.key}
+              tile={t}
+              status={t.id === null ? undefined : model.byId.get(t.id)?.status}
+              selected={selected}
+              dim={dimId}
+            />
+          ))}
+          {parts.headers.map((h) => (
+            <ArchHeader key={h.key} header={h} dim={false} />
+          ))}
+          {parts.items.map((it) => (
+            <ArchItem
+              key={it.key}
+              item={it}
+              status={it.node ? model.byId.get(it.key)?.status : undefined}
+              selected={it.key === item}
+              dim={it.node !== null && dimId(it.key)}
+            />
+          ))}
+          {parts.squares.map((s) => (
+            <ArchSquare
+              key={s.id}
+              square={s}
+              status={model.byId.get(s.id)?.status ?? s.status}
+              selected={s.id === selected}
+              dim={dimId(s.id)}
+            />
+          ))}
+          {parts.chips.map((c) => (
+            <ArchChip key={`chip:${c.owner}`} chip={c} />
+          ))}
+          <g>
+            {edges.map((e) => (
+              <MapEdgeLine key={e.key} edge={e} dim={dimEdge(e)} />
+            ))}
+          </g>
+          {parts.lines.map((l) => (
+            <ArchLine key={l.key} line={l} dim={false} path={null} />
+          ))}
+        </>
+      );
+    }
+    return (
       <>
         {scene.hulls.map((h) => (
           <MapHull key={h.namespace} namespace={h.namespace} rect={h.rect} />
@@ -763,10 +915,29 @@ export function MapCanvas({
           ))}
         </g>
       </>
-    ),
-    [scene, model, edges, focusId, selected, searching, lit, dimEdge, picks],
-  );
+    );
+  }, [scene, model, edges, focusId, selected, searching, lit, dimEdge, picks]);
   const over = useMemo(() => {
+    if (scene.parts) {
+      const box = selected === null ? null : archBox(scene.parts, selected);
+      return (
+        <>
+          {box && selected !== null ? (
+            <ArchHalo
+              key={`${selected}|${picks}`}
+              box={box}
+              id={selected}
+              dim={searching && !lit(selected)}
+            />
+          ) : null}
+          <g className={styles.hot}>
+            {hot.map((e) => (
+              <path key={e.key} d={`${e.d}${e.head}`} />
+            ))}
+          </g>
+        </>
+      );
+    }
     const picked = scene.icons.find((s) => s.id === selected);
     return (
       <>
@@ -805,6 +976,17 @@ export function MapCanvas({
     target instanceof Element ? target.closest(selector) : null;
   const onPointerDown = (e: ReactPointerEvent) => {
     if (e.button !== 0 || compact) return;
+    if (arch) {
+      // Architecture places everything itself: a drag anywhere pans (map layouts spec §10).
+      startDrag(e, {
+        type: "pan",
+        x: e.clientX,
+        y: e.clientY,
+        view: viewRef.current,
+        moved: false,
+      });
+      return;
+    }
     const el = hit(e.target, "[data-id], [data-box], [data-hull]");
     const hull = el?.getAttribute("data-hull");
     const box = el?.getAttribute("data-box");
@@ -871,6 +1053,14 @@ export function MapCanvas({
           </g>
         </svg>
       </div>
+      {scene.parts && !compact ? (
+        <ArchOverlay
+          chips={scene.parts.chips}
+          tiles={scene.parts.tiles}
+          view={view}
+          onToggle={toggle}
+        />
+      ) : null}
       {compact ? null : (
         <>
           <div className={styles.controls}>
@@ -924,7 +1114,9 @@ export function MapCanvas({
                 ))}
               </ul>
               <ul className={styles.legendList}>
-                {LEGEND_EDGES.map(([style, text]) => (
+                {LEGEND_EDGES.filter(
+                  ([style]) => !(arch && style === "outside"),
+                ).map(([style, text]) => (
                   <li key={style}>
                     <span
                       className={`${styles.swatch} ${styles[`key-${style}`]}`}
@@ -932,6 +1124,16 @@ export function MapCanvas({
                     {text}
                   </li>
                 ))}
+                {arch
+                  ? LEGEND_LINES.map(([style, text]) => (
+                      <li key={style}>
+                        <span
+                          className={`${styles.swatch} ${styles[`key-${style}`]}`}
+                        />
+                        {text}
+                      </li>
+                    ))
+                  : null}
                 {edges.some((e) => e.via) ? (
                   <li data-testid="map-legend-bridge">
                     <span

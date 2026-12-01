@@ -405,3 +405,194 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+/* Architecture (map layouts spec §6). */
+.archFrame rect {
+  fill: none;
+  stroke: var(--border-default);
+  stroke-width: 1;
+}
+
+.frame-strip rect,
+.frame-platform rect {
+  fill: var(--surface-page);
+}
+
+.frame-card rect {
+  fill: var(--surface-card);
+  stroke: var(--border-strong-color);
+}
+
+.frame-section rect {
+  stroke-dasharray: 4 3;
+}
+
+.frameLabel {
+  font-family: var(--font-sans);
+  font-size: var(--text-11);
+  font-weight: 600;
+  fill: var(--text-secondary);
+}
+
+.archHeader rect {
+  fill: transparent;
+  stroke: none;
+}
+
+.archName {
+  font-family: var(--font-sans);
+  font-size: var(--text-12);
+  font-weight: 600;
+  fill: var(--text-primary);
+}
+
+.archHeader .archName,
+.look-box .archName,
+.look-pods .archName {
+  font-size: var(--text-13);
+}
+
+.archSub,
+.archBadge,
+.rowDetail {
+  font-family: var(--font-sans);
+  font-size: var(--text-11);
+  fill: var(--text-secondary);
+}
+
+.archItem,
+.archTile,
+.tileRow,
+.square {
+  cursor: pointer;
+}
+
+.archItem > rect {
+  fill: var(--surface-card);
+  stroke-width: 1;
+}
+
+.archItem:not([data-status]) > rect {
+  stroke: var(--border-default);
+}
+
+.look-chip .archName,
+.look-row .archName {
+  font-weight: 500;
+}
+
+.archItem.selected > rect,
+.tileRow.selected > rect,
+.archTile.selected > rect {
+  stroke: var(--border-accent);
+  stroke-width: 2.5;
+}
+
+.archTile > rect {
+  fill: var(--surface-card);
+  stroke: var(--border-default);
+}
+
+.tileRow > rect {
+  fill: var(--surface-page);
+  stroke: none;
+}
+
+.rowName {
+  font-family: var(--font-sans);
+  font-size: var(--text-12);
+  font-weight: 600;
+  fill: var(--text-primary);
+}
+
+.tileMore,
+.foldChip text {
+  font-family: var(--font-sans);
+  font-size: var(--text-11);
+  fill: var(--text-secondary);
+}
+
+.foldChip rect {
+  fill: var(--surface-page);
+  stroke: var(--border-default);
+}
+
+.square.selected {
+  stroke: var(--border-accent);
+  stroke-width: 2;
+}
+
+.fill-nominal {
+  fill: var(--status-nominal);
+}
+
+.fill-warning {
+  fill: var(--status-warning);
+}
+
+.fill-critical {
+  fill: var(--status-critical);
+}
+
+.fill-neutral {
+  fill: var(--border-strong-color);
+}
+
+.archLine {
+  fill: none;
+}
+
+.archLine .line {
+  stroke: var(--text-secondary);
+}
+
+.archLine .head {
+  fill: var(--text-secondary);
+}
+
+.line-servedBy .line {
+  stroke-dasharray: 6 4;
+}
+
+.key-served,
+.key-argo {
+  height: 0;
+  border-radius: var(--radius-none);
+  border-width: 1px 0 0;
+}
+
+.key-served {
+  border-top: 2px dashed var(--text-secondary);
+}
+
+.key-argo {
+  border-top: 2px solid var(--text-secondary);
+}
+
+.overlay {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.stage {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+}
+
+.overlayButton {
+  position: absolute;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.overlayButton:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
