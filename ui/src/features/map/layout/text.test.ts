@@ -10,6 +10,7 @@ describe("text widths", () => {
     // A character outside the tables counts as 0.62 em.
     expect(textW("é", 1000)).toBeCloseTo(620);
     // A no-break space is a space.
+    expect(textW(" ", 1000)).toBeCloseTo(189);
     expect(textW(" ", 1000)).toBeCloseTo(189);
   });
 

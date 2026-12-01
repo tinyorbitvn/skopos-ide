@@ -35,7 +35,7 @@ export function textW(text: string, px: number, bold = false): number {
   const table = bold ? W600 : W500;
   let sum = 0;
   for (const ch of text) {
-    const i = CHARS.indexOf(ch);
+    const i = CHARS.indexOf(ch === " " ? " " : ch);
     sum += i < 0 ? OTHER : table[i];
   }
   return (sum / 1000) * px;
