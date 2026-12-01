@@ -460,6 +460,46 @@ async function startUpdatesFixture() {
 
 const KIND_INTERNAL_SERVER = "skopos-e2e-control-plane:6443";
 const SSH_CONFIG_VAR = "SKOPOS_E2E_SSH_CONFIG";
+const HOSTS_HOME_VAR = "SKOPOS_E2E_HOSTS_HOME";
+/** The Coder workspace the test home's VS Code opened last (host suggestions spec §9.4). */
+export const E2E_CODER_HOST = "coder-vscode.coder.example.test--alice--dev";
+
+/**
+ * A home for the SSH host list (host suggestions spec §9.4): VS Code's recent list holds one
+ * folder on this machine and one Coder workspace, and `coder.conf` is the Coder extension's
+ * kind of ssh config block. `node:sqlite` is loaded here only, so other specs never print its
+ * experimental warning.
+ */
+async function writeHostsHome(): Promise<{ home: string; coderConfig: string }> {
+  const { DatabaseSync } = await import("node:sqlite");
+  const home = fs.mkdtempSync(path.resolve(__dirname, "..", ".tmp", "ssh-hosts-"));
+  const storage = path.join(home, ".config", "Code", "User", "globalStorage");
+  fs.mkdirSync(storage, { recursive: true });
+  const db = new DatabaseSync(path.join(storage, "state.vscdb"));
+  try {
+    db.exec("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)");
+    db.prepare("INSERT INTO ItemTable (key, value) VALUES (?, ?)").run(
+      "history.recentlyOpenedPathsList",
+      JSON.stringify({
+        entries: [
+          { folderUri: "file:///home/me/project" },
+          { folderUri: `vscode-remote://ssh-remote%2B${E2E_CODER_HOST}/home/coder` },
+        ],
+      }),
+    );
+  } finally {
+    db.close();
+  }
+  const coderConfig = path.join(home, "coder.conf");
+  // ssh refuses an included file that others may write (Debian's ssh lets the user's own
+  // group write it, others do not), so it is 0600 whatever the umask.
+  fs.writeFileSync(
+    coderConfig,
+    ["Host coder-vscode.coder.example.test--*", "  ConnectTimeout 5", ""].join("\n"),
+    { mode: 0o600 },
+  );
+  return { home, coderConfig };
+}
 
 /**
  * The kind cluster behind an SSH tunnel (tunnels spec §6.6). Its kubeconfig names the API
@@ -468,6 +508,7 @@ const SSH_CONFIG_VAR = "SKOPOS_E2E_SSH_CONFIG";
  * alone. ssh finds the account's home from the system, not from HOME, so the e2e build
  * passes this fixture's config to ssh (`SKOPOS_E2E_SSH_CONFIG`) and ssh never reads ~/.ssh.
  * Its known_hosts starts empty: the spec trusts the host key in the prompt dialog.
+ * It also writes a home for the SSH dialog's host list (SKOPOS_E2E_HOSTS_HOME).
  */
 async function startTunnelsFixture() {
   const kind = fs.readFileSync(KIND_KUBECONFIG, "utf8");
@@ -482,6 +523,7 @@ async function startTunnelsFixture() {
     hosts: { [KIND_INTERNAL_SERVER]: published },
   });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "skopos-e2e-ssh-"));
+  const hosts = await writeHostsHome();
   const knownHosts = path.join(dir, "known_hosts");
   const globalKnownHosts = path.join(dir, "global_known_hosts");
   fs.writeFileSync(knownHosts, "");
@@ -490,6 +532,9 @@ async function startTunnelsFixture() {
   fs.writeFileSync(
     config,
     [
+      `Include "${hosts.coderConfig}"`,
+      "Host e2e-bastion",
+      "  HostName 127.0.0.1",
       "Host *",
       `  UserKnownHostsFile "${knownHosts}"`,
       `  GlobalKnownHostsFile "${globalKnownHosts}"`,
@@ -507,6 +552,7 @@ async function startTunnelsFixture() {
   // The app and the spec inherit these from the launcher, which starts them next. Later
   // specs inherit them too; only SSH tunnels read them.
   process.env[SSH_CONFIG_VAR] = config;
+  process.env[HOSTS_HOME_VAR] = hosts.home;
   process.env[SSHD_PORT_VAR] = String(sshd.port);
   process.env[SSHD_PASSWORD_VAR] = password;
   return {
@@ -517,11 +563,12 @@ async function startTunnelsFixture() {
       ),
     },
     async stop() {
-      for (const name of [SSH_CONFIG_VAR, SSHD_PORT_VAR, SSHD_PASSWORD_VAR]) {
+      for (const name of [SSH_CONFIG_VAR, HOSTS_HOME_VAR, SSHD_PORT_VAR, SSHD_PASSWORD_VAR]) {
         delete process.env[name];
       }
       await sshd.stop();
       fs.rmSync(dir, { recursive: true, force: true });
+      fs.rmSync(hosts.home, { recursive: true, force: true });
     },
   };
 }
