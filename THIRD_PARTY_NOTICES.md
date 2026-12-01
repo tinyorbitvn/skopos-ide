@@ -82,6 +82,16 @@ The project site shows it as `site/images/ms-store-badge.svg`, unchanged, only a
 SkoposIDE's Store listing. Microsoft and the Microsoft Store badge are trademarks of the Microsoft
 group of companies; their use here does not imply that Microsoft sponsors or endorses SkoposIDE.
 
+## Visual Studio Code
+
+- Source: https://github.com/microsoft/vscode (MIT)
+
+The SSH tunnel dialog suggests SSH hosts from the list of recently opened folders that Visual Studio Code keeps in
+its `state.vscdb`, which SkoposIDE reads from a private copy. SkoposIDE ships no VS Code code. The host names of
+Coder workspaces follow the format of the Coder extension for VS Code (https://github.com/coder/vscode-coder, MIT),
+whose code SkoposIDE does not ship either. Visual Studio Code is a trademark of the Microsoft group of companies; its
+naming here does not imply that Microsoft sponsors or endorses SkoposIDE.
+
 ## Reading the reference locally
 
 Reference code is not part of this repository. Clone it into `tmp/reference/`, which git

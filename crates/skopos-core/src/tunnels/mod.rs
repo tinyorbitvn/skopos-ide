@@ -8,6 +8,7 @@ mod askpass_tests;
 pub(crate) mod gateway;
 #[cfg(test)]
 mod gateway_tests;
+pub mod hosts;
 pub(crate) mod http;
 pub(crate) mod migrate;
 pub mod model;
