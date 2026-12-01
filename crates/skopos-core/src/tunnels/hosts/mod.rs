@@ -3,6 +3,9 @@
 
 pub mod authority;
 pub mod coder;
+pub mod ssh_config;
+
+use std::path::Path;
 
 use serde::Serialize;
 use ts_rs::TS;
@@ -62,9 +65,34 @@ pub struct SshHostProblem {
     pub message: String,
 }
 
+/// `path` with the home dir shown as `~` (spec §7).
+pub fn display_path(path: &Path, home: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(rest) => Path::new("~").join(rest).display().to_string(),
+        Err(_) => path.display().to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paths_under_the_home_show_it_as_a_tilde() {
+        let home = Path::new("/home/me");
+        assert_eq!(
+            display_path(&home.join(".ssh").join("config"), home),
+            Path::new("~")
+                .join(".ssh")
+                .join("config")
+                .display()
+                .to_string()
+        );
+        assert_eq!(
+            display_path(Path::new("/etc/ssh/ssh_config"), home),
+            Path::new("/etc/ssh/ssh_config").display().to_string()
+        );
+    }
 
     #[test]
     fn suggestions_serialize_in_camel_case() {
