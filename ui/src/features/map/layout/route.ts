@@ -234,12 +234,15 @@ interface Seg {
  * tight), inside the room the frames leave, 3 px from items and 8 px from the items the edge joins.
  * Edges of one class that share an end may share a run. The first and last segment of a route
  * stay where they attach. Three passes over both axes, as the board's `mcNudge`.
+ * The first `pinned` routes never move: every segment of theirs counts as fixed, so the others
+ * keep 4 px off them.
  */
 export function nudge(
   edges: Routed[],
   obstacles: readonly Box[],
   frames: readonly Box[],
   boxOf: (key: string) => Box | undefined,
+  pinned = 0,
 ): void {
   const share = (p: Routed, q: Routed) =>
     p.cls === q.cls && p.ends.some((k) => q.ends.includes(k));
@@ -248,6 +251,13 @@ export function nudge(
   for (let pass = 0; pass < 3; pass++) {
     for (const ax of [0, 1] as const) {
       const o = 1 - ax;
+      /** Moves a free segment to `v`, when its room is not empty. */
+      const move = (s: Seg, v: number) => {
+        if (s.min > s.max || !Number.isFinite(v)) return;
+        const P = edges[s.ed].pts;
+        P[s.i - 1][ax] = v;
+        P[s.i][ax] = v;
+      };
       const span = (r: Box): [number, number, number, number] =>
         ax === 0
           ? [r.x, r.x + r.w, r.y, r.y + r.h]
@@ -268,7 +278,7 @@ export function nudge(
             c: p[ax],
             lo: Math.min(p[o], q[o]),
             hi: Math.max(p[o], q[o]),
-            fixed: i === 1 || i === P.length - 1,
+            fixed: ed < pinned || i === 1 || i === P.length - 1,
             dir,
             min: Number.NEGATIVE_INFINITY,
             max: Number.POSITIVE_INFINITY,
@@ -341,7 +351,11 @@ export function nudge(
         groups.set(r, [...(groups.get(r) ?? []), s]);
       });
       for (const list of groups.values()) {
-        if (list.length < 2) continue;
+        if (list.length < 2) {
+          // A run alone in its channel only moves into its room, off the fixed runs beside it.
+          move(list[0], list[0].cc);
+          continue;
+        }
         // Lanes by interval colouring: a segment joins the first lane where it clashes with
         // nothing. Shorter runs whose neighbours turn toward the lower side take the lower
         // lanes, so lanes nest instead of crossing.
@@ -362,7 +376,10 @@ export function nudge(
           }
           lane.segs.push(s);
         }
-        if (lanes.length < 2) continue;
+        if (lanes.length < 2) {
+          for (const s of list) move(s, s.cc);
+          continue;
+        }
         for (const l of lanes) {
           l.c = l.segs.reduce((a, s) => a + s.c, 0) / l.segs.length;
           l.min = Math.max(...l.segs.map((s) => s.min));

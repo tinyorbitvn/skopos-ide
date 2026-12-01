@@ -200,4 +200,37 @@ describe("nudging", () => {
     expect(a.pts[1][0]).toBe(286);
     expect(b.pts[1][0]).toBe(286);
   });
+
+  it("keeps pinned routes and moves the others off them", () => {
+    const pinned: Routed = {
+      pts: [
+        [0, 0],
+        [50, 0],
+        [50, 100],
+        [100, 100],
+      ],
+      cls: "net",
+      ends: ["A", "B"],
+    };
+    const moving: Routed = {
+      pts: [
+        [0, 10],
+        [50, 10],
+        [50, 90],
+        [100, 90],
+      ],
+      cls: "use",
+      ends: ["C", "D"],
+    };
+    nudge([pinned, moving], [], [], () => undefined, 1);
+    expect(pinned.pts).toEqual([
+      [0, 0],
+      [50, 0],
+      [50, 100],
+      [100, 100],
+    ]);
+    expect(moving.pts[1][0]).toBe(54);
+    expect(moving.pts[2][0]).toBe(54);
+    expect(moving.pts[0]).toEqual([0, 10]);
+  });
 });
