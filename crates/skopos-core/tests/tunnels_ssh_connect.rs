@@ -115,6 +115,7 @@ async fn setup(plan: &[&str], server: Server) -> Setup {
             OsString::from("SKOPOS_FAKESSH_PLAN"),
             plan_file.clone().into_os_string(),
         )],
+        home: None,
     });
     core.set_tunnel_timings_for_test(timings());
     let mut prefs = core.prefs_get();

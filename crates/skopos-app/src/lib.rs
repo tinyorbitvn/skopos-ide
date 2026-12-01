@@ -128,13 +128,19 @@ fn run_app(
     channel: install_channel::InstallChannel,
 ) {
     // The e2e suite hands ssh a config of its own (tunnels spec §6.6): ssh finds the
-    // account's home from the system, not from HOME. Release builds lack this.
+    // account's home from the system, not from HOME. The SSH host list reads a test home
+    // (host suggestions spec §9.4). Release builds lack this.
     #[cfg(feature = "e2e")]
-    if let Some(config) = std::env::var_os("SKOPOS_E2E_SSH_CONFIG") {
-        core.set_ssh_test_hooks(skopos_core::tunnels::SshTestHooks {
-            config_file: Some(config.into()),
-            ..skopos_core::tunnels::SshTestHooks::default()
-        });
+    {
+        let config_file = std::env::var_os("SKOPOS_E2E_SSH_CONFIG").map(Into::into);
+        let home = std::env::var_os("SKOPOS_E2E_HOSTS_HOME").map(Into::into);
+        if config_file.is_some() || home.is_some() {
+            core.set_ssh_test_hooks(skopos_core::tunnels::SshTestHooks {
+                config_file,
+                home,
+                ..skopos_core::tunnels::SshTestHooks::default()
+            });
+        }
     }
     let builder = tauri::Builder::default();
     #[cfg(feature = "e2e")]
@@ -226,6 +232,7 @@ fn run_app(
             commands::topology::node_topology_subscribe,
             commands::topology::node_topology_unsubscribe,
             commands::tunnels::tunnel_list,
+            commands::tunnels::tunnel_ssh_hosts,
             commands::tunnels::tunnel_save,
             commands::tunnels::tunnel_delete,
             commands::tunnels::tunnel_test,

@@ -87,6 +87,8 @@ Specs (Milestone A and one per later feature) are kept locally, not in git. Late
   `(user@host) `, so a server cannot imitate `ssh`'s own. The `-D` port has no authentication
   (accepted, spec §11, and the SSH dialog says so); on Linux `tunnels/port_owner.rs` refuses a
   listener another user holds.
+  The SSH dialog's host list comes from `tunnels/hosts/`: `Host` names in `~/.ssh/config` and its includes, and
+  `ssh-remote` hosts in VS Code's recently opened list, read from a private copy of its `state.vscdb`.
 - Security: CSP with no remote scripts, fonts and Monaco bundled; URLs leave the app only through
   `external_url.rs`; a system dialog picks save paths, never the page; errors and logs never quote
   kubeconfig, store or Secret values; destructive actions confirm and name the target.

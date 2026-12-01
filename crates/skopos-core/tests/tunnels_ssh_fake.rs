@@ -56,6 +56,7 @@ async fn fake_with(plan: &[&str], env: Vec<(OsString, OsString)>, timings: Tunne
         askpass: Some(ASKPASS.into()),
         config_file: None,
         env,
+        home: None,
     });
     core.set_tunnel_timings_for_test(timings);
     let mut prefs = core.prefs_get();

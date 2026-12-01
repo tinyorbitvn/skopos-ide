@@ -4,6 +4,7 @@
 use skopos_core::blocking::blocking;
 use skopos_core::error::IpcError;
 use skopos_core::secrets::Secret;
+use skopos_core::tunnels::hosts::SshHostSuggestions;
 use skopos_core::tunnels::{TunnelInput, TunnelView};
 use tauri::State;
 
@@ -12,6 +13,13 @@ use crate::state::AppState;
 #[tauri::command]
 pub async fn tunnel_list(state: State<'_, AppState>) -> Result<Vec<TunnelView>, IpcError> {
     Ok(state.core.tunnel_list())
+}
+
+/// The hosts the SSH dialog's `Choose a host` list offers (host suggestions spec §6.6).
+#[tauri::command]
+pub async fn tunnel_ssh_hosts(state: State<'_, AppState>) -> Result<SshHostSuggestions, IpcError> {
+    let core = state.core.clone();
+    blocking(move || core.tunnel_ssh_hosts()).await
 }
 
 #[tauri::command]

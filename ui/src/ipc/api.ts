@@ -73,6 +73,7 @@ import type { SavedKubeconfig } from "./generated/SavedKubeconfig";
 import type { SecretChange } from "./generated/SecretChange";
 import type { SecretValue } from "./generated/SecretValue";
 import type { SessionEvent } from "./generated/SessionEvent";
+import type { SshHostSuggestions } from "./generated/SshHostSuggestions";
 import type { StoredChat } from "./generated/StoredChat";
 import type { SubjectRef } from "./generated/SubjectRef";
 import type { SubjectRemoval } from "./generated/SubjectRemoval";
@@ -231,6 +232,8 @@ export const api = {
   nodeTopologyUnsubscribe: (subscriptionId: string) =>
     call<void>("node_topology_unsubscribe", { subscriptionId }),
   tunnelList: () => call<TunnelView[]>("tunnel_list"),
+  /** The hosts the SSH dialog's `Choose a host` list offers (host suggestions spec §6.6). */
+  tunnelSshHosts: () => call<SshHostSuggestions>("tunnel_ssh_hosts"),
   tunnelSave: (tunnel: TunnelInput) =>
     call<TunnelView>("tunnel_save", { tunnel }),
   tunnelDelete: (id: string) => call<void>("tunnel_delete", { id }),

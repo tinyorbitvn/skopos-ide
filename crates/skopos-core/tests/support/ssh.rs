@@ -89,6 +89,7 @@ pub fn use_system_ssh(core: &AppCore, ssh: &Path, config: PathBuf) {
         askpass: Some(ASKPASS.into()),
         config_file: Some(config),
         env: Vec::new(),
+        home: None,
     });
     core.set_tunnel_timings_for_test(TunnelTimings {
         start: Duration::from_secs(20),
