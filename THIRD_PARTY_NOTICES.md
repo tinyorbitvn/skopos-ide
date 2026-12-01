@@ -300,6 +300,8 @@ MIT:
 - `enumflags2_derive`: Copyright (c) 2017 Maik Klein
 - `equivalent`: Copyright (c) 2016--2023
 - `errno`: Copyright (c) 2014 Chris Wong
+- `fallible-iterator`: Copyright (c) 2015 The rust-openssl-verify Developers
+- `fallible-streaming-iterator`: Copyright (c) 2016 The fallible-streaming-iterator Developers
 - `fax`: Copyright © 2021 The pdf-rs contributers.
 - `fdeflate`, `image`: Author: The image-rs Developers
 - `field-offset`: Copyright (c) 2016-2021 Diggory Blake, and other contributors.
@@ -327,6 +329,7 @@ MIT:
 - `h2`: Copyright (c) 2017 h2 authors
 - `half`: Author: Kathryn Long
 - `hashbrown`: Copyright (c) 2016 Amanieu d'Antras
+- `hashlink`: Copyright (c) 2015 The Rust Project Developers (from `linked-hash-map`)
 - `heck`, `unicode-segmentation`, `unicode-width`: Copyright (c) 2015 The Rust Project Developers
 - `hex`: Copyright (c) 2013-2014 The Rust Project Developers. Copyright (c) 2015-2020 The rust-hex
   Developers
@@ -361,6 +364,7 @@ MIT:
 - `lazy_static`: Author: Marvin Löbel
 - `libappindicator`: Copyright (c) 2017-2021 qDot; Copyright (c) 2021 Tauri Apps Contributors
 - `libc`: Copyright (c) The Rust Project Developers
+- `libsqlite3-sys`: Copyright (c) 2014 The rusqlite developers
 - `linux-raw-sys`: Copyrights in the `linux-raw-sys` project are retained by their contributors.
 - `lock_api`, `parking_lot`, `parking_lot_core`, `thread_local`: Copyright (c) 2016 The Rust
   Project Developers
@@ -412,6 +416,7 @@ MIT:
 - `rcgen`: Copyright (c) 2019-2026 est31 <MTest31@outlook.com> and contributors
 - `reqwest`: Copyright (c) 2016-2026 Sean McArthur
 - `rfd`: Copyright (c) 2022 Bartłomiej Maryńczak
+- `rusqlite`: Copyright (c) 2014 The rusqlite developers
 - `rustc-hash`: Author: The Rust Project Developers
 - `rustix`: Copyrights in the `rustix` project are retained by their contributors.
 - `rustls-pki-types`: Copyright (c) 2023 Dirkjan Ochtman
@@ -573,6 +578,8 @@ Other notices:
   the fiat-crypto authors.
 - `webview2-com-sys` (MIT) carries Microsoft's WebView2 loader from the WebView2 SDK, which the
   Windows build links statically; the loader is under the WebView2 SDK's license.
+- `libsqlite3-sys` (MIT) carries the SQLite library, which the app builds from source and links
+  statically; SQLite is in the public domain (https://sqlite.org/copyright.html).
 - Third-party code in `atomic-waker`, `futures-lite` and `parking` is under MIT and listed above.
   The third-party files of `crossbeam-channel`, `security-framework` and `libdbus-sys` cover
   tests, documentation and a vendored build that the app does not compile.

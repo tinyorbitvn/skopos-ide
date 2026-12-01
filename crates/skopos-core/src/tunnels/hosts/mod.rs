@@ -4,6 +4,7 @@
 pub mod authority;
 pub mod coder;
 pub mod ssh_config;
+pub mod vscode;
 
 use std::path::Path;
 
