@@ -55,8 +55,12 @@ import {
   summaryTitle,
   tooMany,
 } from "./model";
+import { useNamespaceRoles } from "./namespaceRoles";
 import { objectMapPath } from "./paths";
 import type { LayoutName } from "./scene";
+
+const NO_RECORDS: GraphNamespace[] = [];
+const NO_MISSING: string[] = [];
 
 export const FORCE_HINT =
   "Force works up to 400 resources. Hide some namespaces or kinds to use it.";
@@ -100,6 +104,8 @@ export function ClusterMapScreen() {
   // The last counts seen: the filters row stays while a new filter loads.
   const [counts, setCounts] = useState<GraphNamespace[] | null>(null);
   const namespaces = useMemo(() => chipNamespaces(counts ?? []), [counts]);
+  // Architecture draws each namespace's role, and its menu saves a new one (map layouts spec §5.5).
+  const roles = useNamespaceRoles(clusterId, counts ?? NO_RECORDS);
   // A map starts with the counts alone, unless its saved choice hides nothing.
   const waiting = countsFirst(savedHidden, counts);
   const filter = useMemo(
@@ -248,6 +254,9 @@ export function ClusterMapScreen() {
             resetSignal={resetSignal}
             centre={centre}
             canvasRef={canvasRef}
+            namespaces={roles.namespaces}
+            missing={snapshot?.missing ?? NO_MISSING}
+            namespaceMenu={roles.menu}
           />
         }
         details={

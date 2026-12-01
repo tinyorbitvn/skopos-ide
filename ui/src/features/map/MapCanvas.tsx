@@ -32,6 +32,8 @@ import { architectureScene, settle } from "./layout/architectureEdges";
 import type { Flow, Positions } from "./layout/grouped";
 import styles from "./MapCanvas.module.css";
 import { levelSort, type MapModel, nodeOf, statusLine } from "./model";
+import { NamespaceMenu } from "./NamespaceMenu";
+import type { NamespaceMenuActions } from "./namespaceRoles";
 import { edgeOnPath, lineOnPath, pathOf } from "./path";
 import {
   arrange,
@@ -94,6 +96,8 @@ export interface MapCanvasProps {
   namespaces?: readonly GraphNamespace[];
   /** Architecture: the plurals of the kinds the account cannot list. */
   missing?: readonly string[];
+  /** Architecture: the `Namespace actions` menu on each namespace's header (map layouts spec §5.5). */
+  namespaceMenu?: NamespaceMenuActions;
 }
 
 const LEGEND_STATUS = [
@@ -437,6 +441,7 @@ export function MapCanvas({
   canvasRef,
   namespaces = NO_NAMESPACES,
   missing = NO_MISSING,
+  namespaceMenu,
 }: MapCanvasProps) {
   const options = useMemo(
     () => ({ layout, page, flow, focusId }),
@@ -1169,7 +1174,32 @@ export function MapCanvas({
           tiles={scene.parts.tiles}
           view={view}
           onToggle={toggle}
-        />
+        >
+          {namespaceMenu
+            ? scene.parts.headers.map((h) => (
+                <NamespaceMenu
+                  key={h.key}
+                  namespace={h.namespace}
+                  listed={
+                    namespaceMenu.lists !== null &&
+                    (namespaceMenu.lists.platform.includes(h.namespace) ||
+                      namespaceMenu.lists.application.includes(h.namespace))
+                  }
+                  // Right of the name, which `fitText` keeps 54 px short of the header's edge, and
+                  // above the Argo CD badge's line.
+                  box={{
+                    x: h.box.x + h.box.w - 26,
+                    y: h.box.y + 4,
+                    w: 22,
+                    h: 20,
+                  }}
+                  onAction={(n, a) => {
+                    void namespaceMenu.act(n, a);
+                  }}
+                />
+              ))
+            : null}
+        </ArchOverlay>
       ) : null}
       {compact ? null : (
         <>

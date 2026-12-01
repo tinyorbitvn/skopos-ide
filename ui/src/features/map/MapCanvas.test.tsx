@@ -988,4 +988,37 @@ describe("MapCanvas in Architecture", () => {
         .some((l) => l.hasAttribute("data-path")),
     ).toBe(false);
   });
+
+  it("offers the namespace actions on each header", async () => {
+    const choose = vi.fn();
+    drawArch(defaultCluster(), {
+      namespaceMenu: {
+        lists: { platform: [], application: ["shop"] },
+        act: choose,
+      },
+    });
+    const menu = (n: string) =>
+      screen
+        .getAllByTestId("map-namespace-menu")
+        .find((b) => b.getAttribute("data-namespace") === n) as HTMLElement;
+    expect(menu("shop").getAttribute("aria-label")).toBe("Namespace actions");
+    fireEvent.keyDown(menu("shop"), { key: "Enter" });
+    await screen.findByTestId("menu-item-treat-platform");
+    expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual([
+      "Treat as platform",
+      "Treat as application",
+      "Use the default rule",
+    ]);
+    fireEvent.click(screen.getByTestId("menu-item-treat-platform"));
+    expect(choose).toHaveBeenCalledWith("shop", "platform");
+    // A namespace no list holds has no default rule to return to.
+    fireEvent.keyDown(menu("ingress-nginx"), { key: "Enter" });
+    await screen.findByTestId("menu-item-treat-application");
+    expect(screen.queryByTestId("menu-item-default-rule")).toBeNull();
+  });
+
+  it("draws no namespace menu without its actions", () => {
+    drawArch(defaultCluster());
+    expect(screen.queryByTestId("map-namespace-menu")).toBeNull();
+  });
 });
