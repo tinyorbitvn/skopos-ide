@@ -1,5 +1,5 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   Button,
   ConfirmDialog,
@@ -12,6 +12,7 @@ import { api } from "../../ipc/api";
 import { failureMessage } from "../../ipc/client";
 import type { TunnelView } from "../../ipc/generated/TunnelView";
 import { useCatalog } from "../../stores/catalog";
+import { type HostPick, HostPicker } from "./HostPicker";
 import styles from "./PreferencesScreen.module.css";
 import {
   checkSshTunnel,
@@ -114,6 +115,30 @@ export function TunnelDialog(props: {
   const [saving, setSaving] = useState(false);
   const problems = tried ? { ...check(), ...refusal } : refusal;
 
+  const hostId = useId();
+  const hostPicker = useRef<HTMLDivElement>(null);
+  const [hostListOpen, setHostListOpen] = useState(false);
+  const [hostPicked, setHostPicked] = useState(0);
+  // After a pick, Host takes the focus with the caret at the end (host suggestions spec §5.3).
+  useEffect(() => {
+    if (hostPicked === 0) return;
+    const field = document.getElementById(hostId);
+    if (!(field instanceof HTMLInputElement)) return;
+    field.focus();
+    field.setSelectionRange(field.value.length, field.value.length);
+  }, [hostPicked, hostId]);
+
+  function pickHost(pick: HostPick): void {
+    setSshText((text) => ({
+      ...text,
+      host: pick.host,
+      user: pick.user ?? text.user,
+      port: pick.port === null ? text.port : String(pick.port),
+    }));
+    setRefusal({});
+    setHostPicked((count) => count + 1);
+  }
+
   const set =
     (field: keyof TunnelFields) => (e: { target: { value: string } }) => {
       setFields({ ...fields, [field]: e.target.value });
@@ -176,6 +201,13 @@ export function TunnelDialog(props: {
       }}
       title={tunnel ? `Edit tunnel ${tunnel.name}` : "Add a tunnel"}
       testId="tunnel-dialog"
+      onEscapeKeyDown={(event) => {
+        // Escape inside the open host list closes the list only (spec §5.1).
+        const inPicker =
+          event.target instanceof Node &&
+          hostPicker.current?.contains(event.target) === true;
+        if (hostListOpen && inPicker) event.preventDefault();
+      }}
       footer={
         <>
           <Button variant="ghost" onClick={props.onClose}>
@@ -276,16 +308,28 @@ export function TunnelDialog(props: {
           </>
         ) : (
           <>
-            <Input
-              label="Host"
-              help="A host name or an alias from ~/.ssh/config, such as coder.my-workspace"
-              placeholder="bastion.example.com"
-              className={styles.monoInput}
-              value={sshText.host}
-              error={problems.host}
-              onChange={setSsh("host")}
-              data-testid="tunnel-host"
-            />
+            <div className={styles.hostField}>
+              <div className={styles.hostLabelRow}>
+                <label htmlFor={hostId} className={styles.hostLabel}>
+                  Host
+                </label>
+                <HostPicker
+                  ref={hostPicker}
+                  onPick={pickHost}
+                  onOpenChange={setHostListOpen}
+                />
+              </div>
+              <Input
+                id={hostId}
+                help="A host name or an alias from ~/.ssh/config, such as coder-vscode.coder.example.com--alice--dev"
+                placeholder="bastion.example.com"
+                className={styles.monoInput}
+                value={sshText.host}
+                error={problems.host}
+                onChange={setSsh("host")}
+                data-testid="tunnel-host"
+              />
+            </div>
             <Input
               label="User"
               value={sshText.user}

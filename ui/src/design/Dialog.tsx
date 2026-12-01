@@ -9,6 +9,8 @@ export function Dialog(props: {
   children: ReactNode;
   footer?: ReactNode;
   testId?: string;
+  /** Radix's Escape handler; `event.preventDefault()` keeps the dialog open. */
+  onEscapeKeyDown?(event: KeyboardEvent): void;
 }) {
   return (
     <RD.Root open={props.open} onOpenChange={props.onOpenChange}>
@@ -18,6 +20,7 @@ export function Dialog(props: {
           className={styles.content}
           aria-describedby={undefined}
           data-testid={props.testId}
+          onEscapeKeyDown={props.onEscapeKeyDown}
         >
           <RD.Title className={styles.title}>{props.title}</RD.Title>
           <div className={styles.body}>{props.children}</div>

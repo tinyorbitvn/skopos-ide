@@ -96,6 +96,9 @@ pub struct SshTestHooks {
     pub config_file: Option<PathBuf>,
     /// Added to the environment of `ssh` and of `ssh -V`.
     pub env: Vec<(OsString, OsString)>,
+    /// One home for the SSH host list's sources (`~/.ssh/config`, VS Code's files), so tests
+    /// never read the real ones (host suggestions spec §9.4).
+    pub home: Option<PathBuf>,
 }
 
 /// One running SSH tunnel.
@@ -544,7 +547,7 @@ impl AppCore {
         *lock(&self.tunnel_runtime().ssh.hooks) = hooks;
     }
 
-    fn ssh_hooks(&self) -> SshTestHooks {
+    pub(crate) fn ssh_hooks(&self) -> SshTestHooks {
         lock(&self.tunnel_runtime().ssh.hooks).clone()
     }
 

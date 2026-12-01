@@ -3,6 +3,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { toast } from "../../design";
 import type { ClusterInfo } from "../../ipc/generated/ClusterInfo";
+import type { SshHostSuggestions } from "../../ipc/generated/SshHostSuggestions";
 import type { TunnelKind } from "../../ipc/generated/TunnelKind";
 import { resetCatalogForTest, useCatalog } from "../../stores/catalog";
 import { resetTunnelsForTest, useTunnels } from "../../stores/tunnels";
@@ -318,6 +319,116 @@ test("Add tunnel with kind SSH checks the fields, then saves them", async () => 
     },
   ]);
   expect(backend.callsTo("tunnel_set_password")).toEqual([]);
+  expect(screen.queryByTestId("tunnel-dialog")).toBeNull();
+});
+
+const HOST_LIST: SshHostSuggestions = {
+  hosts: [
+    {
+      host: "coder-vscode.coder.example.com--",
+      user: null,
+      port: null,
+      source: "sshConfig",
+      edition: null,
+      coder: {
+        deployment: "coder.example.com",
+        owner: null,
+        workspace: null,
+        agent: null,
+      },
+    },
+    {
+      host: "build.corp",
+      user: "me",
+      port: 2222,
+      source: "vscode",
+      edition: null,
+      coder: null,
+    },
+  ],
+  problems: [],
+};
+
+async function openSshDialog(over: Parameters<typeof mockBackend>[0] = {}) {
+  const backend = await show({
+    tunnel_list: () => [],
+    tunnel_ssh_hosts: () => HOST_LIST,
+    ...over,
+  });
+  fireEvent.click(screen.getByTestId("prefs-tunnels-add"));
+  fireEvent.click(screen.getByTestId("tunnel-kind-ssh"));
+  return backend;
+}
+
+async function pickHost(n: number) {
+  fireEvent.click(screen.getByTestId("tunnel-host-picker"));
+  await act(flush);
+  fireEvent.click(screen.getByTestId(`tunnel-host-option-${n}`));
+  await act(flush);
+}
+
+test("Choose a host fills Host, and a VS Code row fills User and Port too", async () => {
+  await openSshDialog();
+  type("tunnel-jump", "jump.corp");
+  expect(screen.getByText("Host").getAttribute("for")).toBe(
+    input("tunnel-host").id,
+  );
+  expect(
+    screen.getByText(
+      "A host name or an alias from ~/.ssh/config, such as coder-vscode.coder.example.com--alice--dev",
+    ),
+  ).toBeTruthy();
+  await pickHost(1);
+  expect(input("tunnel-host").value).toBe("build.corp");
+  expect(input("tunnel-user").value).toBe("me");
+  expect(input("tunnel-port").value).toBe("2222");
+  expect(input("tunnel-jump").value).toBe("jump.corp");
+  expect(document.activeElement).toBe(input("tunnel-host"));
+});
+
+test("a Coder deployment row fills its prefix with the caret at the end, and Save asks for the workspace", async () => {
+  const backend = await openSshDialog({ tunnel_save: () => tunnel() });
+  type("tunnel-name", "coder");
+  type("tunnel-user", "kept");
+  type("tunnel-port", "2200");
+  await pickHost(0);
+  const host = input("tunnel-host");
+  expect(host.value).toBe("coder-vscode.coder.example.com--");
+  expect(document.activeElement).toBe(host);
+  expect(host.selectionStart).toBe(host.value.length);
+  expect(input("tunnel-user").value).toBe("kept");
+  expect(input("tunnel-port").value).toBe("2200");
+  fireEvent.click(screen.getByTestId("tunnel-save"));
+  expect(
+    screen.getByText(
+      'Type the owner and the workspace after the last "--", such as alice--dev',
+    ),
+  ).toBeTruthy();
+  expect(backend.callsTo("tunnel_save")).toEqual([]);
+});
+
+test("Escape closes the host list first, then the dialog", async () => {
+  await openSshDialog();
+  const picker = () => screen.getByTestId("tunnel-host-picker");
+  fireEvent.click(picker());
+  await act(flush);
+  fireEvent.keyDown(screen.getByTestId("tunnel-host-picker-list-search"), {
+    key: "Escape",
+  });
+  await act(flush);
+  expect(screen.queryByTestId("tunnel-host-picker-list")).toBeNull();
+  expect(screen.getByTestId("tunnel-dialog")).toBeTruthy();
+  expect(document.activeElement).toBe(picker());
+  // With focus on the button (Shift+Tab from the search field), Escape closes the list too.
+  fireEvent.click(picker());
+  await act(flush);
+  fireEvent.keyDown(picker(), { key: "Escape" });
+  await act(flush);
+  expect(screen.queryByTestId("tunnel-host-picker-list")).toBeNull();
+  expect(screen.getByTestId("tunnel-dialog")).toBeTruthy();
+  expect(document.activeElement).toBe(picker());
+  fireEvent.keyDown(picker(), { key: "Escape" });
+  await act(flush);
   expect(screen.queryByTestId("tunnel-dialog")).toBeNull();
 });
 

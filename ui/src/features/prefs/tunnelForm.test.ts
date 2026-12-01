@@ -6,6 +6,7 @@ import {
   PROXY_USERINFO_ERROR,
   placeTunnelFailure,
   proxyUrlProblem,
+  SSH_CODER_PREFIX_ERROR,
   SSH_HOST_NEEDED,
   SSH_IDENTITY_ERROR,
   SSH_PORT_ERROR,
@@ -182,5 +183,31 @@ test("an SSH refusal shows under the field it names", () => {
   });
   expect(placeTunnelFailure(new Error(SSH_IDENTITY_ERROR))).toEqual({
     identityFile: SSH_IDENTITY_ERROR,
+  });
+});
+
+test("checkSshTunnel refuses a Coder deployment prefix with no workspace after it", () => {
+  for (const host of [
+    "coder-vscode.coder.example.com--",
+    "coder-vscode-insiders.a--b.example.com--",
+    " coder-vscode.https_coder.example.com_8443-- ",
+  ]) {
+    expect(checkSshTunnel({ ...SSH_FIELDS, host })).toEqual({
+      host: SSH_CODER_PREFIX_ERROR,
+    });
+  }
+  for (const host of [
+    "coder-vscode.coder.example.com--alice--dev",
+    "coder-vscode.coder.example.com--alice--dev.main",
+    "bastion--1",
+    "bastion--",
+  ]) {
+    expect(checkSshTunnel({ ...SSH_FIELDS, host })).toEqual({});
+  }
+});
+
+test("the core's Coder prefix refusal shows under Host", () => {
+  expect(placeTunnelFailure(new Error(SSH_CODER_PREFIX_ERROR))).toEqual({
+    host: SSH_CODER_PREFIX_ERROR,
   });
 });

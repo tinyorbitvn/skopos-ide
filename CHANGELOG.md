@@ -6,6 +6,10 @@ release notes (see `docs/releasing.md`).
 
 ## [Unreleased]
 
+- **Hosts to pick for SSH tunnels:** the SSH tunnel dialog has a `Choose a host` list beside Host with the hosts
+  from ~/.ssh/config and the SSH hosts and Coder workspaces opened in VS Code. Picking one fills Host, so a Coder
+  workspace needs no typing.
+
 ## [0.17.1] - 2026-11-30
 
 - **Model list in the agent panel:** the chat header's model list opens under the header at the panel's right edge,

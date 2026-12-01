@@ -1,8 +1,9 @@
+import { E2E_CODER_HOST } from "../helpers/fixtures";
 import { SSHD_PASSWORD_VAR, SSHD_PORT_VAR } from "../helpers/fakesshd";
 import { pickOption, replaceText } from "../helpers/helm";
 import {
   byTestId, catalogRow, clickWhenShown, closeDockTabs, dialogButton, expectConnected,
-  expectTerminalLine, expectTerminalStatus, gone, newInDock, rowMenu, shown, typeInTerminal,
+  expectTerminalLine, expectTerminalStatus, gone, newInDock, pointerClick, rowMenu, shown, typeInTerminal,
 } from "../helpers/ui";
 
 const KIND = "kind-skopos-e2e";
@@ -103,5 +104,34 @@ describe("SSH tunnels", () => {
     await dialogButton("Stop").click();
     await gone("tunnel-stop-dialog");
     await until(async () => (await text("prefs-tunnels")).includes("Idle"), "the tunnel never stopped");
+  });
+
+  // Host suggestions spec §9.4: the SSH dialog offers the fixture's ssh config and VS Code
+  // hosts; picking the Coder workspace fills Host. The tunnel is saved, not started.
+  it("picks a Coder workspace opened in VS Code as an SSH tunnel's host", async () => {
+    await clickWhenShown("nav-preferences");
+    await shown("prefs-tunnels");
+    await clickWhenShown("prefs-tunnels-add");
+    await shown("tunnel-dialog");
+    await clickWhenShown("tunnel-kind-ssh");
+    await clickWhenShown("tunnel-host-picker");
+    const list = await shown("tunnel-host-picker-list");
+    const coder = byTestId("tunnel-host-option-2");
+    await coder.waitForDisplayed({ timeout: 15_000 });
+    const listText = await list.getText();
+    expect(listText).toContain("From ~/.ssh/config");
+    expect(listText).toContain("Opened in VS Code");
+    expect(await coder.getText()).toContain("alice/dev");
+    await coder.scrollIntoView({ block: "nearest" });
+    await pointerClick(await coder);
+    await gone("tunnel-host-picker-list");
+    expect(await byTestId("tunnel-host").getValue()).toBe(E2E_CODER_HOST);
+    await replaceText("tunnel-name", "coder-dev");
+    await clickWhenShown("tunnel-save");
+    await gone("tunnel-dialog");
+    await until(
+      async () => (await text("prefs-tunnels")).includes(`SSH · ${E2E_CODER_HOST}`),
+      "the Coder tunnel's row never showed",
+    );
   });
 });

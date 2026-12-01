@@ -33,6 +33,10 @@ export type TunnelProblems = Partial<
 export const SSH_HOST_NEEDED = "A host is needed.";
 export const SSH_PORT_ERROR = "The port is a number from 1 to 65535.";
 export const SSH_IDENTITY_ERROR = "The identity file must be an absolute path.";
+/** The core's text for a Coder deployment's prefix with no workspace after it (host suggestions spec D7). */
+export const SSH_CODER_PREFIX_ERROR =
+  'Type the owner and the workspace after the last "--", such as alice--dev';
+const CODER_PREFIX_ONLY = /^coder-[a-z0-9-]+\..+--$/;
 
 /** What is wrong with a proxy URL, or `null`. The core checks it again on save. */
 export function proxyUrlProblem(text: string): string | null {
@@ -109,7 +113,10 @@ export function checkSshTunnel(fields: SshTunnelFields): TunnelProblems {
   if (name !== null) problems.name = name;
   const host = fields.host.trim();
   const hostProblem =
-    host === "" ? SSH_HOST_NEEDED : sshWordProblem(host, "The host");
+    host === ""
+      ? SSH_HOST_NEEDED
+      : (sshWordProblem(host, "The host") ??
+        (CODER_PREFIX_ONLY.test(host) ? SSH_CODER_PREFIX_ERROR : null));
   if (hostProblem !== null) problems.host = hostProblem;
   const user = sshWordProblem(fields.user.trim(), "The user");
   if (user !== null) problems.user = user;
@@ -150,7 +157,11 @@ export function placeTunnelFailure(error: unknown): TunnelProblems {
     return { name: message };
   }
   if (message.startsWith("Enter a password")) return { password: message };
-  if (message === SSH_HOST_NEEDED || message.startsWith("The host cannot")) {
+  if (
+    message === SSH_HOST_NEEDED ||
+    message === SSH_CODER_PREFIX_ERROR ||
+    message.startsWith("The host cannot")
+  ) {
     return { host: message };
   }
   if (message.startsWith("The user cannot")) return { user: message };

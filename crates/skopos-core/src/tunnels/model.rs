@@ -1,7 +1,9 @@
 //! The tunnel definitions kept in `tunnels.json` (tunnels spec §5.2) and their checks.
 
 use std::path::Path;
+use std::sync::LazyLock;
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use url::Url;
@@ -16,6 +18,13 @@ pub const PROXY_USERINFO_ERROR: &str = "Put the user name and password in their 
 pub const SSH_HOST_NEEDED: &str = "A host is needed.";
 pub const SSH_PORT_ERROR: &str = "The port is a number from 1 to 65535.";
 pub const SSH_IDENTITY_ERROR: &str = "The identity file must be an absolute path.";
+/// A Host that is a Coder deployment's prefix with no workspace after it (host suggestions spec D7).
+pub const SSH_CODER_PREFIX_ERROR: &str =
+    "Type the owner and the workspace after the last \"--\", such as alice--dev";
+
+/// `coder-<scheme>.<deployment>--` with nothing after the last `--` (host suggestions spec §5.3).
+static CODER_PREFIX_ONLY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^coder-[a-z0-9-]+\..+--$").expect("valid pattern"));
 
 /// The fields of an SSH tunnel, borrowed from its `TunnelKind::Ssh`.
 // Read by the ssh runner of a later task; remove the allow there.
@@ -29,10 +38,15 @@ pub(crate) struct SshFields<'a> {
     pub(crate) identity_file: Option<&'a str>,
 }
 
+/// Whether `ssh` reads `text` as a word, never as an option (spec §6.2, T5).
+pub(crate) fn ssh_word_ok(text: &str) -> bool {
+    !text.starts_with('-') && !text.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
 /// A field `ssh` reads as the word after an option, so it may never be read as an option
 /// itself (spec §6.2, T5).
 fn ssh_word(text: &str, label: &str) -> CoreResult<()> {
-    if text.starts_with('-') || text.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    if !ssh_word_ok(text) {
         return Err(invalid(format!(
             "{label} cannot start with \"-\" or hold spaces or control characters."
         )));
@@ -106,6 +120,9 @@ impl TunnelKind {
                     return Err(invalid(SSH_HOST_NEEDED));
                 }
                 ssh_word(&host, "The host")?;
+                if CODER_PREFIX_ONLY.is_match(&host) {
+                    return Err(invalid(SSH_CODER_PREFIX_ERROR));
+                }
                 let user = trimmed(user);
                 if let Some(user) = &user {
                     ssh_word(user, "The user")?;
@@ -311,6 +328,40 @@ mod tests {
             let refused = kind.clone().normalized().unwrap_err();
             assert_eq!(refused.code, ErrorCode::InvalidInput, "{kind:?}");
             assert_eq!(refused.message, message, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_coder_deployment_prefix_alone_is_refused() {
+        for host in [
+            "coder-vscode.coder.example.com--",
+            "coder-vscode-insiders.a--b.example.com--",
+            " coder-vscode.https_coder.example.com_8443-- ",
+        ] {
+            let refused = ssh(host, None, None, None, None).normalized().unwrap_err();
+            assert_eq!(refused.code, ErrorCode::InvalidInput, "{host}");
+            assert_eq!(refused.message, SSH_CODER_PREFIX_ERROR, "{host}");
+        }
+        for host in [
+            "coder-vscode.coder.example.com--alice--dev",
+            "coder-vscode.coder.example.com--alice--dev.main",
+            "bastion--1",
+            "bastion--",
+        ] {
+            assert!(
+                ssh(host, None, None, None, None).normalized().is_ok(),
+                "{host}"
+            );
+        }
+    }
+
+    #[test]
+    fn ssh_word_ok_matches_the_refusal() {
+        for word in ["bastion", "me", "coder-vscode.a--b", "a-b"] {
+            assert!(ssh_word_ok(word), "{word}");
+        }
+        for word in ["-o", "a b", "a\tb", "a\u{7}", "a\u{85}"] {
+            assert!(!ssh_word_ok(word), "{word:?}");
         }
     }
 
