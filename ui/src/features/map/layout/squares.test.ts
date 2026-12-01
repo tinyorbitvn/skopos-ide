@@ -82,6 +82,22 @@ describe("Pod squares", () => {
     expect(strip.height).toBe(38);
   });
 
+  it("emits no chip when every Pod is pinned, even over the cap", () => {
+    for (const open of [false, true]) {
+      const strip = podStrip(
+        "o",
+        pods(40, "nominal", true),
+        0,
+        0,
+        216,
+        open,
+        CARD_SQUARES,
+      );
+      expect(strip.squares).toHaveLength(40);
+      expect(strip.chip).toBeNull();
+    }
+  });
+
   it("takes three slots for a count of 100 or more", () => {
     const strip = podStrip("o", pods(250), 0, 0, 216, false, CARD_SQUARES);
     expect(strip.squares).toHaveLength(27);

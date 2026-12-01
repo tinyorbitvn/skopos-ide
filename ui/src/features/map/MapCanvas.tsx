@@ -784,7 +784,7 @@ export function MapCanvas({
     let best: string | null = null;
     let bestScore = Number.POSITIVE_INFINITY;
     for (const [id, p] of Object.entries(centres)) {
-      if (id === selected) continue;
+      if (id === selected || scene.parts?.alias[id] !== undefined) continue;
       const dx = p.x - from.x;
       const dy = p.y - from.y;
       const main =
@@ -847,6 +847,16 @@ export function MapCanvas({
     (id: string) => path !== null && !path.has(id),
     [path],
   );
+  // Ids that Architecture draws as another item, grouped by the item that draws them.
+  const aliasedTo = useMemo(() => {
+    const by = new Map<string, string[]>();
+    for (const [id, key] of Object.entries(scene.parts?.alias ?? {})) {
+      const list = by.get(key);
+      if (list) list.push(id);
+      else by.set(key, [id]);
+    }
+    return by;
+  }, [scene.parts]);
   const pathNamespaces = useMemo(
     () =>
       path === null
@@ -919,7 +929,11 @@ export function MapCanvas({
               status={it.node ? model.byId.get(it.key)?.status : undefined}
               selected={it.key === item}
               dim={it.node !== null && dimId(it.key)}
-              off={it.node !== null && off(it.key)}
+              off={
+                it.node !== null &&
+                off(it.key) &&
+                (aliasedTo.get(it.key) ?? []).every(off)
+              }
             />
           ))}
           {parts.squares.map((s) => (
@@ -1011,6 +1025,7 @@ export function MapCanvas({
       </>
     );
   }, [
+    aliasedTo,
     scene,
     model,
     edges,

@@ -95,7 +95,7 @@ export function podStrip(
   const cap = per * size.rows;
   const pinned = pods.filter((p) => p.pinned).sort(byHealth);
   const rest = pods.filter((p) => !p.pinned).sort(byHealth);
-  const over = pinned.length + rest.length > cap;
+  const over = pinned.length + rest.length > cap && rest.length > 0;
   const need =
     over && rest.length - Math.max(0, cap - pinned.length - 3) >= 100 ? 3 : 2;
   const folded = over ? Math.max(0, cap - pinned.length - need) : rest.length;
