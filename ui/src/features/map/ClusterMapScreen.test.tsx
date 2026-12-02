@@ -158,7 +158,7 @@ describe("ClusterMapScreen", () => {
       [...document.querySelectorAll('[data-testid^="map-layout-"]')].map(
         (o) => o.textContent,
       ),
-    ).toEqual(["Architecture", "Grouped", "Layered", "Force"]);
+    ).toEqual(["Architecture", "Grouped", "Lanes", "Layered", "Force"]);
     expect(screen.getByTestId("map-strip")).toBeTruthy();
     expect(screen.getByTestId("map-reset").textContent).toBe("Reset layout");
   });
@@ -464,10 +464,19 @@ describe("ClusterMapScreen", () => {
   });
 
   it("opens on Architecture when the saved layout is not one it knows", async () => {
-    await show({ "map.layout.c1": "lanes" });
+    await show({ "map.layout.c1": "timeline" });
     await load();
     expect(radio("architecture").checked).toBe(true);
     expect(screen.getByTestId("map-strip")).toBeTruthy();
+  });
+
+  it("opens on Lanes when Lanes is the saved layout, and draws its three lanes", async () => {
+    await show({ "map.layout.c1": "lanes" });
+    await load();
+    expect(radio("lanes").checked).toBe(true);
+    expect(
+      screen.getAllByTestId("map-lane").map((l) => l.getAttribute("data-lane")),
+    ).toEqual(["entry", "workloads", "config"]);
   });
 });
 

@@ -25,11 +25,12 @@ import { missingText, summaryText, tooMany } from "./model";
 import { useNamespaceRoles } from "./namespaceRoles";
 import { mapPath, objectMapPath } from "./paths";
 
-type ObjectLayout = "architecture" | "grouped" | "layered";
+type ObjectLayout = "architecture" | "grouped" | "lanes" | "layered";
 
 const LAYOUTS: { value: ObjectLayout; label: string }[] = [
   { value: "architecture", label: "Architecture" },
   { value: "grouped", label: "Grouped" },
+  { value: "lanes", label: "Lanes" },
   { value: "layered", label: "Layered" },
 ];
 

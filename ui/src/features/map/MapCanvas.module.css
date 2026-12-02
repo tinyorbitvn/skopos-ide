@@ -427,6 +427,30 @@
   stroke-dasharray: 4 3;
 }
 
+/* Lanes (map layouts spec §7): rows across the bands, under the bands' dashed edges. */
+.frame-lane rect {
+  fill: var(--surface-inset);
+  fill-opacity: 0.45;
+  stroke: var(--border-subtle);
+}
+
+.frame-band rect {
+  stroke: var(--border-strong-color);
+  stroke-dasharray: 5 3;
+}
+
+.laneName rect {
+  fill: var(--surface-page);
+  stroke: none;
+}
+
+.laneName text {
+  font-family: var(--font-sans);
+  font-size: var(--text-11);
+  font-weight: 600;
+  fill: var(--text-secondary);
+}
+
 .frameLabel {
   font-family: var(--font-sans);
   font-size: var(--text-11);

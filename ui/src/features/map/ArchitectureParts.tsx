@@ -17,7 +17,7 @@ import type {
   TileId,
 } from "./scene";
 
-/** Architecture's parts (map layouts spec §5.1, §6), drawn in MapCanvas's SVG. */
+/** The parts of Architecture and Lanes (map layouts spec §5.1, §6, §7), drawn in MapCanvas's SVG. */
 
 const classes = (...names: (string | false | undefined)[]) =>
   names.filter(Boolean).join(" ");
@@ -33,7 +33,7 @@ export const ArchFrame = memo(function ArchFrame({
       ? { "data-testid": "map-strip" }
       : f.kind === "platform"
         ? { "data-testid": "map-platform" }
-        : f.kind === "card"
+        : f.kind === "card" || f.kind === "band"
           ? {
               "data-testid": "map-namespace",
               "data-namespace": f.namespace,
@@ -45,7 +45,12 @@ export const ArchFrame = memo(function ArchFrame({
                 "data-section": f.section ?? undefined,
                 "data-namespace": f.namespace,
               }
-            : {};
+            : f.kind === "lane"
+              ? {
+                  "data-testid": "map-lane",
+                  "data-lane": f.section ?? undefined,
+                }
+              : {};
   const labelled =
     f.kind === "strip" || f.kind === "platform" || f.kind === "section";
   return (
@@ -74,6 +79,27 @@ export const ArchHeader = memo(function ArchHeader(props: {
 }) {
   const h = props.header;
   const b = h.box;
+  if (h.look === "label") {
+    // A platform namespace's label over its rows in a Lanes cell: the status dot and the name.
+    return (
+      <g
+        className={classes(styles.archHeader, props.dim && styles.dim)}
+        data-off-path={props.off ? "true" : undefined}
+      >
+        <title>{h.title}</title>
+        <rect x={b.x} y={b.y} width={b.w} height={b.h} />
+        <circle
+          cx={b.x + 11}
+          cy={b.y + b.h / 2}
+          r={4}
+          className={styles[`fill-${h.status}`]}
+        />
+        <text x={b.x + 22} y={b.y + b.h / 2 + 4} className={styles.archName}>
+          {h.name}
+        </text>
+      </g>
+    );
+  }
   return (
     <g
       className={classes(styles.archHeader, props.dim && styles.dim)}
@@ -374,6 +400,52 @@ export function ArchHalo(props: {
         height={b.h + 2 * out}
         className={styles.halo}
       />
+    </g>
+  );
+}
+
+/** Each lane name's width: the column left of the bands, less its margins. */
+const LANE_NAME_W = 18;
+
+/**
+ * Lanes' names (map layouts spec §7), upright in the column left of the bands. While the view
+ * pans past that column, a name keeps to the view's left edge, inside its lane. `data-x` is where
+ * it sits at rest, for the export.
+ */
+export function LaneNames(props: {
+  frames: readonly SceneFrame[];
+  view: { k: number; tx: number };
+}) {
+  // The scene x 4 screen px right of the view's left edge.
+  const left = (4 - props.view.tx) / props.view.k;
+  return (
+    <g>
+      {props.frames
+        .filter((f) => f.kind === "lane")
+        .map((f) => {
+          const b = f.box;
+          const rest = b.x + 4;
+          const x = Math.max(rest, Math.min(left, b.x + b.w - LANE_NAME_W - 4));
+          const cy = b.y + b.h / 2;
+          return (
+            <g
+              key={f.key}
+              className={styles.laneName}
+              data-testid="map-lane-name"
+              data-lane={f.section ?? undefined}
+              data-x={rest}
+              transform={`translate(${x} 0)`}
+            >
+              <rect x={0} y={b.y + 4} width={LANE_NAME_W} height={b.h - 8} />
+              <text
+                transform={`translate(${LANE_NAME_W / 2 + 4} ${cy}) rotate(-90)`}
+                textAnchor="middle"
+              >
+                {f.label}
+              </text>
+            </g>
+          );
+        })}
     </g>
   );
 }

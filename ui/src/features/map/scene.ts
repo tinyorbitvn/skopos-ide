@@ -21,10 +21,21 @@ import { layoutClusterLayered, layoutFocus } from "./layout/layered";
 import { type MapModel, nodeOf } from "./model";
 
 /**
- * The layouts of spec E §7.1 and map layouts spec §6. Force is offered on the cluster map only;
- * Architecture draws `SceneParts` rather than icons and boxes.
+ * The layouts of spec E §7.1 and map layouts spec §6 and §7. Force is offered on the cluster map
+ * only; Architecture and Lanes draw `SceneParts` rather than icons and boxes.
  */
-export type LayoutName = "architecture" | "grouped" | "layered" | "force";
+export type LayoutName =
+  | "architecture"
+  | "grouped"
+  | "lanes"
+  | "layered"
+  | "force";
+
+/** The layouts that draw `SceneParts`: MapCanvas builds their whole scene, nothing is moved by hand. */
+export const PARTS_LAYOUTS: ReadonlySet<LayoutName> = new Set([
+  "architecture",
+  "lanes",
+]);
 
 export interface ArrangeOptions {
   layout: LayoutName;
@@ -44,8 +55,8 @@ export function arrange(
   o: ArrangeOptions,
   prev?: Positions,
 ): Positions {
-  // Architecture places nothing by hand: MapCanvas calls its layout for a whole scene.
-  if (o.layout === "architecture") return {};
+  // Architecture and Lanes place nothing by hand: MapCanvas calls their layout for a whole scene.
+  if (PARTS_LAYOUTS.has(o.layout)) return {};
   if (o.layout === "grouped") {
     return layoutGrouped(model, ids, o.flow, o.focusId);
   }
@@ -128,7 +139,10 @@ export const boxCentre = (b: Box): Point => ({
   y: b.y + b.h / 2,
 });
 
-/** The frames of map layouts spec §5.1; Architecture uses `strip`, `card`, `section`, `platform` and `namespace`. */
+/**
+ * The frames of map layouts spec §5.1; Architecture uses `strip`, `card`, `section` and
+ * `platform`, Lanes `strip`, `band`, `lane` and `platform`.
+ */
 export type FrameKind =
   | "namespace"
   | "card"
@@ -154,10 +168,14 @@ export interface SceneFrame {
   /** The namespace of a card, a platform namespace's block or a section; "" for the others. */
   namespace: string;
   role: NamespaceRole | null;
+  /** A section's id, or a lane's (`entry`, `workloads`, `config`). */
   section: SectionId | null;
 }
 
-/** The header cards and platform blocks share (map layouts spec §5.5). */
+/** A namespace's header on a card, a band or a platform block, or the small label over a platform namespace's rows in a Lanes cell. */
+export type HeaderLook = "card" | "label";
+
+/** The header cards, bands and platform blocks share (map layouts spec §5.5). */
 export interface SceneHeader {
   /** `head:‹namespace›`. */
   key: string;
@@ -174,6 +192,10 @@ export interface SceneHeader {
   status: GraphStatus;
   /** `Argo CD · ‹name›`, `Argo CD · ‹n› Applications`, or "". */
   badge: string;
+  /** A label shows the status dot and the name only. */
+  look: HeaderLook;
+  /** Whether the `Namespace actions` menu sits on it: one header per namespace has it. */
+  menu: boolean;
 }
 
 /** How an item is drawn: an entry tile, an owner's box, a chip, a platform row, or the row of bare Pods. */
@@ -354,8 +376,8 @@ export function buildScene(
   o: ArrangeOptions,
   pos: Positions,
 ): Scene {
-  if (o.layout === "architecture") {
-    // MapCanvas draws Architecture from `layoutArchitecture`; this is never its scene.
+  if (PARTS_LAYOUTS.has(o.layout)) {
+    // MapCanvas draws Architecture and Lanes from their own scenes; this is never theirs.
     return {
       icons: [],
       boxes: [],

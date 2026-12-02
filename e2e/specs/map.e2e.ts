@@ -247,7 +247,7 @@ async function onlyNamespace(namespace: string): Promise<void> {
 
 /** Chooses a layout and waits until it is the chosen one. */
 async function chooseLayout(
-  layout: "architecture" | "grouped" | "layered" | "force",
+  layout: "architecture" | "grouped" | "lanes" | "layered" | "force",
 ): Promise<void> {
   await clickWhenShown(`map-layout-${layout}`);
   await until(
@@ -686,14 +686,14 @@ describe("resource map", () => {
     );
     expect(await opacity(SECRET)).toBe(1);
     await (await shown("map-search")).clearValue();
-    // Architecture draws a ReplicaSet inside its Deployment's item and a class as a row of the Classes tile.
+    // Architecture and Lanes draw a ReplicaSet inside its Deployment's item and a class as a row of the Classes tile.
     const drawnIn = (layout: string, id: string) =>
-      layout !== "architecture"
+      layout !== "architecture" && layout !== "lanes"
         ? node(id)
         : id === CLASS
           ? $(`[data-testid="map-tile-row"][data-id="${CLASS}"]`)
           : node(id === REPLICA_SET ? DEPLOYMENT : id);
-    for (const layout of ["architecture", "grouped", "layered", "force"] as const) {
+    for (const layout of ["architecture", "grouped", "lanes", "layered", "force"] as const) {
       await chooseLayout(layout);
       for (const id of OBJECTS) {
         await drawnIn(layout, id).waitForExist({
@@ -740,6 +740,24 @@ describe("resource map", () => {
       async () => (await card().getAttribute("data-role")) === "application",
       `${NS} never returned to the default rule`,
     );
+  });
+
+  it("draws Lanes: three lanes across the fixture's band, each with its name", async () => {
+    await chooseLayout("lanes");
+    await shown("map-strip", 30000);
+    const band = $(`[data-testid="map-namespace"][data-namespace="${NS}"]`);
+    await band.waitForExist({ timeout: 30000 });
+    expect(await band.getAttribute("data-role")).toBe("application");
+    const lanes = async (testId: string) => {
+      const out: (string | null)[] = [];
+      for (const el of await $$(`[data-testid="${testId}"]`)) out.push(await el.getAttribute("data-lane"));
+      return out;
+    };
+    expect(await lanes("map-lane")).toEqual(["entry", "workloads", "config"]);
+    expect(await lanes("map-lane-name")).toEqual(["entry", "workloads", "config"]);
+    // A ReplicaSet is drawn by its Deployment's item, in the Workloads lane.
+    await node(DEPLOYMENT).waitForExist({ timeout: 15000 });
+    expect(await node(REPLICA_SET).isExisting()).toBe(false);
   });
 
   it("links the ServiceAccount to its bindings and their roles, with the rules", async () => {

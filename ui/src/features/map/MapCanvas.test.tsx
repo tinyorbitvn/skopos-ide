@@ -17,6 +17,7 @@ import {
   bigOwner,
   defaultCluster,
   IDS,
+  manyNamespaces,
 } from "./layout/architectureFixtures";
 import { MapCanvas, type MapCanvasProps, resetMovedForTest } from "./MapCanvas";
 import { buildModel } from "./model";
@@ -1020,5 +1021,207 @@ describe("MapCanvas in Architecture", () => {
   it("draws no namespace menu without its actions", () => {
     drawArch(defaultCluster());
     expect(screen.queryByTestId("map-namespace-menu")).toBeNull();
+  });
+});
+
+describe("MapCanvas in Lanes", () => {
+  function drawLanes(f: ArchFixture, over: Partial<MapCanvasProps> = {}) {
+    return draw({
+      model: buildModel(f.nodes, f.edges),
+      ids: f.nodes.map((n) => n.id),
+      layout: "lanes",
+      memoryKey: "c1|cluster|lanes",
+      namespaces: f.namespaces,
+      missing: f.missing,
+      ...over,
+    });
+  }
+  const world = () =>
+    (
+      screen
+        .getByTestId("map-canvas")
+        .querySelector("svg > g")
+        ?.getAttribute("transform") ?? ""
+    )
+      .match(/-?[\d.]+/g)
+      ?.map(Number) ?? [];
+  const nameX = (lane: string) =>
+    Number(
+      screen
+        .getAllByTestId("map-lane-name")
+        .find((n) => n.getAttribute("data-lane") === lane)
+        ?.getAttribute("transform")
+        ?.match(/-?[\d.]+/)?.[0],
+    );
+
+  it("draws the strip, the lanes, a band per namespace and the platform band with their test ids", () => {
+    drawLanes(defaultCluster());
+    expect(screen.getByTestId("map-strip")).toBeTruthy();
+    expect(
+      screen.getAllByTestId("map-lane").map((l) => l.getAttribute("data-lane")),
+    ).toEqual(["entry", "workloads", "config"]);
+    expect(
+      screen
+        .getAllByTestId("map-lane-name")
+        .map((n) => [n.getAttribute("data-lane"), n.textContent]),
+    ).toEqual([
+      ["entry", "Entry"],
+      ["workloads", "Workloads"],
+      ["config", "Config and storage"],
+    ]);
+    expect(
+      screen
+        .getAllByTestId("map-namespace")
+        .map((n) => [
+          n.getAttribute("data-namespace"),
+          n.getAttribute("data-role"),
+        ]),
+    ).toEqual([["shop", "application"]]);
+    expect(screen.getByTestId("map-platform")).toBeTruthy();
+    expect(screen.queryByTestId("map-section")).toBeNull();
+    expect(node(IDS.web).getAttribute("data-kind")).toBe("Deployment");
+    expect(node(IDS.podB).getAttribute("data-status")).toBe("critical");
+    expect(node(IDS.ctrl).getAttribute("data-kind")).toBe("Deployment");
+  });
+
+  it("starts fitted to the height at the left, and 0 fits again", () => {
+    drawLanes(manyNamespaces(24));
+    const [tx, ty, k] = world();
+    expect(k).toBeLessThanOrEqual(1);
+    // The scene's left (x = 0) and top sit FIT_PAD in from the canvas's corner; 24 bands run off
+    // to the right rather than shrink to the width.
+    expect(tx).toBeCloseTo(24, 3);
+    expect(ty).toBeCloseTo(24, 3);
+    expect(k).toBeGreaterThan(0.5);
+    fireEvent.click(screen.getByTestId("map-zoom-in"));
+    fireEvent.keyDown(screen.getByTestId("map-canvas"), { key: "0" });
+    expect(world()[0]).toBeCloseTo(24, 3);
+  });
+
+  it("keeps each lane name at the view's left edge while panning, inside its lane", () => {
+    drawLanes(manyNamespaces(24));
+    const rest = nameX("entry");
+    expect(rest).toBe(4);
+    // Pan 500 px to the left: the lane's own column leaves the view, its name stays at the edge.
+    fireEvent.pointerDown(screen.getByTestId("map-canvas"), {
+      button: 0,
+      clientX: 600,
+      clientY: 300,
+    });
+    fireEvent.pointerMove(window, { clientX: 100, clientY: 300 });
+    fireEvent.pointerUp(window);
+    const [tx, , k] = world();
+    expect(nameX("entry")).toBeCloseTo((4 - tx) / k, 3);
+    expect(
+      screen
+        .getAllByTestId("map-lane-name")
+        .every((n) => n.getAttribute("data-x") === "4"),
+    ).toBe(true);
+    // Far past the scene's right end: the name stops inside its lane, 4 px short of its end.
+    fireEvent.pointerDown(screen.getByTestId("map-canvas"), {
+      button: 0,
+      clientX: 100,
+      clientY: 300,
+    });
+    fireEvent.pointerMove(window, { clientX: -40000, clientY: 300 });
+    fireEvent.pointerUp(window);
+    const lane = screen
+      .getAllByTestId("map-lane")
+      .find((l) => l.getAttribute("data-lane") === "entry")
+      ?.querySelector("rect");
+    const end =
+      Number(lane?.getAttribute("x")) + Number(lane?.getAttribute("width"));
+    expect(nameX("entry")).toBeCloseTo(end - 18 - 4, 3);
+    // Back past the start: the name returns to its column.
+    fireEvent.pointerDown(screen.getByTestId("map-canvas"), {
+      button: 0,
+      clientX: 100,
+      clientY: 300,
+    });
+    fireEvent.pointerMove(window, { clientX: 60000, clientY: 300 });
+    fireEvent.pointerUp(window);
+    expect(nameX("entry")).toBe(4);
+  });
+
+  it("draws only the edges inside a band at rest, and the path's own edges while it shows", () => {
+    drawLanes(defaultCluster());
+    const rest = screen.getAllByTestId("map-edge");
+    expect(rest.every((e) => e.getAttribute("data-rest") === "true")).toBe(
+      true,
+    );
+    expect(rest.some((e) => e.getAttribute("data-from") === IDS.lb)).toBe(
+      false,
+    );
+    fireEvent.pointerOver(node(IDS.ingress));
+    const drawn = screen.getAllByTestId("map-edge");
+    expect(
+      drawn.some(
+        (e) =>
+          e.getAttribute("data-from") === IDS.lb &&
+          e.getAttribute("data-path") === "true",
+      ),
+    ).toBe(true);
+    fireEvent.pointerLeave(screen.getByTestId("map-canvas"));
+    expect(screen.getAllByTestId("map-edge")).toHaveLength(rest.length);
+    expect(screen.queryByTestId("map-line")).toBeNull();
+  });
+
+  it("draws every edge over the lane names, and the lane names over the items", () => {
+    drawLanes(defaultCluster());
+    fireEvent.pointerOver(node(IDS.ingress));
+    const name = screen.getAllByTestId("map-lane-name")[0];
+    const fromLb = screen
+      .getAllByTestId("map-edge")
+      .find((e) => e.getAttribute("data-from") === IDS.lb);
+    if (!fromLb) throw new Error("no path edge from the load balancer");
+    const follows = (a: Node, b: Node) =>
+      (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    // Later in the SVG is drawn on top.
+    expect(follows(name, fromLb)).toBe(true);
+    expect(follows(name, screen.getAllByTestId("map-edge")[0])).toBe(true);
+    expect(follows(node(IDS.web), name)).toBe(true);
+  });
+
+  it("pans from anywhere and never moves a node", () => {
+    drawLanes(defaultCluster());
+    const before = node(IDS.web).querySelector("rect")?.getAttribute("y");
+    const [, ty] = world();
+    fireEvent.pointerDown(node(IDS.web), {
+      button: 0,
+      clientX: 100,
+      clientY: 100,
+    });
+    fireEvent.pointerMove(window, { clientX: 140, clientY: 160 });
+    fireEvent.pointerUp(window);
+    expect(node(IDS.web).querySelector("rect")?.getAttribute("y")).toBe(before);
+    expect(world()[1]).not.toBe(ty);
+  });
+
+  it("leaves the outside box and Architecture's lines out of the legend", () => {
+    drawLanes(defaultCluster());
+    fireEvent.click(screen.getByTestId("map-legend-toggle"));
+    const legend = within(screen.getByTestId("map-legend"));
+    expect(
+      legend.queryByText("Outside the cluster (load balancers)"),
+    ).toBeNull();
+    expect(
+      legend.queryByText("Entry served by a platform namespace"),
+    ).toBeNull();
+    expect(legend.getByText("Box holds what it owns")).toBeTruthy();
+  });
+
+  it("puts the namespace menu on a band's header and on each platform namespace's first label", () => {
+    const f = defaultCluster();
+    drawLanes(f, {
+      namespaceMenu: {
+        lists: { platform: [], application: [] },
+        act: vi.fn(),
+      },
+    });
+    expect(
+      screen
+        .getAllByTestId("map-namespace-menu")
+        .map((b) => b.getAttribute("data-namespace")),
+    ).toEqual(["shop", "ingress-nginx", "argocd"]);
   });
 });

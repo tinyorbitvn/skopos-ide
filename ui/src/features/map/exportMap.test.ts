@@ -304,6 +304,32 @@ describe("mapSvgForExport", () => {
     );
   });
 
+  it("puts each lane name back in its column for the whole map, and leaves it where the view has it", () => {
+    const name =
+      '<g data-testid="map-lane-name" data-lane="entry" data-x="4" transform="translate(310 0)">' +
+      '<rect x="0" y="4" width="18" height="90"/><text>Entry</text></g>';
+    const placed = (svg: SVGSVGElement) =>
+      svg
+        .querySelector('[data-testid="map-lane-name"]')
+        ?.getAttribute("transform");
+    const whole = canvasOf(400, 300);
+    whole.querySelector("svg > g")?.insertAdjacentHTML("beforeend", name);
+    expect(placed(mapSvgForExport(whole, "", "whole").svg)).toBe(
+      "translate(4 0)",
+    );
+    // The page keeps the name where the view has it.
+    expect(
+      whole
+        .querySelector('[data-testid="map-lane-name"]')
+        ?.getAttribute("transform"),
+    ).toBe("translate(310 0)");
+    const view = canvasOf(400, 300);
+    view.querySelector("svg > g")?.insertAdjacentHTML("beforeend", name);
+    expect(placed(mapSvgForExport(view, "", "view").svg)).toBe(
+      "translate(310 0)",
+    );
+  });
+
   it("refuses a whole map whose extent is not written", () => {
     const canvas = canvasOf(400, 300);
     canvas.querySelector("svg")?.removeAttribute("data-extent");
