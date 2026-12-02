@@ -428,3 +428,24 @@ export function longNames(): ArchFixture {
     missing: [],
   };
 }
+
+/** The default cluster with its application namespace left out: only platform namespaces are drawn. */
+export function onlyPlatform(): ArchFixture {
+  const f = defaultCluster();
+  const app = (id: string) => id.split("/")[1] === "shop";
+  return {
+    nodes: f.nodes.filter((n) => !app(n.id)),
+    edges: f.edges.filter((e) => !app(e.from) && !app(e.to)),
+    namespaces: f.namespaces.filter((n) => n.namespace !== "shop"),
+    missing: f.missing.filter((id) => !app(id)),
+  };
+}
+
+/** An application namespace whose only objects are config. */
+export function configOnly(): ArchFixture {
+  const nodes = [
+    gnode("ConfigMap/notes/settings"),
+    gnode("Secret/notes/token"),
+  ];
+  return { nodes, edges: [], namespaces: records(nodes), missing: [] };
+}
