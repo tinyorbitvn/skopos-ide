@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { gedge } from "../../../test/graph";
 import type { SceneEdge } from "../scene";
 import {
   type ArchFixture,
@@ -10,6 +11,7 @@ import {
   bigOwner,
   configOnly,
   defaultCluster,
+  denseBand,
   IDS,
   longNames,
   manyNamespaces,
@@ -65,6 +67,23 @@ describe("Lanes' edges", () => {
     expect(parts.lines).toEqual([]);
   });
 
+  it("draws a manages edge only on the path, even when its two ends sit in one band", () => {
+    // Inside an application band: the Application deploys into its own namespace.
+    const inApp = scene(argoInApp()).edges.find((e) =>
+      e.members?.includes(
+        "Application/tools/self>manages>Deployment/tools/runner",
+      ),
+    );
+    expect(inApp?.rest).toBe(false);
+    // Inside the Platform band: an Application in argocd manages the ingress controller.
+    const f = defaultCluster();
+    f.edges.push(gedge(IDS.app, "manages", IDS.ctrl));
+    const inPlatform = scene(f).edges.find((e) =>
+      e.members?.includes(`${IDS.app}>manages>${IDS.ctrl}`),
+    );
+    expect(inPlatform?.rest).toBe(false);
+  });
+
   it("keeps a band's own edges inside the band, in the gutter right of its items", () => {
     const s = scene(defaultCluster());
     const shop = s.parts?.frames.find((f) => f.key === "band:shop")?.box;
@@ -106,6 +125,74 @@ describe("Lanes' edges", () => {
           id,
           problems: sceneProblems(s, settle(s, onPath(s.edges, near))),
         }).toEqual({ id, problems: [] });
+      }
+    }
+  });
+
+  it("spreads a dense band's own edges at rest instead of stacking them", () => {
+    for (const platform of [false, true]) {
+      for (const n of [12, 24]) {
+        const s = scene(denseBand(n, platform));
+        const selects = s.edges.filter((e) => e.rel === "selects");
+        // Every Service's edge to its Deployment still draws at rest.
+        expect({
+          platform,
+          n,
+          rest: selects.filter((e) => e.rest).length,
+        }).toEqual({ platform, n, rest: n });
+        expect({ platform, n, problems: sceneProblems(s) }).toEqual({
+          platform,
+          n,
+          problems: [],
+        });
+      }
+    }
+  });
+
+  it("passes the geometry checks on a dense band with the path of every node", () => {
+    const input = archInput(denseBand(12));
+    const s = lanesScene(input);
+    for (const id of input.ids) {
+      const near = new Set(neighborhood(input.model, id, 2));
+      expect({
+        id,
+        problems: sceneProblems(s, settle(s, onPath(s.edges, near))),
+      }).toEqual({ id, problems: [] });
+    }
+  });
+
+  it("keeps every path out from under the lane names at rest", () => {
+    // Each lane's name is an 18 px pill 4 px into the lane, as tall as the lane less 4 px each way.
+    for (const f of [defaultCluster(), onlyPlatform(), manyNamespaces(24)]) {
+      const input = archInput(f);
+      const s = lanesScene(input);
+      const pills = (s.parts?.frames ?? [])
+        .filter((x) => x.kind === "lane")
+        .map((x) => ({
+          x0: 4,
+          x1: 22,
+          y0: x.box.y + 4,
+          y1: x.box.y + x.box.h - 4,
+        }));
+      for (const id of input.ids) {
+        const near = new Set(neighborhood(input.model, id, 2));
+        const under: string[] = [];
+        for (const e of settle(s, onPath(s.edges, near))) {
+          const pts = e.pts ?? [];
+          for (let i = 1; i < pts.length; i++) {
+            const [ax, ay] = pts[i - 1];
+            const [bx, by] = pts[i];
+            const hit = pills.some(
+              (p) =>
+                Math.min(ax, bx) < p.x1 &&
+                Math.max(ax, bx) > p.x0 &&
+                Math.min(ay, by) < p.y1 &&
+                Math.max(ay, by) > p.y0,
+            );
+            if (hit) under.push(e.key);
+          }
+        }
+        expect({ id, under }).toEqual({ id, under: [] });
       }
     }
   });

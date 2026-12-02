@@ -449,3 +449,40 @@ export function configOnly(): ArchFixture {
   ];
   return { nodes, edges: [], namespaces: records(nodes), missing: [] };
 }
+
+/**
+ * One namespace of `n` Deployments, each with its ReplicaSet, two Pods, a Service and the Pods'
+ * ConfigMap, Secret and ServiceAccount: a band whose own edges at rest need a wide gutter. With
+ * `platform`, the namespace is a platform namespace.
+ */
+export function denseBand(n: number, platform = false): ArchFixture {
+  const name = platform ? "mesh" : "shop";
+  const nodes: GraphNode[] = [];
+  const edges: GraphEdge[] = [];
+  for (let i = 0; i < n; i++) {
+    const app = `app-${String(i).padStart(2, "0")}`;
+    const deploy = `Deployment/${name}/${app}`;
+    const rs = `ReplicaSet/${name}/${app}-1`;
+    const svc = `Service/${name}/${app}`;
+    const uses = [
+      ["mounts", `ConfigMap/${name}/${app}`],
+      ["env", `Secret/${name}/${app}`],
+      ["runsAs", `ServiceAccount/${name}/${app}`],
+    ] as const;
+    nodes.push(gnode(deploy), gnode(rs), gnode(svc));
+    nodes.push(...uses.map(([, id]) => gnode(id)));
+    edges.push(gedge(deploy, "owns", rs));
+    for (const p of ["a", "b"]) {
+      const pod = `Pod/${name}/${app}-1-${p}`;
+      nodes.push(gnode(pod));
+      edges.push(gedge(rs, "owns", pod), gedge(svc, "selects", pod));
+      edges.push(...uses.map(([rel, id]) => gedge(pod, rel, id)));
+    }
+  }
+  return {
+    nodes,
+    edges,
+    namespaces: records(nodes, platform ? { [name]: "builtIn" } : {}),
+    missing: [],
+  };
+}

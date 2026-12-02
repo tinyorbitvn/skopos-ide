@@ -36,8 +36,12 @@ export const LANE_LABEL: Readonly<Record<LaneId, string>> = {
   config: "Config and storage",
 };
 
-/** The column left of the bands where each lane's name reads upwards. */
-export const NAME_W = 26;
+/**
+ * The column left of the bands where each lane's name reads upwards, on an 18 px pill 4 px into
+ * the lane: wide enough that a path in the first band's left gap (12 px left of it) runs right of
+ * the pill.
+ */
+export const NAME_W = 38;
 export const BAND_MIN = 240;
 export const BAND_MAX = 320;
 /** Between two bands; the gutter at its middle is the one both bands' routes share. */
@@ -45,6 +49,11 @@ export const BAND_GAP = 24;
 /** A band's edge to its items on the left, and on the right, where the band's own edges run. */
 export const ITEM_LEFT = 10;
 export const ITEM_RIGHT = 28;
+/**
+ * The right gutter a band needs for `runs` edges at rest: 4 px a run, 8 px off the items and 2 px
+ * off the band's edge, and room for a path's run or two; never less than ITEM_RIGHT.
+ */
+export const gutterFor = (runs: number) => Math.max(ITEM_RIGHT, 4 * runs + 16);
 /** A lane's frame reaches this far above and below its tallest cell. */
 const LANE_PAD = 8;
 const LANE_GAP = 12;
@@ -71,10 +80,19 @@ interface Band {
   ns: string;
   x: number;
   w: number;
+  /** The right gutter, where the band's own edges run: ITEM_RIGHT or wider. */
+  gutter: number;
   a: Analysis | null;
 }
 
-export function layoutLanes(input: LanesInput): PartsLayout {
+/**
+ * `gutters` widens a band's right gutter (by its key: `band:‹ns›` or `platform`) past ITEM_RIGHT,
+ * so its edges at rest have room; the band's items keep their width.
+ */
+export function layoutLanes(
+  input: LanesInput,
+  gutters: ReadonlyMap<string, number> = new Map(),
+): PartsLayout {
   const { model, ids, open, keep } = input;
   const b = partsBuilder(input);
   const { parts, containers, byNs, apps, platforms } = b;
@@ -88,7 +106,8 @@ export function layoutLanes(input: LanesInput): PartsLayout {
       return pv ? [nodeOf(model, pv)] : [];
     });
 
-  // Widths: each band as wide as its widest cell, at least BAND_MIN, at most BAND_MAX (decision 1).
+  // Widths: each band as wide as its widest cell, at least BAND_MIN, at most BAND_MAX (decision 1),
+  // plus what its gutter needs past ITEM_RIGHT.
   const appWidth = (ns: string) => {
     const a = an(ns);
     return clampBand(
@@ -120,14 +139,19 @@ export function layoutLanes(input: LanesInput): PartsLayout {
     );
   const bands: Band[] = [];
   let x = NAME_W;
+  const gutterOf = (key: string) =>
+    Math.max(ITEM_RIGHT, gutters.get(key) ?? ITEM_RIGHT);
   for (const ns of apps) {
-    const w = appWidth(ns);
-    bands.push({ key: `band:${ns}`, ns, x, w, a: an(ns) });
+    const key = `band:${ns}`;
+    const gutter = gutterOf(key);
+    const w = appWidth(ns) + gutter - ITEM_RIGHT;
+    bands.push({ key, ns, x, w, gutter, a: an(ns) });
     x += w + BAND_GAP;
   }
   if (platforms.length > 0) {
-    const w = platformWidth();
-    bands.push({ key: "platform", ns: "", x, w, a: null });
+    const gutter = gutterOf("platform");
+    const w = platformWidth() + gutter - ITEM_RIGHT;
+    bands.push({ key: "platform", ns: "", x, w, gutter, a: null });
     x += w + BAND_GAP;
   }
   const right = bands.length > 0 ? x - BAND_GAP : 0;
@@ -173,7 +197,7 @@ export function layoutLanes(input: LanesInput): PartsLayout {
     };
   }
 
-  const iw = (band: Band) => band.w - ITEM_LEFT - ITEM_RIGHT;
+  const iw = (band: Band) => band.w - ITEM_LEFT - band.gutter;
 
   /** One column of items from `y`; returns the bottom of the last. */
   function column(

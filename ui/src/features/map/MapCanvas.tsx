@@ -976,34 +976,6 @@ export function MapCanvas({
           {parts.chips.map((c) => (
             <ArchChip key={`chip:${c.owner}`} chip={c} />
           ))}
-          <g>
-            {edges.map((e) => (
-              <MapEdgeLine
-                key={e.key}
-                edge={e}
-                dim={dimEdge(e)}
-                path={path === null ? null : edgeOnPath(e, path)}
-                off={path !== null && !edgeOnPath(e, path)}
-              />
-            ))}
-          </g>
-          <g>
-            {pathEdges.map((e) => (
-              <MapEdgeLine key={e.key} edge={e} dim={dimEdge(e)} path />
-            ))}
-          </g>
-          {parts.lines.map((l) => {
-            const on = path === null ? null : lineOnPath(l, path, model);
-            return (
-              <ArchLine
-                key={l.key}
-                line={l}
-                dim={false}
-                path={on}
-                off={on === false}
-              />
-            );
-          })}
         </>
       );
     }
@@ -1064,9 +1036,45 @@ export function MapCanvas({
     picks,
     path,
     off,
-    pathEdges,
     pathNamespaces,
   ]);
+  /** The parts layouts' edges and lines: over the lane names, which stay over the items. */
+  const edgeLayer = useMemo(() => {
+    const parts = scene.parts;
+    if (!parts) return null;
+    return (
+      <>
+        <g>
+          {edges.map((e) => (
+            <MapEdgeLine
+              key={e.key}
+              edge={e}
+              dim={dimEdge(e)}
+              path={path === null ? null : edgeOnPath(e, path)}
+              off={path !== null && !edgeOnPath(e, path)}
+            />
+          ))}
+        </g>
+        <g>
+          {pathEdges.map((e) => (
+            <MapEdgeLine key={e.key} edge={e} dim={dimEdge(e)} path />
+          ))}
+        </g>
+        {parts.lines.map((l) => {
+          const on = path === null ? null : lineOnPath(l, path, model);
+          return (
+            <ArchLine
+              key={l.key}
+              line={l}
+              dim={false}
+              path={on}
+              off={on === false}
+            />
+          );
+        })}
+      </>
+    );
+  }, [scene, edges, dimEdge, path, pathEdges, model]);
   const over = useMemo(() => {
     if (scene.parts) {
       const box = selected === null ? null : archBox(scene.parts, selected);
@@ -1205,10 +1213,11 @@ export function MapCanvas({
         >
           <g transform={`translate(${view.tx} ${view.ty}) scale(${view.k})`}>
             {under}
-            <ViaMarks edges={edges} k={view.k} dim={dimEdge} />
             {scene.parts ? (
               <LaneNames frames={scene.parts.frames} view={view} />
             ) : null}
+            {edgeLayer}
+            <ViaMarks edges={edges} k={view.k} dim={dimEdge} />
             {over}
           </g>
         </svg>

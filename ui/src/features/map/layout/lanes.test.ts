@@ -15,7 +15,14 @@ import {
   noLoadBalancer,
   onlyPlatform,
 } from "./architectureFixtures";
-import { BAND_MAX, BAND_MIN, LANE_LABEL, LANES, layoutLanes } from "./lanes";
+import {
+  BAND_MAX,
+  BAND_MIN,
+  LANE_LABEL,
+  LANES,
+  layoutLanes,
+  NAME_W,
+} from "./lanes";
 import { textW } from "./text";
 
 const lay = (f: ArchFixture, over = {}) => layoutLanes(archInput(f, over));
@@ -246,7 +253,7 @@ describe("the Lanes layout", () => {
       "lane:workloads",
       "lane:config",
     ]);
-    expect(l.boxes.platform.x).toBe(26);
+    expect(l.boxes.platform.x).toBe(NAME_W);
   });
 
   it("runs a band whose only objects are config down through all three lanes", () => {
@@ -262,6 +269,21 @@ describe("the Lanes layout", () => {
     for (const id of ["ConfigMap/notes/settings", "Secret/notes/token"]) {
       expect(within(l.boxes[id], frame("lane:config"))).toBe(true);
     }
+  });
+
+  it("widens a band's right gutter on demand, keeping its items' width and moving the bands after it", () => {
+    const base = lay(defaultCluster());
+    const wide = layoutLanes(
+      archInput(defaultCluster()),
+      new Map([["band:shop", 68]]),
+    );
+    const shop = (l: typeof base) => l.boxes["band:shop"];
+    expect(shop(wide).w).toBe(shop(base).w + 40);
+    expect(wide.containers["band:shop"].inner[1]).toBe(
+      shop(wide).x + shop(wide).w - 12,
+    );
+    expect(wide.boxes[IDS.web]).toEqual(base.boxes[IDS.web]);
+    expect(wide.boxes.platform.x).toBe(base.boxes.platform.x + 40);
   });
 
   it("draws only the strip when no namespace is drawn", () => {

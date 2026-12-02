@@ -1166,6 +1166,22 @@ describe("MapCanvas in Lanes", () => {
     expect(screen.queryByTestId("map-line")).toBeNull();
   });
 
+  it("draws every edge over the lane names, and the lane names over the items", () => {
+    drawLanes(defaultCluster());
+    fireEvent.pointerOver(node(IDS.ingress));
+    const name = screen.getAllByTestId("map-lane-name")[0];
+    const fromLb = screen
+      .getAllByTestId("map-edge")
+      .find((e) => e.getAttribute("data-from") === IDS.lb);
+    if (!fromLb) throw new Error("no path edge from the load balancer");
+    const follows = (a: Node, b: Node) =>
+      (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    // Later in the SVG is drawn on top.
+    expect(follows(name, fromLb)).toBe(true);
+    expect(follows(name, screen.getAllByTestId("map-edge")[0])).toBe(true);
+    expect(follows(node(IDS.web), name)).toBe(true);
+  });
+
   it("pans from anywhere and never moves a node", () => {
     drawLanes(defaultCluster());
     const before = node(IDS.web).querySelector("rect")?.getAttribute("y");
