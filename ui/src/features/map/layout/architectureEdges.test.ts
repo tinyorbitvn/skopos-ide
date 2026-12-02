@@ -4,6 +4,7 @@ import { architectureScene, settle } from "./architectureEdges";
 import {
   type ArchFixture,
   archInput,
+  argoBelow,
   argoInApp,
   argoTwo,
   bareAndLonely,
@@ -162,6 +163,44 @@ describe("Architecture's edges and lines", () => {
       ...s.edges.filter((e) => e.rest).map((e) => e.d),
       ...(s.parts?.lines ?? []).map((l) => l.d),
     ]).toEqual(before);
+  });
+
+  it("passes the geometry checks with the path of every node at two and three columns", () => {
+    for (const columns of [2, 3]) {
+      for (const f of [argoBelow(), defaultCluster()]) {
+        const input = archInput(f, { columns });
+        const s = architectureScene(input);
+        for (const id of input.ids) {
+          const near = new Set(neighborhood(input.model, id, 2));
+          expect({
+            id,
+            columns,
+            problems: sceneProblems(s, settle(s, onPath(s.edges, near))),
+          }).toEqual({ id, columns, problems: [] });
+        }
+      }
+    }
+  });
+
+  it("draws the Argo CD line from a card in the row below straight up the gutter the cards share", () => {
+    const s = architectureScene(archInput(argoBelow(), { columns: 2 }));
+    const line = s.parts?.lines.find((l) => l.kind === "argo");
+    const shop = s.parts?.frames.find((f) => f.key === "card:shop")?.box;
+    expect(line && shop).toBeTruthy();
+    if (!line || !shop) return;
+    // It never rises above the card it ends on, and never runs right of it.
+    expect(Math.min(...line.pts.map((p) => p[1]))).toBeGreaterThanOrEqual(
+      shop.y,
+    );
+    expect(Math.max(...line.pts.map((p) => p[0]))).toBeLessThanOrEqual(shop.x);
+  });
+
+  it("joins row neighbours with one straight segment", () => {
+    const s = architectureScene(archInput(argoBelow()));
+    const e = s.edges.find(
+      (x) => x.from === "HTTPRoute/shop/web" && x.to === "Service/shop/web",
+    );
+    expect(e?.pts).toHaveLength(2);
   });
 
   it("passes the geometry checks with every edge, and with a settled path", () => {

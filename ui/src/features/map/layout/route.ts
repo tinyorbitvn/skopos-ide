@@ -67,8 +67,22 @@ export interface End {
   key: string;
   box: Box;
   side: Side;
+  /** The sides a route may attach on, `side` first; only `side` when absent. */
+  sides?: readonly Side[];
+  /** The y of the middle of the free band under the item, for a route crossing its container. */
+  below?: number;
   squareX?: number;
 }
+
+const sidesOf = (e: End): readonly Side[] => e.sides ?? [e.side];
+/** The y a route meets `e` at, before ports spread it: its middle, or its bottom for a square. */
+const meetY = (e: End) =>
+  e.squareX !== undefined ? e.box.y + e.box.h : e.box.y + e.box.h / 2;
+/** The x a route meets `e` at on `side`. */
+const meetX = (e: End, side: Side) =>
+  e.squareX ?? (side === "R" ? e.box.x + e.box.w : e.box.x);
+/** How far above the target a route crosses its container when no free band is known. */
+const CROSS_ABOVE = 4;
 
 /** A card or a platform namespace's block, with its gutters and the channel above its row. */
 export interface Container {
@@ -135,7 +149,13 @@ function approach(
 
 const back = (pts: Pt[]): Pt[] => [...pts].reverse();
 
-/** Both ends in one container: along its inside gutters, across the gap above `b` when the sides differ. */
+/**
+ * Both ends in one container. Level items (row neighbours) join by a straight line between their
+ * facing sides, as the board's `mcInner`. Otherwise the route runs along the inside gutter of a
+ * side both ends may attach on, `b`'s first; only when each end has one side and they differ does
+ * it cross the container, in the free band under the upper of the two (so between their rows,
+ * never through a section's label).
+ */
 export function routeInside(
   a: End,
   b: End,
@@ -143,16 +163,49 @@ export function routeInside(
   ports: Ports,
   cls: string,
 ): Pt[] {
+  if (
+    a.squareX === undefined &&
+    b.squareX === undefined &&
+    Math.abs(meetY(a) - meetY(b)) < 3
+  ) {
+    const y = meetY(a);
+    return a.box.x < b.box.x
+      ? [
+          [a.box.x + a.box.w, y],
+          [b.box.x, y],
+        ]
+      : [
+          [a.box.x, y],
+          [b.box.x + b.box.w, y],
+        ];
+  }
+  const sa = sidesOf(a);
+  const sb = sidesOf(b);
+  const shared = [b.side, a.side, ...sb].find(
+    (s) => sa.includes(s) && sb.includes(s),
+  );
+  if (shared) {
+    const g = shared === "R" ? c.inner[1] : c.inner[0];
+    return [
+      ...back(approach(a, shared, g, ports, cls)),
+      ...approach(b, shared, g, ports, cls),
+    ];
+  }
   const ga = a.side === "R" ? c.inner[1] : c.inner[0];
   const gb = b.side === "R" ? c.inner[1] : c.inner[0];
   const start = back(approach(a, a.side, ga, ports, cls));
   const finish = approach(b, b.side, gb, ports, cls);
-  if (ga === gb) return [...start, ...finish];
-  const ch = b.box.y - 3;
+  const upper = a.box.y <= b.box.y ? a : b;
+  const ch = upper.below ?? b.box.y - CROSS_ABOVE;
   return [...start, [ga, ch], [gb, ch], ...finish];
 }
 
-/** Ends in two containers: out to `a`'s outside gutter, along the channel above `b`'s row, down `b`'s. */
+/**
+ * Ends in two containers: out to an outside gutter of `a`'s, then straight along it when `b` may
+ * face the same gutter, else along the channel above one of the two rows and down a gutter of
+ * `b`'s. Of the sides each end may attach on and the two channels, the shortest way wins; ties
+ * keep each end's own side and the channel above `b`'s row.
+ */
 export function routeAcross(
   a: End,
   ca: Container,
@@ -161,14 +214,39 @@ export function routeAcross(
   ports: Ports,
   cls: string,
 ): Pt[] {
-  const ga = a.side === "R" ? ca.outer[1] : ca.outer[0];
-  const gb = b.side === "R" ? cb.outer[1] : cb.outer[0];
-  return [
-    ...back(approach(a, a.side, ga, ports, cls)),
-    [ga, cb.channel],
-    [gb, cb.channel],
-    ...approach(b, b.side, gb, ports, cls),
-  ];
+  const gutter = (c: Container, s: Side) =>
+    s === "R" ? c.outer[1] : c.outer[0];
+  let best: { sa: Side; sb: Side; ch: number | null; cost: number } | null =
+    null;
+  for (const sa of sidesOf(a)) {
+    for (const sb of sidesOf(b)) {
+      const ga = gutter(ca, sa);
+      const gb = gutter(cb, sb);
+      const stubs = Math.abs(meetX(a, sa) - ga) + Math.abs(meetX(b, sb) - gb);
+      const ay = meetY(a);
+      const by = meetY(b);
+      const ways: (number | null)[] = same(ga, gb)
+        ? [null]
+        : [cb.channel, ca.channel];
+      for (const ch of ways) {
+        const cost =
+          stubs +
+          (ch === null
+            ? Math.abs(ay - by)
+            : Math.abs(ay - ch) + Math.abs(ga - gb) + Math.abs(ch - by));
+        if (best === null || cost < best.cost - 0.5)
+          best = { sa, sb, ch, cost };
+      }
+    }
+  }
+  const { sa, sb, ch } = best ?? { sa: a.side, sb: b.side, ch: cb.channel };
+  const ga = gutter(ca, sa);
+  const gb = gutter(cb, sb);
+  const start = back(approach(a, sa, ga, ports, cls));
+  const finish = approach(b, sb, gb, ports, cls);
+  return ch === null
+    ? [...start, ...finish]
+    : [...start, [ga, ch], [gb, ch], ...finish];
 }
 
 /** From a strip tile's bottom along the channel under the strip, then down `b`'s outside gutter. */
@@ -181,12 +259,18 @@ export function routeFromTile(
   cls: string,
 ): Pt[] {
   const x = ports.bottomX(tile, cls);
-  const gb = b.side === "R" ? cb.outer[1] : cb.outer[0];
+  // The side of `b` whose gutter is nearer the tile, counting the way into `b`; ties keep `b`'s own.
+  const cost = (s: Side) => {
+    const g = s === "R" ? cb.outer[1] : cb.outer[0];
+    return Math.abs(x - g) + Math.abs(meetX(b, s) - g);
+  };
+  const side = sidesOf(b).reduce((p, s) => (cost(s) < cost(p) - 0.5 ? s : p));
+  const gb = side === "R" ? cb.outer[1] : cb.outer[0];
   return [
     [x, tile.box.y + tile.box.h],
     [x, channelY],
     [gb, channelY],
-    ...approach(b, b.side, gb, ports, cls),
+    ...approach(b, side, gb, ports, cls),
   ];
 }
 
@@ -291,15 +375,23 @@ export function nudge(
       const room = (t: Seg): [number, number] => {
         const e = edges[t.ed];
         const ends = e.ends.map(boxOf);
-        let lo = Number.NEGATIVE_INFINITY;
-        let hi = Number.POSITIVE_INFINITY;
-        for (const n of obstacles) {
-          const [c0, c1, o0, o1] = span(n);
-          if (o1 <= t.lo + 0.5 || o0 >= t.hi - 0.5) continue;
-          const gap = ends.includes(n) ? 8 : 3;
-          if (c1 <= t.c + 0.5) lo = Math.max(lo, c1 + gap);
-          else if (c0 >= t.c - 0.5) hi = Math.min(hi, c0 - gap);
-        }
+        // 8 px off the items the edge joins, 3 px off the rest; where the gap between rows of
+        // items leaves less than a lane for that (a route crossing between its own two items),
+        // 3 px off all.
+        const between = (own: number): [number, number] => {
+          let l = Number.NEGATIVE_INFINITY;
+          let h = Number.POSITIVE_INFINITY;
+          for (const n of obstacles) {
+            const [c0, c1, o0, o1] = span(n);
+            if (o1 <= t.lo + 0.5 || o0 >= t.hi - 0.5) continue;
+            const gap = ends.includes(n) ? own : 3;
+            if (c1 <= t.c + 0.5) l = Math.max(l, c1 + gap);
+            else if (c0 >= t.c - 0.5) h = Math.min(h, c0 - gap);
+          }
+          return [l, h];
+        };
+        let [lo, hi] = between(8);
+        if (hi - lo < 4) [lo, hi] = between(3);
         for (const f of frames) {
           const [c0, c1, o0, o1] = span(f);
           if (o1 <= t.lo + 0.5 || o0 >= t.hi - 0.5) continue;

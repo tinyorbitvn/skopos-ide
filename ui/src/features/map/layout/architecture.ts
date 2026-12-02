@@ -44,6 +44,8 @@ export const CARD_W = 280;
 export const COL_GAP = 28;
 export const ROW_GAP = 28;
 export const GAP = 8;
+/** Rows of two-column items are this far apart, so a route crossing between them has room. */
+const ROW_SPACE = 16;
 /** How far the strip and the platform frame reach past the grid: to the gutter's middle. */
 const FRAME_PAD = COL_GAP / 2;
 const HEAD_TOP = 6;
@@ -404,13 +406,13 @@ export function layoutArchitecture(input: ArchInput): ArchLayout {
       const col = i % 2;
       const box = {
         x: sx + col * (cw + GAP),
-        y: y + Math.floor(i / 2) * (h + GAP),
+        y: y + Math.floor(i / 2) * (h + ROW_SPACE),
         w: cw,
         h,
       };
       pushNode(n, look, frame, within, box, col === 0 ? "L" : "R", sub(n));
     });
-    return y + Math.ceil(list.length / 2) * (h + GAP) - GAP;
+    return y + Math.ceil(list.length / 2) * (h + ROW_SPACE) - ROW_SPACE;
   }
 
   function header(
@@ -592,9 +594,9 @@ export function layoutArchitecture(input: ArchInput): ArchLayout {
                     "R",
                   );
                 }
-                cur += CHIP_H + GAP;
+                cur += CHIP_H + ROW_SPACE;
               }
-              return cur - GAP;
+              return cur - ROW_SPACE;
             },
     };
     let cursor = y + HEAD_TOP + HEAD_H + GAP;

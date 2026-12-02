@@ -330,6 +330,61 @@ export function argoInApp(): ArchFixture {
   };
 }
 
+/**
+ * The e2e map fixture's shape: an Entry of four items in two rows, config and RBAC in two
+ * columns, and an Argo CD Application in an application namespace (`tools`) that sorts after the
+ * namespace it deploys into, so at two columns its card sits in the row below.
+ */
+export function argoBelow(): ArchFixture {
+  const s = (k: string, n: string) => `${k}/shop/${n}`;
+  const app = "Application/tools/web";
+  const nodes = [
+    gnode("Service/alpha/api"),
+    gnode(s("Ingress", "web")),
+    gnode(s("Gateway", "edge")),
+    gnode(s("HTTPRoute", "web")),
+    gnode(s("Service", "web")),
+    gnode(s("Deployment", "web")),
+    gnode(s("ReplicaSet", "web-5b")),
+    gnode(s("Pod", "web-5b-x")),
+    gnode(s("ConfigMap", "web-config")),
+    gnode(s("Secret", "web-secret")),
+    gnode(s("ServiceAccount", "web")),
+    gnode(s("Role", "web-leader")),
+    gnode(s("RoleBinding", "web-leader")),
+    gnode(s("PersistentVolumeClaim", "web-data")),
+    gnode(app),
+    gnode("AppProject/tools/shop"),
+  ];
+  const pod = s("Pod", "web-5b-x");
+  return {
+    nodes,
+    edges: [
+      gedge(s("Ingress", "web"), "routes", s("Service", "web")),
+      gedge(s("Gateway", "edge"), "routes", s("HTTPRoute", "web")),
+      gedge(s("HTTPRoute", "web"), "routes", s("Service", "web")),
+      gedge(s("Service", "web"), "selects", pod),
+      gedge(s("Deployment", "web"), "owns", s("ReplicaSet", "web-5b")),
+      gedge(s("ReplicaSet", "web-5b"), "owns", pod),
+      gedge(pod, "mounts", s("ConfigMap", "web-config")),
+      gedge(pod, "env", s("Secret", "web-secret")),
+      gedge(pod, "runsAs", s("ServiceAccount", "web")),
+      gedge(pod, "claims", s("PersistentVolumeClaim", "web-data")),
+      gedge(
+        s("RoleBinding", "web-leader"),
+        "binds",
+        s("ServiceAccount", "web"),
+      ),
+      gedge(s("RoleBinding", "web-leader"), "grants", s("Role", "web-leader")),
+      gedge(app, "manages", s("Deployment", "web")),
+      gedge(app, "manages", s("Service", "web")),
+      gedge(app, "project", "AppProject/tools/shop"),
+    ],
+    namespaces: records(nodes, {}, { shop: [app] }),
+    missing: [],
+  };
+}
+
 /** The default cluster with no load balancer implementation (spec §13.1). */
 export function noLoadBalancer(): ArchFixture {
   const f = defaultCluster();

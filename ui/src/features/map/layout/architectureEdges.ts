@@ -5,6 +5,7 @@ import {
   type Pt,
   type Scene,
   type SceneEdge,
+  type SceneItem,
   type SceneLine,
   type SceneParts,
   styleOf,
@@ -27,6 +28,7 @@ import {
   routeFromTile,
   routeInside,
   routeTiles,
+  type Side,
 } from "./route";
 
 /**
@@ -42,6 +44,8 @@ interface Resolved {
 
 /** The height of a frame's band that lines end on: its header's. */
 const BAND = 52;
+/** A header or a card's band spans its frame, so a route may meet it on either side. */
+const BOTH: readonly Side[] = ["R", "L"];
 
 function resolver(input: ArchInput, layout: ArchLayout) {
   const { parts, containerOf } = layout;
@@ -69,15 +73,65 @@ function resolver(input: ArchInput, layout: ArchLayout) {
     }
     return set;
   };
+  // An item may also attach on its other side when nothing else in its frame stands beside it there.
+  const byFrame = new Map<string, SceneItem[]>();
+  for (const it of parts.items) {
+    const list = byFrame.get(it.frame);
+    if (list) list.push(it);
+    else byFrame.set(it.frame, [it]);
+  }
+  const frameBox = new Map(parts.frames.map((f) => [f.key, f.box]));
+  /** The middle of the free band under `it`: down to the next item in its frame, or the frame's edge. */
+  const belowOf = (it: SceneItem): number => {
+    const bottom = it.box.y + it.box.h;
+    let next = Number.POSITIVE_INFINITY;
+    for (const j of byFrame.get(it.frame) ?? []) {
+      if (j.box.y >= bottom - 0.5) next = Math.min(next, j.box.y);
+    }
+    if (!Number.isFinite(next)) {
+      const f = frameBox.get(it.frame);
+      next = f ? f.y + f.h : bottom + GAP;
+    }
+    return (bottom + next) / 2;
+  };
+  const sideMemo = new Map<string, readonly Side[]>();
+  const sidesOf = (it: SceneItem): readonly Side[] => {
+    const known = sideMemo.get(it.key);
+    if (known) return known;
+    const b = it.box;
+    const other: Side = it.side === "L" ? "R" : "L";
+    const blocked = (byFrame.get(it.frame) ?? []).some(
+      (j) =>
+        j !== it &&
+        j.box.y < b.y + b.h - 0.5 &&
+        j.box.y + j.box.h > b.y + 0.5 &&
+        (other === "R"
+          ? j.box.x >= b.x + b.w - 0.5
+          : j.box.x + j.box.w <= b.x + 0.5),
+    );
+    const sides: readonly Side[] = blocked ? [it.side] : [it.side, other];
+    sideMemo.set(it.key, sides);
+    return sides;
+  };
   const ofKey = (key: string): Resolved | null => {
     const it = items.get(key);
     if (it)
       return {
-        end: { key, box: it.box, side: it.side },
+        end: {
+          key,
+          box: it.box,
+          side: it.side,
+          sides: sidesOf(it),
+          below: belowOf(it),
+        },
         container: containerOf[key] ?? null,
       };
     const h = headers.get(key);
-    if (h) return { end: { key, box: h.box, side: "R" }, container: h.frame };
+    if (h)
+      return {
+        end: { key, box: h.box, side: "R", sides: BOTH },
+        container: h.frame,
+      };
     const t = tiles.get(key);
     if (t) return { end: { key, box: t.box, side: "R" }, container: null };
     return null;
@@ -94,6 +148,7 @@ function resolver(input: ArchInput, layout: ArchLayout) {
         key: sq.owner,
         box: owner.box,
         side: owner.side,
+        sides: sidesOf(owner),
         squareX: sq.box.x + sq.box.w / 2,
       },
       container: containerOf[sq.owner] ?? null,
@@ -209,7 +264,12 @@ export function architectureEdges(
   const band = (key: string): End | null => {
     const c = containers[key];
     return c
-      ? { key, box: { x: c.box.x, y: c.box.y, w: c.box.w, h: BAND }, side: "R" }
+      ? {
+          key,
+          box: { x: c.box.x, y: c.box.y, w: c.box.w, h: BAND },
+          side: "R",
+          sides: BOTH,
+        }
       : null;
   };
 

@@ -84,16 +84,67 @@ describe("routes", () => {
     ]);
   });
 
-  it("crosses above the target when the two sides differ", () => {
-    const a = end("a", { x: 22, y: 200, w: 111, h: 26 }, "L");
-    const b = end("b", { x: 143, y: 232, w: 111, h: 26 }, "R");
-    expect(routeInside(a, b, c, new Ports(), "use")).toEqual([
+  it("crosses under the upper item, in its free band, only when each end has one side and they differ", () => {
+    // Rows 16 px apart: the band under the upper row runs from 226 to 242.
+    const upper = {
+      ...end("a", { x: 22, y: 200, w: 111, h: 26 }, "L"),
+      below: 234,
+    };
+    const lower = {
+      ...end("b", { x: 143, y: 242, w: 111, h: 26 }, "R"),
+      below: 276,
+    };
+    expect(routeInside(upper, lower, c, new Ports(), "use")).toEqual([
       [22, 213],
       [7, 213],
-      [7, 229],
-      [271, 229],
-      [271, 245],
-      [254, 245],
+      [7, 234],
+      [271, 234],
+      [271, 255],
+      [254, 255],
+    ]);
+    const left = {
+      ...end("c", { x: 22, y: 242, w: 111, h: 26 }, "L"),
+      below: 276,
+    };
+    const right = {
+      ...end("d", { x: 143, y: 200, w: 111, h: 26 }, "R"),
+      below: 234,
+    };
+    expect(routeInside(left, right, c, new Ports(), "use")).toEqual([
+      [22, 255],
+      [7, 255],
+      [7, 234],
+      [271, 234],
+      [271, 213],
+      [254, 213],
+    ]);
+  });
+
+  it("joins two items level with each other by a straight line between their facing sides", () => {
+    const a = end("a", { x: 22, y: 200, w: 111, h: 26 }, "L");
+    const b = end("b", { x: 141, y: 200, w: 111, h: 26 }, "R");
+    expect(routeInside(a, b, c, new Ports(), "use")).toEqual([
+      [133, 213],
+      [141, 213],
+    ]);
+    expect(routeInside(b, a, c, new Ports(), "use")).toEqual([
+      [141, 213],
+      [133, 213],
+    ]);
+  });
+
+  it("keeps a route on one side of its container when both ends may attach there", () => {
+    // `a` has no neighbour in its row, so it may attach on its right side too.
+    const a = {
+      ...end("a", { x: 22, y: 200, w: 111, h: 26 }, "L"),
+      sides: ["L", "R"] as const,
+    };
+    const b = end("b", { x: 143, y: 234, w: 111, h: 26 }, "R");
+    expect(routeInside(a, b, c, new Ports(), "use")).toEqual([
+      [133, 213],
+      [271, 213],
+      [271, 247],
+      [254, 247],
     ]);
   });
 
@@ -107,6 +158,59 @@ describe("routes", () => {
       [594, 82],
       [594, 178],
       [562, 178],
+    ]);
+  });
+
+  // Cards as Architecture lays them out: 280 wide, 28 apart, so neighbours share a gutter.
+  const gridCard = (x: number, top: number, h: number): Container => ({
+    box: { x, y: top, w: 280, h },
+    inner: [x + 6, x + 274],
+    outer: [x - 14, x + 294],
+    channel: top - 14,
+  });
+  const both = (e: End): End => ({
+    ...e,
+    sides: [e.side, e.side === "L" ? "R" : "L"],
+  });
+
+  it("runs straight along the gutter two containers share when both ends may face it", () => {
+    const upper = gridCard(308, 100, 380);
+    const lower = gridCard(0, 508, 200);
+    const app = both(end("app", { x: 20, y: 560, w: 116, h: 28 }, "L"));
+    const band = both(end("card:shop", { x: 308, y: 100, w: 280, h: 52 }, "R"));
+    expect(routeAcross(app, lower, band, upper, new Ports(), "argo")).toEqual([
+      [136, 574],
+      [294, 574],
+      [294, 126],
+      [308, 126],
+    ]);
+  });
+
+  it("turns in the channel between two rows, not above the upper one", () => {
+    const upper = gridCard(308, 100, 380);
+    const lower = gridCard(0, 508, 200);
+    const a = end("a", { x: 20, y: 560, w: 116, h: 28 }, "L");
+    const b = end("b", { x: 452, y: 200, w: 116, h: 28 }, "R");
+    expect(routeAcross(a, lower, b, upper, new Ports(), "net")).toEqual([
+      [20, 574],
+      [-14, 574],
+      [-14, 494],
+      [602, 494],
+      [602, 214],
+      [568, 214],
+    ]);
+  });
+
+  it("enters an item from a tile on the side nearer the tile", () => {
+    const box = gridCard(0, 200, 300);
+    const tile = end("tile:access", { x: 400, y: 28, w: 150, h: 82 });
+    const b = both(end("b", { x: 20, y: 260, w: 116, h: 28 }, "L"));
+    expect(routeFromTile(tile, b, box, 130, new Ports(), "use")).toEqual([
+      [475, 110],
+      [475, 130],
+      [294, 130],
+      [294, 274],
+      [136, 274],
     ]);
   });
 
