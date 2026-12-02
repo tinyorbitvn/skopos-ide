@@ -58,14 +58,16 @@ test("asks Entra for a submission API token, then the app with it", async () => 
   assertNoSecrets(result);
 });
 
-test("warns that msstore replaces a pending draft", async () => {
+test("warns that a pending draft made in Partner Center stops msstore", async () => {
   const { fetch } = fakeFetch(
     reply(200, { access_token: TOKEN }),
     reply(200, { primaryName: "SkoposIDE", pendingApplicationSubmission: { id: "1152921505702522305" } }),
   );
   const result = await checkStoreApp({ ...BASE, fetch });
   assert.equal(result.ok, true);
-  assert.match(result.lines[1], /^::warning::Submission 1152921505702522305 is a pending draft/);
+  assert.match(result.lines[1], /^::warning::Submission 1152921505702522305 is a pending draft\. /);
+  assert.match(result.lines[1], /stops at one made in Partner Center/);
+  assert.match(result.lines[1], /Delete submission/);
 });
 
 test("a refused app request shows its HTTP status, code and message", async () => {

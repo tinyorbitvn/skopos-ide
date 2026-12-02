@@ -269,8 +269,11 @@ Store signs the package. Pre-release tags skip the job.
 
 - Before `msstore` runs, `scripts/store-app-check.mjs` asks the submission API for the app and
   prints its HTTP status and error code, because `msstore` reports every refusal as "Could not
-  retrieve your application". It also warns when the app has a pending draft submission:
-  `msstore publish` deletes that draft before it makes its own.
+  retrieve your application". It also warns when the app has a pending draft submission.
+  `msstore publish` replaces a draft that the API made, but stops at one made in Partner Center
+  ("Ingestion API can only update, delete, and commit submissions that are created through the
+  API"). Delete such a draft in Partner Center (Application overview › Delete submission) before
+  you push a stable tag, or delete it and rerun the job.
 
 - The job runs after `publish`, so its failure never affects the GitHub release. Rerun it alone
   from the run's page, but only within 7 days of the run: the `windows-app` artifact it downloads
@@ -280,9 +283,13 @@ Store signs the package. Pre-release tags skip the job.
 - The job signs in to Partner Center as a Microsoft Entra application. Set it up once in
   Partner Center: Account settings › Tenants associates a Microsoft Entra tenant with the
   account (an account without one can create one there), then Account settings › User
-  management › Microsoft Entra applications › Add Microsoft Entra application creates the
-  application. Give it the Manager role. On the application's page, Add new key shows the key
-  once.
+  management › Microsoft Entra applications › Add Microsoft Entra application › Create Microsoft
+  Entra application makes the application (any reply URL, such as `http://localhost`). Give it
+  the Manager role. On the application's page, Add new key shows the key once.
+- Do not pick the dialog's other choice (also named Add Microsoft Entra application), which links
+  an application made in the Microsoft Entra admin center. Such an application gets a token, but
+  its "Service Principal" row in the list has no role, and the submission API answers 403 to every
+  request (`store-app-check.mjs` prints it). Both rows of a working application show Manager.
 - The values live in the repository environment `store`, which only `v*` tags may use:
 
   | Secret | From |

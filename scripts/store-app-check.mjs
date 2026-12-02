@@ -90,7 +90,7 @@ export async function checkStoreApp({
   const pending = clean(app?.pendingApplicationSubmission?.id, secrets);
   if (pending !== "") {
     lines.push(
-      `::warning::Submission ${pending} is a pending draft; msstore publish deletes it before it makes its own.`,
+      `::warning::Submission ${pending} is a pending draft. msstore publish replaces a draft the API made but stops at one made in Partner Center; delete that one there (Application overview › Delete submission).`,
     );
   }
   return { ok: true, lines };
