@@ -68,6 +68,7 @@ export const FORCE_HINT =
 const LAYOUTS: { value: LayoutName; label: string }[] = [
   { value: "architecture", label: "Architecture" },
   { value: "grouped", label: "Grouped" },
+  { value: "lanes", label: "Lanes" },
   { value: "layered", label: "Layered" },
   { value: "force", label: "Force" },
 ];

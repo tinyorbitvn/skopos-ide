@@ -119,7 +119,7 @@ describe("ObjectMapScreen", () => {
       [...document.querySelectorAll('[data-testid^="map-layout-"]')].map(
         (o) => o.textContent,
       ),
-    ).toEqual(["Architecture", "Grouped", "Layered"]);
+    ).toEqual(["Architecture", "Grouped", "Lanes", "Layered"]);
     expect(screen.queryByTestId("map-layout-force")).toBeNull();
     expect(summary()).toBe("15 resources");
     expect(screen.getByTestId("map-reset").textContent).toBe("Reset layout");
@@ -198,6 +198,27 @@ describe("ObjectMapScreen", () => {
     });
     await g.send(demoSnapshot());
     expect(radio("map-layout-architecture").checked).toBe(true);
+    expect(
+      screen
+        .getAllByTestId("map-namespace")
+        .map((c) => c.getAttribute("data-namespace")),
+    ).toContain("shop");
+    expect(
+      screen
+        .getAllByTestId("map-node")
+        .some((n) => n.getAttribute("data-id") === DEMO.deployment),
+    ).toBe(true);
+  });
+
+  it("draws the focus's neighbourhood in Lanes", async () => {
+    await show(objectMapPath("c1", DEMO.deployment), {
+      "map.objectLayout": "lanes",
+    });
+    await g.send(demoSnapshot());
+    expect(radio("map-layout-lanes").checked).toBe(true);
+    expect(
+      screen.getAllByTestId("map-lane").map((l) => l.getAttribute("data-lane")),
+    ).toEqual(["entry", "workloads", "config"]);
     expect(
       screen
         .getAllByTestId("map-namespace")
