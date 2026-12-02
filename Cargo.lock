@@ -6120,7 +6120,7 @@ checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
 
 [[package]]
 name = "skopos-app"
-version = "0.17.1"
+version = "0.18.0"
 dependencies = [
  "keyring",
  "serde",
@@ -6142,7 +6142,7 @@ dependencies = [
 
 [[package]]
 name = "skopos-core"
-version = "0.17.1"
+version = "0.18.0"
 dependencies = [
  "agent-client-protocol",
  "axum",
@@ -6194,7 +6194,7 @@ dependencies = [
 
 [[package]]
 name = "skopos-fakekube"
-version = "0.17.1"
+version = "0.18.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -6212,7 +6212,7 @@ dependencies = [
 
 [[package]]
 name = "skopos-fakesshd"
-version = "0.17.1"
+version = "0.18.0"
 dependencies = [
  "russh",
  "tokio",

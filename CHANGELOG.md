@@ -6,6 +6,8 @@ release notes (see `docs/releasing.md`).
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-02
+
 - **Lanes layout for the resource map:** the `Lanes` layout puts Entry, Workloads, and Config and storage in rows
   across a column per application namespace, with platform namespaces in the last column; hover a resource to see
   its path. The cluster map and an object's map offer it.
