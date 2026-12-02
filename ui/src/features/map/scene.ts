@@ -128,7 +128,10 @@ export const boxCentre = (b: Box): Point => ({
   y: b.y + b.h / 2,
 });
 
-/** The frames of map layouts spec §5.1; Architecture uses `strip`, `card`, `section`, `platform` and `namespace`. */
+/**
+ * The frames of map layouts spec §5.1; Architecture uses `strip`, `card`, `section` and
+ * `platform`, Lanes `strip`, `band`, `lane` and `platform`.
+ */
 export type FrameKind =
   | "namespace"
   | "card"
@@ -154,10 +157,14 @@ export interface SceneFrame {
   /** The namespace of a card, a platform namespace's block or a section; "" for the others. */
   namespace: string;
   role: NamespaceRole | null;
+  /** A section's id, or a lane's (`entry`, `workloads`, `config`). */
   section: SectionId | null;
 }
 
-/** The header cards and platform blocks share (map layouts spec §5.5). */
+/** A namespace's header on a card, a band or a platform block, or the small label over a platform namespace's rows in a Lanes cell. */
+export type HeaderLook = "card" | "label";
+
+/** The header cards, bands and platform blocks share (map layouts spec §5.5). */
 export interface SceneHeader {
   /** `head:‹namespace›`. */
   key: string;
@@ -174,6 +181,10 @@ export interface SceneHeader {
   status: GraphStatus;
   /** `Argo CD · ‹name›`, `Argo CD · ‹n› Applications`, or "". */
   badge: string;
+  /** A label shows the status dot and the name only. */
+  look: HeaderLook;
+  /** Whether the `Namespace actions` menu sits on it: one header per namespace has it. */
+  menu: boolean;
 }
 
 /** How an item is drawn: an entry tile, an owner's box, a chip, a platform row, or the row of bare Pods. */
