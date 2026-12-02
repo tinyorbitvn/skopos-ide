@@ -21,10 +21,21 @@ import { layoutClusterLayered, layoutFocus } from "./layout/layered";
 import { type MapModel, nodeOf } from "./model";
 
 /**
- * The layouts of spec E §7.1 and map layouts spec §6. Force is offered on the cluster map only;
- * Architecture draws `SceneParts` rather than icons and boxes.
+ * The layouts of spec E §7.1 and map layouts spec §6 and §7. Force is offered on the cluster map
+ * only; Architecture and Lanes draw `SceneParts` rather than icons and boxes.
  */
-export type LayoutName = "architecture" | "grouped" | "layered" | "force";
+export type LayoutName =
+  | "architecture"
+  | "grouped"
+  | "lanes"
+  | "layered"
+  | "force";
+
+/** The layouts that draw `SceneParts`: MapCanvas builds their whole scene, nothing is moved by hand. */
+export const PARTS_LAYOUTS: ReadonlySet<LayoutName> = new Set([
+  "architecture",
+  "lanes",
+]);
 
 export interface ArrangeOptions {
   layout: LayoutName;
@@ -44,8 +55,8 @@ export function arrange(
   o: ArrangeOptions,
   prev?: Positions,
 ): Positions {
-  // Architecture places nothing by hand: MapCanvas calls its layout for a whole scene.
-  if (o.layout === "architecture") return {};
+  // Architecture and Lanes place nothing by hand: MapCanvas calls their layout for a whole scene.
+  if (PARTS_LAYOUTS.has(o.layout)) return {};
   if (o.layout === "grouped") {
     return layoutGrouped(model, ids, o.flow, o.focusId);
   }
@@ -365,8 +376,8 @@ export function buildScene(
   o: ArrangeOptions,
   pos: Positions,
 ): Scene {
-  if (o.layout === "architecture") {
-    // MapCanvas draws Architecture from `layoutArchitecture`; this is never its scene.
+  if (PARTS_LAYOUTS.has(o.layout)) {
+    // MapCanvas draws Architecture and Lanes from their own scenes; this is never theirs.
     return {
       icons: [],
       boxes: [],

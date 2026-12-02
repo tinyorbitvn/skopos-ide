@@ -25,11 +25,14 @@ import {
   ArchSquare,
   ArchTile,
   archBox,
+  LaneNames,
 } from "./ArchitectureParts";
 import { KindIcon } from "./icons/KindIcon";
 import { columnsFor } from "./layout/architecture";
-import { architectureScene, settle } from "./layout/architectureEdges";
+import { architectureScene } from "./layout/architectureEdges";
 import type { Flow, Positions } from "./layout/grouped";
+import { lanesScene } from "./layout/lanesEdges";
+import { settle } from "./layout/partsEdges";
 import styles from "./MapCanvas.module.css";
 import { levelSort, type MapModel, nodeOf, statusLine } from "./model";
 import { NamespaceMenu } from "./NamespaceMenu";
@@ -40,6 +43,7 @@ import {
   buildScene,
   FIT_PAD,
   type LayoutName,
+  PARTS_LAYOUTS,
   type SceneBox,
   type SceneEdge,
   type SceneFrame,
@@ -130,8 +134,9 @@ const FRAME_DEPTH: Readonly<Record<SceneFrame["kind"], number>> = {
   strip: 0,
   platform: 0,
   namespace: 0,
-  band: 0,
-  lane: 1,
+  // Lanes under the bands, so the bands' dashed edges show across them.
+  lane: 0,
+  band: 1,
   argo: 1,
   card: 1,
   owner: 2,
@@ -490,47 +495,58 @@ export function MapCanvas({
   );
 
   const arch = layout === "architecture";
+  // Architecture and Lanes: scenes of parts, built here, with nothing moved by hand.
+  const parted = PARTS_LAYOUTS.has(layout);
   // Fold chips and tiles that are open, by owner or tile key.
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
   const [columns, setColumns] = useState(3);
   // The selection and the search's matches are never folded (map layouts spec §5.2).
   const keep = useMemo(() => {
     const out = new Set<string>();
-    if (!arch) return out;
+    if (!parted) return out;
     if (selected !== null) out.add(selected);
     if (searching) for (const id of ids) if (lit(id)) out.add(id);
     return out;
-  }, [arch, selected, searching, ids, lit]);
-  // Roles, missing kinds and statuses change Architecture's drawing without changing its shape.
+  }, [parted, selected, searching, ids, lit]);
+  // Roles, missing kinds and statuses change a parts layout's drawing without changing its shape.
   const namespacesKey = useMemo(() => JSON.stringify(namespaces), [namespaces]);
   const missingKey = missing.join(",");
   const statuses = useMemo(
     () =>
-      arch ? ids.map((id) => model.byId.get(id)?.status ?? "").join(",") : "",
-    [arch, model, ids],
+      parted ? ids.map((id) => model.byId.get(id)?.status ?? "").join(",") : "",
+    [parted, model, ids],
   );
   // biome-ignore lint/correctness/useExhaustiveDependencies: as for `base`: the shape and the keys rebuild the drawing; the model, ids and records are read from `latest`.
-  const archScene = useMemo(
-    () =>
-      arch
-        ? architectureScene({
-            model: latest.current.model,
-            ids: latest.current.ids,
-            namespaces: latest.current.namespaces,
-            missing: latest.current.missing,
-            columns,
-            open,
-            keep,
-          })
-        : null,
-    [arch, shape, namespacesKey, missingKey, statuses, columns, open, keep],
-  );
+  const partsScene = useMemo(() => {
+    if (!parted) return null;
+    const input = {
+      model: latest.current.model,
+      ids: latest.current.ids,
+      namespaces: latest.current.namespaces,
+      missing: latest.current.missing,
+      open,
+      keep,
+    };
+    return layout === "lanes"
+      ? lanesScene(input)
+      : architectureScene({ ...input, columns });
+  }, [
+    parted,
+    layout,
+    shape,
+    namespacesKey,
+    missingKey,
+    statuses,
+    columns,
+    open,
+    keep,
+  ]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: as for `base`: the shape, not each snapshot, rebuilds the scene.
   const built = useMemo(
     () => buildScene(latest.current.model, latest.current.ids, options, pos),
     [shape, options, pos],
   );
-  const scene = archScene ?? built;
+  const scene = partsScene ?? built;
   const toggle = useCallback(
     (key: string) =>
       setOpen((prev) => {
@@ -565,6 +581,17 @@ export function MapCanvas({
     const h = el.clientHeight;
     const ew = Math.max(extent.x1 - extent.x0, 1);
     const eh = Math.max(extent.y1 - extent.y0, 1);
+    // Lanes fits the height and starts at the left (map layouts spec §5.6).
+    if (layout === "lanes" && !compact) {
+      if (!h) return;
+      const k = clampZoom(Math.min((h - 2 * FIT_PAD) / eh, 1));
+      setView({
+        k,
+        tx: FIT_PAD - extent.x0 * k,
+        ty: FIT_PAD - extent.y0 * k,
+      });
+      return;
+    }
     if (compact || arch) {
       if (!w) return;
       const k = clampZoom(Math.min((w - 2 * FIT_PAD) / ew, 1));
@@ -584,7 +611,7 @@ export function MapCanvas({
       tx: (w - ew * k) / 2 - extent.x0 * k,
       ty: (h - eh * k) / 2 - extent.y0 * k,
     });
-  }, [extent.x0, extent.y0, extent.x1, extent.y1, compact, arch]);
+  }, [extent.x0, extent.y0, extent.x1, extent.y1, compact, arch, layout]);
 
   // A new memoryKey (cluster, page, focus or layout) is a new drawing: forget the
   // old pan and zoom. Declared before the fit effect so it runs first.
@@ -1102,8 +1129,8 @@ export function MapCanvas({
     target instanceof Element ? target.closest(selector) : null;
   const onPointerDown = (e: ReactPointerEvent) => {
     if (e.button !== 0 || compact) return;
-    if (arch) {
-      // Architecture places everything itself: a drag anywhere pans (map layouts spec §10).
+    if (parted) {
+      // Architecture and Lanes place everything themselves: a drag anywhere pans (map layouts spec §10).
       startDrag(e, {
         type: "pan",
         x: e.clientX,
@@ -1179,6 +1206,9 @@ export function MapCanvas({
           <g transform={`translate(${view.tx} ${view.ty}) scale(${view.k})`}>
             {under}
             <ViaMarks edges={edges} k={view.k} dim={dimEdge} />
+            {scene.parts ? (
+              <LaneNames frames={scene.parts.frames} view={view} />
+            ) : null}
             {over}
           </g>
         </svg>
@@ -1191,28 +1221,30 @@ export function MapCanvas({
           onToggle={toggle}
         >
           {namespaceMenu
-            ? scene.parts.headers.map((h) => (
-                <NamespaceMenu
-                  key={h.key}
-                  namespace={h.namespace}
-                  listed={
-                    namespaceMenu.lists !== null &&
-                    (namespaceMenu.lists.platform.includes(h.namespace) ||
-                      namespaceMenu.lists.application.includes(h.namespace))
-                  }
-                  // Right of the name, which `fitText` keeps 54 px short of the header's edge, and
-                  // above the Argo CD badge's line.
-                  box={{
-                    x: h.box.x + h.box.w - 26,
-                    y: h.box.y + 4,
-                    w: 22,
-                    h: 20,
-                  }}
-                  onAction={(n, a) => {
-                    void namespaceMenu.act(n, a);
-                  }}
-                />
-              ))
+            ? scene.parts.headers
+                .filter((h) => h.menu)
+                .map((h) => (
+                  <NamespaceMenu
+                    key={h.key}
+                    namespace={h.namespace}
+                    listed={
+                      namespaceMenu.lists !== null &&
+                      (namespaceMenu.lists.platform.includes(h.namespace) ||
+                        namespaceMenu.lists.application.includes(h.namespace))
+                    }
+                    // Right of the name, which `fitText` keeps 54 px (50 on a label) short of the
+                    // header's edge, and above a card header's Argo CD badge line.
+                    box={{
+                      x: h.box.x + h.box.w - 26,
+                      y: h.look === "label" ? h.box.y + 1 : h.box.y + 4,
+                      w: 22,
+                      h: 20,
+                    }}
+                    onAction={(n, a) => {
+                      void namespaceMenu.act(n, a);
+                    }}
+                  />
+                ))
             : null}
         </ArchOverlay>
       ) : null}
@@ -1270,7 +1302,7 @@ export function MapCanvas({
               </ul>
               <ul className={styles.legendList}>
                 {LEGEND_EDGES.filter(
-                  ([style]) => !(arch && style === "outside"),
+                  ([style]) => !(parted && style === "outside"),
                 ).map(([style, text]) => (
                   <li key={style}>
                     <span
