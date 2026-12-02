@@ -200,6 +200,15 @@ export function mapSvgForExport(
         "transform",
         `translate(${FIT_PAD - extent[0]} ${FIT_PAD - extent[1]})`,
       );
+    // On the page a lane's name keeps to the view's left edge; the whole map has it in its column.
+    for (const name of copy.querySelectorAll<SVGElement>(
+      '[data-testid="map-lane-name"]',
+    )) {
+      name.setAttribute(
+        "transform",
+        `translate(${name.getAttribute("data-x") ?? "0"} 0)`,
+      );
+    }
     const { r, width: stroke } = viaMark(1);
     for (const mark of copy.querySelectorAll<SVGElement>(
       '[data-testid="map-via-mark"]',
