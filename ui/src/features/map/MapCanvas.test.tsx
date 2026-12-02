@@ -11,6 +11,13 @@ import {
   rbacGraph,
 } from "../../test/graph";
 import { mockElementSize } from "../../test/size";
+import {
+  type ArchFixture,
+  argoTwo,
+  bigOwner,
+  defaultCluster,
+  IDS,
+} from "./layout/architectureFixtures";
 import { MapCanvas, type MapCanvasProps, resetMovedForTest } from "./MapCanvas";
 import { buildModel } from "./model";
 import type { LayoutName } from "./scene";
@@ -48,6 +55,8 @@ const edges = () =>
       (el) =>
         `${el.getAttribute("data-from")} ${el.getAttribute("data-rel")} ${el.getAttribute("data-to")}`,
     );
+
+const offPath = (el: Element) => el.getAttribute("data-off-path") === "true";
 
 const zoom = () => screen.getByTestId("map-zoom-label").textContent;
 
@@ -630,5 +639,386 @@ describe("the selection's halo", () => {
       (r) => r.selector === ".box.selected > rect",
     );
     expect(line?.decls).toContainEqual(["stroke-width", "2.5"]);
+  });
+});
+
+describe("the path", () => {
+  const layered = {
+    layout: "layered" as LayoutName,
+    memoryKey: "c1|cluster|layered",
+  };
+
+  it("draws a hovered node's path and dims the rest, until the pointer leaves", () => {
+    draw(layered);
+    fireEvent.pointerOver(node(DEMO.podA));
+    expect(offPath(node(DEMO.podA))).toBe(false);
+    expect(offPath(node(DEMO.service))).toBe(false);
+    expect(offPath(node(DEMO.jobPod))).toBe(true);
+    // The search's dim class is not the path's.
+    expect(node(DEMO.jobPod).classList.contains("dim")).toBe(false);
+    const marks = screen
+      .getAllByTestId("map-edge")
+      .map((e) => e.getAttribute("data-path"));
+    expect(marks).toContain("true");
+    expect(marks).toContain("false");
+    fireEvent.pointerLeave(screen.getByTestId("map-canvas"));
+    expect(offPath(node(DEMO.jobPod))).toBe(false);
+    expect(
+      screen
+        .getAllByTestId("map-edge")
+        .some((e) => e.hasAttribute("data-path")),
+    ).toBe(false);
+  });
+
+  it("keeps the selection's path, which a hover replaces while it lasts", () => {
+    draw({ ...layered, selected: DEMO.jobPod });
+    expect(offPath(node(DEMO.podA))).toBe(true);
+    fireEvent.pointerOver(node(DEMO.podA));
+    expect(offPath(node(DEMO.podA))).toBe(false);
+    expect(offPath(node(DEMO.jobPod))).toBe(true);
+    fireEvent.pointerLeave(screen.getByTestId("map-canvas"));
+    expect(offPath(node(DEMO.podA))).toBe(true);
+  });
+
+  it("shows the path in Grouped and Force too", () => {
+    for (const layout of ["grouped", "force"] as const) {
+      const { unmount } = draw({
+        layout,
+        memoryKey: `c1|cluster|${layout}`,
+        selected: DEMO.podA,
+      });
+      expect(offPath(node(DEMO.service))).toBe(false);
+      expect(offPath(node(DEMO.jobPod))).toBe(true);
+      unmount();
+    }
+  });
+
+  it("the path clears when its object goes, and the selection's path returns when the pointer leaves", () => {
+    const { rerender, props } = draw({ ...layered, selected: DEMO.jobPod });
+    fireEvent.pointerOver(node(DEMO.podA));
+    const { nodes, edges } = demoGraph();
+    const without = buildModel(
+      nodes.filter((n) => n.id !== DEMO.podA),
+      edges.filter((e) => e.from !== DEMO.podA && e.to !== DEMO.podA),
+    );
+    rerender(
+      <MapCanvas
+        {...props}
+        model={without}
+        ids={without.nodes.map((n) => n.id)}
+      />,
+    );
+    expect(offPath(node(DEMO.jobPod))).toBe(false);
+    expect(offPath(node(DEMO.podB))).toBe(true);
+    fireEvent.pointerLeave(screen.getByTestId("map-canvas"));
+    expect(offPath(node(DEMO.jobPod))).toBe(false);
+    expect(offPath(node(DEMO.podB))).toBe(true);
+  });
+});
+
+describe("MapCanvas in Architecture", () => {
+  function drawArch(f: ArchFixture, over: Partial<MapCanvasProps> = {}) {
+    return draw({
+      model: buildModel(f.nodes, f.edges),
+      ids: f.nodes.map((n) => n.id),
+      layout: "architecture",
+      memoryKey: "c1|cluster|architecture",
+      namespaces: f.namespaces,
+      missing: f.missing,
+      ...over,
+    });
+  }
+  const world = () =>
+    (
+      screen
+        .getByTestId("map-canvas")
+        .querySelector("svg > g")
+        ?.getAttribute("transform") ?? ""
+    )
+      .match(/-?[\d.]+/g)
+      ?.map(Number) ?? [];
+  const centreOf = (el: Element) => {
+    const [x, y, w, h] = ["x", "y", "width", "height"].map((a) =>
+      Number(el.getAttribute(a) ?? el.querySelector("rect")?.getAttribute(a)),
+    );
+    return [x + w / 2, y + h / 2];
+  };
+
+  it("draws the strip, cards, sections, platform box, items and squares with their test ids", () => {
+    drawArch(defaultCluster());
+    expect(screen.getByTestId("map-strip")).toBeTruthy();
+    expect(
+      screen.getAllByTestId("map-tile").map((t) => t.getAttribute("data-tile")),
+    ).toEqual([
+      "lb",
+      "classes",
+      "storage",
+      "autoscaling",
+      "policies",
+      "access",
+    ]);
+    expect(
+      screen
+        .getAllByTestId("map-tile-row")
+        .map((r) => r.getAttribute("data-id")),
+    ).toEqual(
+      expect.arrayContaining([
+        IDS.ingressClass,
+        IDS.storageClass,
+        IDS.hpa,
+        IDS.clusterBinding,
+      ]),
+    );
+    const cards = screen.getAllByTestId("map-namespace");
+    expect(
+      cards.map((c) => [
+        c.getAttribute("data-namespace"),
+        c.getAttribute("data-role"),
+      ]),
+    ).toEqual(
+      expect.arrayContaining([
+        ["shop", "application"],
+        ["argocd", "platform"],
+        ["ingress-nginx", "platform"],
+      ]),
+    );
+    expect(
+      screen
+        .getAllByTestId("map-section")
+        .filter((s) => s.getAttribute("data-namespace") === "shop")
+        .map((s) => s.getAttribute("data-section")),
+    ).toEqual(["entry", "workloads", "config", "storage"]);
+    expect(screen.getByTestId("map-platform")).toBeTruthy();
+    expect(node(IDS.web).getAttribute("data-kind")).toBe("Deployment");
+    expect(node(IDS.podB).getAttribute("data-kind")).toBe("Pod");
+    expect(node(IDS.podB).getAttribute("data-status")).toBe("critical");
+    // A load balancer's tile is its node.
+    expect(
+      screen
+        .getAllByTestId("map-tile")
+        .find((t) => t.getAttribute("data-tile") === "lb")
+        ?.getAttribute("data-id"),
+    ).toBe(IDS.lb);
+    // A ReplicaSet is drawn by its Deployment.
+    expect(
+      screen
+        .getAllByTestId("map-node")
+        .some((el) => el.getAttribute("data-id") === IDS.webRs),
+    ).toBe(false);
+    const rest = screen
+      .getAllByTestId("map-edge")
+      .map((e) => [e.getAttribute("data-from"), e.getAttribute("data-rest")]);
+    expect(rest).toEqual([[IDS.lb, "true"]]);
+    expect(
+      screen
+        .getAllByTestId("map-line")
+        .map((l) => [l.getAttribute("data-line"), l.getAttribute("data-to")]),
+    ).toEqual([
+      ["served-by", "card:ingress-nginx"],
+      ["argo", "card:shop"],
+    ]);
+  });
+
+  it("draws an Argo CD line per Application and card", () => {
+    drawArch(argoTwo());
+    expect(
+      screen
+        .getAllByTestId("map-line")
+        .filter((l) => l.getAttribute("data-line") === "argo")
+        .map((l) => l.getAttribute("data-to")),
+    ).toEqual(expect.arrayContaining(["card:shop", "card:shop-canary"]));
+  });
+
+  it("folds a big owner's Pods into a chip that opens and closes", () => {
+    drawArch(bigOwner(120, 3));
+    const squares = () =>
+      screen
+        .getAllByTestId("map-node")
+        .filter((el) => el.getAttribute("data-kind") === "Pod");
+    expect(squares()).toHaveLength(30);
+    const chip = screen.getByTestId("map-pod-fold");
+    expect(chip.getAttribute("data-owner")).toBe("Deployment/load/api");
+    expect(chip.getAttribute("data-count")).toBe("90");
+    expect(chip.getAttribute("aria-label")).toBe("Show 90 more");
+    expect(screen.getByTestId("map-canvas").textContent).toContain("+90");
+    fireEvent.click(chip);
+    expect(squares()).toHaveLength(120);
+    expect(screen.getByTestId("map-pod-fold").getAttribute("aria-label")).toBe(
+      "Show fewer",
+    );
+    expect(screen.getByTestId("map-canvas").textContent).toContain("Less");
+    fireEvent.click(screen.getByTestId("map-pod-fold"));
+    expect(squares()).toHaveLength(30);
+  });
+
+  it("opens a tile past its first five rows", () => {
+    const nodes = Array.from({ length: 8 }, (_, i) =>
+      gnode(`IngressClass//class-${i + 1}`),
+    );
+    draw({
+      model: buildModel(nodes, []),
+      ids: nodes.map((n) => n.id),
+      layout: "architecture",
+      memoryKey: "c1|cluster|architecture",
+    });
+    expect(screen.getAllByTestId("map-tile-row")).toHaveLength(5);
+    const more = screen.getByTestId("map-tile-more");
+    expect(more.getAttribute("data-tile")).toBe("classes");
+    expect(more.getAttribute("aria-label")).toBe("Show 3 more");
+    expect(screen.getByTestId("map-canvas").textContent).toContain("+3 more");
+    fireEvent.click(more);
+    expect(screen.getAllByTestId("map-tile-row")).toHaveLength(8);
+    expect(screen.getByTestId("map-tile-more").getAttribute("aria-label")).toBe(
+      "Show fewer",
+    );
+  });
+
+  it("selects a tile row, a square and an item on click", () => {
+    const { props } = drawArch(defaultCluster());
+    const row = screen
+      .getAllByTestId("map-tile-row")
+      .find((r) => r.getAttribute("data-id") === IDS.ingressClass) as Element;
+    fireEvent.click(row);
+    expect(props.onSelect).toHaveBeenLastCalledWith(IDS.ingressClass);
+    fireEvent.click(node(IDS.podA));
+    expect(props.onSelect).toHaveBeenLastCalledWith(IDS.podA);
+    fireEvent.click(node(IDS.config));
+    expect(props.onSelect).toHaveBeenLastCalledWith(IDS.config);
+  });
+
+  it("pans from anywhere and never moves a node", () => {
+    drawArch(defaultCluster());
+    const before = node(IDS.web).querySelector("rect")?.getAttribute("x");
+    const [tx] = world();
+    fireEvent.pointerDown(node(IDS.web), {
+      button: 0,
+      clientX: 100,
+      clientY: 100,
+    });
+    fireEvent.pointerMove(window, { clientX: 160, clientY: 130 });
+    // `pointerup` draws the last frame of the drag.
+    fireEvent.pointerUp(window);
+    expect(node(IDS.web).querySelector("rect")?.getAttribute("x")).toBe(before);
+    expect(world()[0]).not.toBe(tx);
+  });
+
+  it("starts at the top, fitted to the width, and 0 fits again", () => {
+    drawArch(defaultCluster());
+    const [, ty, k] = world();
+    expect(k).toBeLessThanOrEqual(1);
+    // The strip's top (y = 0) sits FIT_PAD below the canvas's top.
+    expect(ty).toBeCloseTo(24, 3);
+    fireEvent.click(screen.getByTestId("map-zoom-in"));
+    fireEvent.keyDown(screen.getByTestId("map-canvas"), { key: "0" });
+    expect(world()[1]).toBeCloseTo(24, 3);
+  });
+
+  it("selecting a folded Pod unfolds it, and an aliased ReplicaSet centres on its Deployment", () => {
+    const { rerender, props } = drawArch(bigOwner(120, 3));
+    const folded = "Pod/load/api-6c-100";
+    expect(
+      screen
+        .getAllByTestId("map-node")
+        .some((el) => el.getAttribute("data-id") === folded),
+    ).toBe(false);
+    rerender(
+      <MapCanvas {...props} selected={folded} centre={{ id: folded, n: 1 }} />,
+    );
+    expect(node(folded).getAttribute("aria-selected")).toBe("true");
+    let [tx, ty, k] = world();
+    let [cx, cy] = centreOf(node(folded));
+    expect(tx + cx * k).toBeCloseTo(500, 3);
+    expect(ty + cy * k).toBeCloseTo(300, 3);
+    rerender(
+      <MapCanvas
+        {...props}
+        selected="ReplicaSet/load/api-6c"
+        centre={{ id: "ReplicaSet/load/api-6c", n: 2 }}
+      />,
+    );
+    expect(node("Deployment/load/api").getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    [tx, ty, k] = world();
+    [cx, cy] = centreOf(node("Deployment/load/api"));
+    expect(tx + cx * k).toBeCloseTo(500, 3);
+    expect(ty + cy * k).toBeCloseTo(300, 3);
+    expect(screen.getAllByTestId("map-halo")).toHaveLength(1);
+  });
+
+  it("names the Architecture lines in the legend and leaves out the outside box", () => {
+    drawArch(defaultCluster());
+    fireEvent.click(screen.getByTestId("map-legend-toggle"));
+    const legend = within(screen.getByTestId("map-legend"));
+    expect(
+      legend.getByText("Entry served by a platform namespace"),
+    ).toBeTruthy();
+    expect(legend.getByText("Deployed by an Argo CD Application")).toBeTruthy();
+    expect(
+      legend.queryByText("Outside the cluster (load balancers)"),
+    ).toBeNull();
+  });
+
+  it("draws the path's own edges while it shows, and marks the lines", () => {
+    drawArch(defaultCluster());
+    expect(screen.getAllByTestId("map-edge")).toHaveLength(1);
+    fireEvent.pointerOver(node(IDS.podA));
+    const drawn = screen.getAllByTestId("map-edge");
+    expect(drawn.length).toBeGreaterThan(1);
+    const pathOnly = drawn.filter(
+      (e) => e.getAttribute("data-rest") === "false",
+    );
+    expect(pathOnly.length).toBeGreaterThan(0);
+    expect(pathOnly.every((e) => e.getAttribute("data-path") === "true")).toBe(
+      true,
+    );
+    expect(offPath(node(IDS.podA))).toBe(false);
+    expect(offPath(node(IDS.web))).toBe(false);
+    expect(offPath(node(IDS.db))).toBe(true);
+    expect(
+      screen
+        .getAllByTestId("map-line")
+        .every((l) => l.hasAttribute("data-path")),
+    ).toBe(true);
+    fireEvent.pointerLeave(screen.getByTestId("map-canvas"));
+    expect(screen.getAllByTestId("map-edge")).toHaveLength(1);
+    expect(
+      screen
+        .getAllByTestId("map-line")
+        .some((l) => l.hasAttribute("data-path")),
+    ).toBe(false);
+  });
+
+  it("offers the namespace actions on each header", async () => {
+    const choose = vi.fn();
+    drawArch(defaultCluster(), {
+      namespaceMenu: {
+        lists: { platform: [], application: ["shop"] },
+        act: choose,
+      },
+    });
+    const menu = (n: string) =>
+      screen
+        .getAllByTestId("map-namespace-menu")
+        .find((b) => b.getAttribute("data-namespace") === n) as HTMLElement;
+    expect(menu("shop").getAttribute("aria-label")).toBe("Namespace actions");
+    fireEvent.keyDown(menu("shop"), { key: "Enter" });
+    await screen.findByTestId("menu-item-treat-platform");
+    expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual([
+      "Treat as platform",
+      "Treat as application",
+      "Use the default rule",
+    ]);
+    fireEvent.click(screen.getByTestId("menu-item-treat-platform"));
+    expect(choose).toHaveBeenCalledWith("shop", "platform");
+    // A namespace no list holds has no default rule to return to.
+    fireEvent.keyDown(menu("ingress-nginx"), { key: "Enter" });
+    await screen.findByTestId("menu-item-treat-application");
+    expect(screen.queryByTestId("menu-item-default-rule")).toBeNull();
+  });
+
+  it("draws no namespace menu without its actions", () => {
+    drawArch(defaultCluster());
+    expect(screen.queryByTestId("map-namespace-menu")).toBeNull();
   });
 });

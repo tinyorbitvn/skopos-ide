@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "react-router";
 import { Button } from "../../design/Button";
 import { ArrowLeft, RotateCcw } from "../../design/icons";
 import { Segmented } from "../../design/Segmented";
+import type { GraphNamespace } from "../../ipc/generated/GraphNamespace";
 import { useUiState } from "../../stores/uiState";
 import { useClusterContext } from "../cluster/ClusterLayout";
 import styles from "./ClusterMapScreen.module.css";
@@ -21,14 +22,19 @@ import {
   tooManyText,
 } from "./MapStates";
 import { missingText, summaryText, tooMany } from "./model";
+import { useNamespaceRoles } from "./namespaceRoles";
 import { mapPath, objectMapPath } from "./paths";
 
-type ObjectLayout = "grouped" | "layered";
+type ObjectLayout = "architecture" | "grouped" | "layered";
 
 const LAYOUTS: { value: ObjectLayout; label: string }[] = [
+  { value: "architecture", label: "Architecture" },
   { value: "grouped", label: "Grouped" },
   { value: "layered", label: "Layered" },
 ];
+
+const NO_RECORDS: GraphNamespace[] = [];
+const NO_MISSING: string[] = [];
 
 const DEPTHS: { value: "1" | "2" | "all"; label: string }[] = [
   { value: "1", label: "1 hop" },
@@ -62,6 +68,11 @@ export function ObjectMapScreen({ focusId }: { focusId: string }) {
   );
   const { graph, model, ids, gone } = useFocusMap(clusterId, focusId, depth);
   const snapshot = graph.snapshot;
+  // Architecture's cards and their `Namespace actions` menu (map layouts spec §5.5).
+  const roles = useNamespaceRoles(
+    clusterId,
+    snapshot?.namespaces ?? NO_RECORDS,
+  );
   const focus = idParts(focusId);
   const canvasRef = useRef<HTMLDivElement>(null);
 
@@ -130,6 +141,9 @@ export function ObjectMapScreen({ focusId }: { focusId: string }) {
             resetSignal={resetSignal}
             centre={centre}
             canvasRef={canvasRef}
+            namespaces={roles.namespaces}
+            missing={snapshot?.missing ?? NO_MISSING}
+            namespaceMenu={roles.menu}
           />
         }
         details={

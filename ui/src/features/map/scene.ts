@@ -1,5 +1,7 @@
 import type { GraphNode } from "../../ipc/generated/GraphNode";
 import type { GraphRel } from "../../ipc/generated/GraphRel";
+import type { GraphStatus } from "../../ipc/generated/GraphStatus";
+import type { NamespaceRole } from "../../ipc/generated/NamespaceRole";
 import { ACCESS, USE } from "./layout/constants";
 import { layoutCluster } from "./layout/force";
 import { boxText, cellW, leafSize } from "./layout/geometry";
@@ -18,8 +20,11 @@ import {
 import { layoutClusterLayered, layoutFocus } from "./layout/layered";
 import { type MapModel, nodeOf } from "./model";
 
-/** The layouts of spec E §7.1. Force is offered on the cluster map only. */
-export type LayoutName = "grouped" | "layered" | "force";
+/**
+ * The layouts of spec E §7.1 and map layouts spec §6. Force is offered on the cluster map only;
+ * Architecture draws `SceneParts` rather than icons and boxes.
+ */
+export type LayoutName = "architecture" | "grouped" | "layered" | "force";
 
 export interface ArrangeOptions {
   layout: LayoutName;
@@ -39,6 +44,8 @@ export function arrange(
   o: ArrangeOptions,
   prev?: Positions,
 ): Positions {
+  // Architecture places nothing by hand: MapCanvas calls its layout for a whole scene.
+  if (o.layout === "architecture") return {};
   if (o.layout === "grouped") {
     return layoutGrouped(model, ids, o.flow, o.focusId);
   }
@@ -89,12 +96,191 @@ export interface SceneEdge {
   via?: string[];
   /** Where the via mark sits. */
   mid?: Point;
+  /** True when the edge is drawn at rest; false when only the path draws it (map layouts spec §5.3). */
+  rest: boolean;
+  /** An orthogonal route's corners, for Architecture's checks and nudging. */
+  pts?: Pt[];
+  /** The drawn keys the route starts and ends on: an item, a square, a tile, a header or a frame. */
+  ends?: [string, string];
+  /** The graph edges this one stands for, as `‹from›>‹rel›>‹to›`; one edge to an owner stands for its Pods'. */
+  members?: string[];
 }
 
 /** A namespace's area in Layered and Force. */
 export interface SceneHull {
   namespace: string;
   rect: Rect;
+}
+
+/** A corner of an orthogonal route. */
+export type Pt = [number, number];
+
+/** A rectangle by its top-left corner and size. */
+export interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export const boxCentre = (b: Box): Point => ({
+  x: b.x + b.w / 2,
+  y: b.y + b.h / 2,
+});
+
+/** The frames of map layouts spec §5.1; Architecture uses `strip`, `card`, `section`, `platform` and `namespace`. */
+export type FrameKind =
+  | "namespace"
+  | "card"
+  | "section"
+  | "band"
+  | "lane"
+  | "platform"
+  | "strip"
+  | "owner"
+  | "argo";
+
+export type SectionId = "entry" | "workloads" | "config" | "storage";
+
+export interface SceneFrame {
+  key: string;
+  kind: FrameKind;
+  box: Box;
+  label: string;
+  sub: string;
+  status: GraphStatus | null;
+  /** The key of the frame that holds this one; "" at the top. */
+  parent: string;
+  /** The namespace of a card, a platform namespace's block or a section; "" for the others. */
+  namespace: string;
+  role: NamespaceRole | null;
+  section: SectionId | null;
+}
+
+/** The header cards and platform blocks share (map layouts spec §5.5). */
+export interface SceneHeader {
+  /** `head:‹namespace›`. */
+  key: string;
+  frame: string;
+  namespace: string;
+  role: NamespaceRole;
+  box: Box;
+  /** The namespace's name, cut with … to fit. */
+  name: string;
+  /** The full name and what the header says, for the tooltip. */
+  title: string;
+  sub: string;
+  /** The worst status of the namespace's owners and Pods. */
+  status: GraphStatus;
+  /** `Argo CD · ‹name›`, `Argo CD · ‹n› Applications`, or "". */
+  badge: string;
+}
+
+/** How an item is drawn: an entry tile, an owner's box, a chip, a platform row, or the row of bare Pods. */
+export type ItemLook = "tile" | "box" | "chip" | "row" | "pods";
+
+/** An object drawn as a rectangle with its icon and name. */
+export interface SceneItem {
+  /** The node id, or `pods:‹namespace›` for the namespace's Pods without an owner. */
+  key: string;
+  node: GraphNode | null;
+  look: ItemLook;
+  frame: string;
+  box: Box;
+  /** The name, cut with … to fit. */
+  name: string;
+  sub: string;
+  /** The full name, for the tooltip. */
+  title: string;
+  /** The side edges attach to: a chip in a left column takes the left. */
+  side: "L" | "R";
+}
+
+/** A Pod (or PersistentVolume) drawn as a small square in its owner's item (spec §5.1). */
+export interface SceneSquare {
+  id: string;
+  owner: string;
+  box: Box;
+  status: GraphStatus;
+  title: string;
+}
+
+/** A strip's fold chip: `+N` while folded, `Less` while open. */
+export interface SceneChip {
+  owner: string;
+  box: Box;
+  /** How many squares the fold hides. */
+  hidden: number;
+  open: boolean;
+}
+
+export type TileId =
+  | "lb"
+  | "classes"
+  | "storage"
+  | "autoscaling"
+  | "policies"
+  | "access";
+
+/** A row of a strip tile: the object's node (spec §5.4). */
+export interface SceneTileRow {
+  id: string;
+  box: Box;
+  name: string;
+  detail: string;
+  title: string;
+}
+
+export interface SceneTile {
+  /** The LoadBalancer's node id, or `tile:‹tile›`. */
+  key: string;
+  tile: TileId;
+  /** The LoadBalancer node a `lb` tile is; null for the others. */
+  id: string | null;
+  frame: string;
+  box: Box;
+  label: string;
+  count: string;
+  rows: SceneTileRow[];
+  /** The `+N more` control, when rows are left out. */
+  more: { box: Box; hidden: number; open: boolean } | null;
+}
+
+/** Architecture's lines that are not graph edges (spec §6). */
+export type LineKind = "servedBy" | "argo";
+
+export interface SceneLine {
+  key: string;
+  kind: LineKind;
+  /** The drawn key it starts on: a card, or an Application's item. */
+  from: string;
+  /** The frame it ends on: a platform namespace's block, or a card. */
+  to: string;
+  pts: Pt[];
+  d: string;
+  head: string;
+  title: string;
+  /** The namespaces at its two ends, for the path. */
+  namespaces: [string, string];
+  /** The Application an Argo CD line starts from. */
+  app: string | null;
+}
+
+/** What Architecture draws (map layouts spec §5.1). */
+export interface SceneParts {
+  frames: SceneFrame[];
+  headers: SceneHeader[];
+  items: SceneItem[];
+  squares: SceneSquare[];
+  chips: SceneChip[];
+  tiles: SceneTile[];
+  lines: SceneLine[];
+  /**
+   * A node drawn by something else: its id → the key of what draws it (a ReplicaSet in its
+   * Deployment's item, a folded Pod in its owner, a class in its tile, a platform namespace's
+   * Service in the block's header).
+   */
+  alias: Record<string, string>;
 }
 
 export interface Scene {
@@ -107,6 +293,8 @@ export interface Scene {
   centres: Record<string, Point>;
   /** The Grouped containment, for moving a box with its contents. */
   tree: GroupTree | null;
+  /** Architecture's frames, items, squares, tiles and lines; null for the other layouts. */
+  parts: SceneParts | null;
 }
 
 /** The room the view leaves around the drawing when it fits, and a whole-map export too. */
@@ -121,7 +309,7 @@ export function viaMark(k: number): { r: number; width: number } {
  * An edge's style (spec E §8.1, O §5.1). An Application's `manages` is drawn like
  * ownership (spec §3.3).
  */
-const styleOf = (rel: GraphRel): EdgeStyle =>
+export const styleOf = (rel: GraphRel): EdgeStyle =>
   rel === "owns" || rel === "manages"
     ? "own"
     : USE.has(rel)
@@ -166,6 +354,19 @@ export function buildScene(
   o: ArrangeOptions,
   pos: Positions,
 ): Scene {
+  if (o.layout === "architecture") {
+    // MapCanvas draws Architecture from `layoutArchitecture`; this is never its scene.
+    return {
+      icons: [],
+      boxes: [],
+      edges: [],
+      hulls: [],
+      extent: rect(0, 0, 0, 0),
+      centres: {},
+      tree: null,
+      parts: null,
+    };
+  }
   const icon = (id: string): SceneIcon => ({
     id,
     node: nodeOf(model, id),
@@ -221,10 +422,20 @@ export function buildScene(
         across:
           nodeOf(model, e.from).namespace !== nodeOf(model, e.to).namespace,
         mid: e.mid,
+        rest: true,
         ...(e.via ? { via: e.via } : {}),
       }),
     );
-    return { icons, boxes, edges, hulls: [], extent, centres, tree };
+    return {
+      icons,
+      boxes,
+      edges,
+      hulls: [],
+      extent,
+      centres,
+      tree,
+      parts: null,
+    };
   }
 
   const icons = ids.map(icon);
@@ -255,6 +466,7 @@ export function buildScene(
           x: (centres[e.from].x + centres[e.to].x) / 2,
           y: (centres[e.from].y + centres[e.to].y) / 2,
         },
+        rest: true,
         ...(e.via ? { via: e.via } : {}),
       }),
     );
@@ -276,5 +488,14 @@ export function buildScene(
       };
     });
   const extent = union([...icons.map(cell), ...hulls.map((h) => h.rect)]);
-  return { icons, boxes: [], edges, hulls, extent, centres, tree: null };
+  return {
+    icons,
+    boxes: [],
+    edges,
+    hulls,
+    extent,
+    centres,
+    tree: null,
+    parts: null,
+  };
 }

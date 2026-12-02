@@ -6,6 +6,9 @@ release notes (see `docs/releasing.md`).
 
 ## [Unreleased]
 
+- **Architecture layout for the resource map:** cluster services on top, a card per application namespace with its
+  entry, workloads, config and storage, platform namespaces at the bottom; hover a resource to see its path. It is
+  the default for clusters with no saved layout.
 - **Hosts to pick for SSH tunnels:** the SSH tunnel dialog has a `Choose a host` list beside Host with the hosts
   from ~/.ssh/config and the SSH hosts and Coder workspaces opened in VS Code. Picking one fills Host, so a Coder
   workspace needs no typing.

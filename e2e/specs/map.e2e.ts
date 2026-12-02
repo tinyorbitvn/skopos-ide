@@ -247,7 +247,7 @@ async function onlyNamespace(namespace: string): Promise<void> {
 
 /** Chooses a layout and waits until it is the chosen one. */
 async function chooseLayout(
-  layout: "grouped" | "layered" | "force",
+  layout: "architecture" | "grouped" | "layered" | "force",
 ): Promise<void> {
   await clickWhenShown(`map-layout-${layout}`);
   await until(
@@ -431,14 +431,20 @@ describe("resource map", () => {
     await shown("map-ns-filter", 60000);
     // Only the fixture's namespace stays shown, so the drawing stays small.
     await onlyNamespace(NS);
+    // A cluster with no saved layout opens on Architecture (map layouts spec §9).
+    await until(
+      async () =>
+        (await byTestId("map-layout-architecture").$("input")).isSelected(),
+      "the map did not open on Architecture",
+    );
+    // Layered draws every object as a node and every relation as a line.
+    await chooseLayout("layered");
     for (const id of OBJECTS) {
       await node(id).waitForExist({
         timeout: 30000,
         timeoutMsg: `the map never drew ${id}`,
       });
     }
-    // Grouped draws ownership as boxes, so the lines are read from Layered.
-    await clickWhenShown("map-layout-layered");
     const relations: [string, string, string][] = [
       [DEPLOYMENT, "owns", REPLICA_SET],
       [REPLICA_SET, "owns", POD],
@@ -579,9 +585,9 @@ describe("resource map", () => {
 
   it("hides kinds and bridges their links", async () => {
     await clickWhenShown("nav-map");
-    await node(DEPLOYMENT).waitForExist({ timeout: 30000 });
     // Bridges are read from Layered, which draws every edge as a line.
-    await clickWhenShown("map-layout-layered");
+    await chooseLayout("layered");
+    await node(DEPLOYMENT).waitForExist({ timeout: 30000 });
 
     // 1. ReplicaSets hidden: the Deployment owns its Pod through one.
     await openFilter("kind");
@@ -680,20 +686,60 @@ describe("resource map", () => {
     );
     expect(await opacity(SECRET)).toBe(1);
     await (await shown("map-search")).clearValue();
-    for (const layout of ["grouped", "layered", "force"]) {
-      await clickWhenShown(`map-layout-${layout}`);
-      await until(
-        async () =>
-          (await byTestId(`map-layout-${layout}`).$("input")).isSelected(),
-        `the ${layout} layout was never chosen`,
-      );
+    // Architecture draws a ReplicaSet inside its Deployment's item and a class as a row of the Classes tile.
+    const drawnIn = (layout: string, id: string) =>
+      layout !== "architecture"
+        ? node(id)
+        : id === CLASS
+          ? $(`[data-testid="map-tile-row"][data-id="${CLASS}"]`)
+          : node(id === REPLICA_SET ? DEPLOYMENT : id);
+    for (const layout of ["architecture", "grouped", "layered", "force"] as const) {
+      await chooseLayout(layout);
       for (const id of OBJECTS) {
-        await node(id).waitForExist({
+        await drawnIn(layout, id).waitForExist({
           timeout: 15000,
           timeoutMsg: `${layout} never drew ${id}`,
         });
       }
     }
+  });
+
+  it("draws Architecture's strip and card, and saves a namespace's role from its menu", async () => {
+    await chooseLayout("architecture");
+    await shown("map-strip", 30000);
+    const card = () => $(`[data-testid="map-namespace"][data-namespace="${NS}"]`);
+    await card().waitForExist({ timeout: 30000 });
+    expect(await card().getAttribute("data-role")).toBe("application");
+    const attrs = async (selector: string, name: string) => {
+      const out: (string | null)[] = [];
+      for (const el of await $$(selector)) out.push(await el.getAttribute(name));
+      return out;
+    };
+    expect(await attrs(`[data-testid="map-section"][data-namespace="${NS}"]`, "data-section")).toEqual(
+      expect.arrayContaining(["entry", "workloads", "config", "storage"]),
+    );
+    expect(await attrs('[data-testid="map-tile"]', "data-tile")).toContain("classes");
+
+    // The menu saves the cluster's lists; the graph rebuilds and the card becomes a platform block.
+    const menu = async (item: string) => {
+      const trigger = await $(`[data-testid="map-namespace-menu"][data-namespace="${NS}"]`);
+      await trigger.waitForDisplayed({ timeout: 15000 });
+      // Radix menus open on pointer events, which the driver's element click does not send.
+      await pointerClick(trigger);
+      await clickWhenShown(`menu-item-${item}`);
+      await gone(`menu-item-${item}`);
+    };
+    await menu("treat-platform");
+    await until(
+      async () => (await card().getAttribute("data-role")) === "platform",
+      `${NS} never became a platform namespace`,
+    );
+    // Back to the default rule, so the tests after this one see the namespace as before.
+    await menu("default-rule");
+    await until(
+      async () => (await card().getAttribute("data-role")) === "application",
+      `${NS} never returned to the default rule`,
+    );
   });
 
   it("links the ServiceAccount to its bindings and their roles, with the rules", async () => {

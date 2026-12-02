@@ -55,17 +55,26 @@ import {
   summaryTitle,
   tooMany,
 } from "./model";
+import { useNamespaceRoles } from "./namespaceRoles";
 import { objectMapPath } from "./paths";
 import type { LayoutName } from "./scene";
+
+const NO_RECORDS: GraphNamespace[] = [];
+const NO_MISSING: string[] = [];
 
 export const FORCE_HINT =
   "Force works up to 400 resources. Hide some namespaces or kinds to use it.";
 
 const LAYOUTS: { value: LayoutName; label: string }[] = [
+  { value: "architecture", label: "Architecture" },
   { value: "grouped", label: "Grouped" },
   { value: "layered", label: "Layered" },
   { value: "force", label: "Force" },
 ];
+
+/** What a cluster with no saved layout, or one this version does not know, opens on (map layouts spec §9). */
+const DEFAULT_LAYOUT: LayoutName = "architecture";
+const KNOWN_LAYOUTS: ReadonlySet<string> = new Set(LAYOUTS.map((l) => l.value));
 
 /** True when a node's name or kind contains the search text, ignoring case. */
 export function matchesSearch(
@@ -91,15 +100,20 @@ export function ClusterMapScreen() {
     `map.hiddenKinds.${clusterId}`,
     [],
   );
-  const [layout, setLayout] = useUiState<LayoutName>(
+  const [storedLayout, setLayout] = useUiState<LayoutName>(
     `map.layout.${clusterId}`,
-    "grouped",
+    DEFAULT_LAYOUT,
   );
+  const layout: LayoutName = KNOWN_LAYOUTS.has(storedLayout)
+    ? storedLayout
+    : DEFAULT_LAYOUT;
   const hidden = useMemo(() => new Set(savedHidden ?? []), [savedHidden]);
   const hiddenKinds = useMemo(() => new Set(savedKinds), [savedKinds]);
   // The last counts seen: the filters row stays while a new filter loads.
   const [counts, setCounts] = useState<GraphNamespace[] | null>(null);
   const namespaces = useMemo(() => chipNamespaces(counts ?? []), [counts]);
+  // Architecture draws each namespace's role, and its menu saves a new one (map layouts spec §5.5).
+  const roles = useNamespaceRoles(clusterId, counts ?? NO_RECORDS);
   // A map starts with the counts alone, unless its saved choice hides nothing.
   const waiting = countsFirst(savedHidden, counts);
   const filter = useMemo(
@@ -178,7 +192,7 @@ export function ClusterMapScreen() {
 
   const forceAllowed = shownIds.length <= FORCE_MAX_NODES;
   const drawnLayout: LayoutName =
-    layout === "force" && !forceAllowed ? "grouped" : layout;
+    layout === "force" && !forceAllowed ? DEFAULT_LAYOUT : layout;
 
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
@@ -248,6 +262,9 @@ export function ClusterMapScreen() {
             resetSignal={resetSignal}
             centre={centre}
             canvasRef={canvasRef}
+            namespaces={roles.namespaces}
+            missing={snapshot?.missing ?? NO_MISSING}
+            namespaceMenu={roles.menu}
           />
         }
         details={

@@ -58,6 +58,8 @@ async function show(
       accessibleNamespaces: [],
       terminalCwd: null,
       nodeShellImage: null,
+      platformNamespaces: [],
+      applicationNamespaces: [],
     }),
   });
   const context = {
@@ -150,7 +152,14 @@ describe("ClusterMapScreen", () => {
     expect(search.getAttribute("aria-label")).toBe(
       "Find a resource by name or kind",
     );
-    expect(radio("grouped").checked).toBe(true);
+    // A cluster with no saved layout opens on Architecture (map layouts spec §9).
+    expect(radio("architecture").checked).toBe(true);
+    expect(
+      [...document.querySelectorAll('[data-testid^="map-layout-"]')].map(
+        (o) => o.textContent,
+      ),
+    ).toEqual(["Architecture", "Grouped", "Layered", "Force"]);
+    expect(screen.getByTestId("map-strip")).toBeTruthy();
     expect(screen.getByTestId("map-reset").textContent).toBe("Reset layout");
   });
 
@@ -312,7 +321,7 @@ describe("ClusterMapScreen", () => {
     );
   });
 
-  it("offers Force only up to 400 drawn nodes and falls back to Grouped", async () => {
+  it("offers Force only up to 400 drawn nodes and falls back to Architecture", async () => {
     await show({ "map.layout.c1": "force" });
     await load(snapshotOf(pods(400), []));
     expect(radio("force").checked).toBe(true);
@@ -322,7 +331,7 @@ describe("ClusterMapScreen", () => {
     expect(screen.getByTestId("map-layout-force").getAttribute("title")).toBe(
       FORCE_HINT,
     );
-    expect(radio("grouped").checked).toBe(true);
+    expect(radio("architecture").checked).toBe(true);
   });
 
   it("names kinds in the Force hint", () => {
@@ -355,7 +364,7 @@ describe("ClusterMapScreen", () => {
     fireEvent.click(screen.getByTestId("map-kind-filter"));
     fireEvent.click(box("map-kind-option-Secret"));
     expect(radio("force").disabled).toBe(true);
-    expect(radio("grouped").checked).toBe(true);
+    expect(radio("architecture").checked).toBe(true);
   });
 
   it("says when there is nothing to draw", async () => {
@@ -452,6 +461,13 @@ describe("ClusterMapScreen", () => {
     fireEvent.click(screen.getByTestId("map-layout-layered"));
     expect(radio("layered").checked).toBe(true);
     await waitFor(() => expect(store["map.layout.c1"]).toBe("layered"));
+  });
+
+  it("opens on Architecture when the saved layout is not one it knows", async () => {
+    await show({ "map.layout.c1": "lanes" });
+    await load();
+    expect(radio("architecture").checked).toBe(true);
+    expect(screen.getByTestId("map-strip")).toBeTruthy();
   });
 });
 
@@ -578,4 +594,29 @@ describe("ClusterMapScreen Export", () => {
     );
     expect(exportButton().disabled).toBe(false);
   });
+});
+
+it("saves a namespace's role from the Architecture map", async () => {
+  await show({ "map.layout.c1": "architecture" }, null, {
+    cluster_settings_set: () => null,
+  });
+  await load();
+  const menu = screen
+    .getAllByTestId("map-namespace-menu")
+    .find((b) => b.getAttribute("data-namespace") === "shop") as HTMLElement;
+  fireEvent.keyDown(menu, { key: "Enter" });
+  fireEvent.click(await screen.findByTestId("menu-item-treat-platform"));
+  await act(flush);
+  expect(g.backend.callsTo("cluster_settings_set")).toMatchObject([
+    {
+      id: "c1",
+      settings: { platformNamespaces: ["shop"], applicationNamespaces: [] },
+    },
+  ]);
+  expect(
+    screen
+      .getAllByTestId("map-namespace")
+      .find((c) => c.getAttribute("data-namespace") === "shop")
+      ?.getAttribute("data-role"),
+  ).toBe("platform");
 });

@@ -49,6 +49,15 @@ async function show(
       store[a.key] = a.value;
       return null;
     },
+    cluster_settings_get: () => ({
+      icon: null,
+      defaultNamespace: null,
+      accessibleNamespaces: [],
+      platformNamespaces: [],
+      applicationNamespaces: [],
+      terminalCwd: null,
+      nodeShellImage: null,
+    }),
   });
   const context = {
     clusterId: "c1",
@@ -106,6 +115,11 @@ describe("ObjectMapScreen", () => {
       ),
     ).toEqual(["1 hop", "2 hops", "All"]);
     expect(radio("map-layout-grouped").checked).toBe(true);
+    expect(
+      [...document.querySelectorAll('[data-testid^="map-layout-"]')].map(
+        (o) => o.textContent,
+      ),
+    ).toEqual(["Architecture", "Grouped", "Layered"]);
     expect(screen.queryByTestId("map-layout-force")).toBeNull();
     expect(summary()).toBe("15 resources");
     expect(screen.getByTestId("map-reset").textContent).toBe("Reset layout");
@@ -176,6 +190,24 @@ describe("ObjectMapScreen", () => {
     fireEvent.click(screen.getByTestId("map-layout-grouped"));
     expect(radio("map-layout-grouped").checked).toBe(true);
     await waitFor(() => expect(store["map.objectLayout"]).toBe("grouped"));
+  });
+
+  it("draws the focus's neighbourhood in Architecture", async () => {
+    await show(objectMapPath("c1", DEMO.deployment), {
+      "map.objectLayout": "architecture",
+    });
+    await g.send(demoSnapshot());
+    expect(radio("map-layout-architecture").checked).toBe(true);
+    expect(
+      screen
+        .getAllByTestId("map-namespace")
+        .map((c) => c.getAttribute("data-namespace")),
+    ).toContain("shop");
+    expect(
+      screen
+        .getAllByTestId("map-node")
+        .some((n) => n.getAttribute("data-id") === DEMO.deployment),
+    ).toBe(true);
   });
 
   it("moves the focus from the details pane with a trail, and Back returns", async () => {
