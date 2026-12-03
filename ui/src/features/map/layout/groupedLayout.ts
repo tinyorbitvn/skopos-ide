@@ -196,6 +196,10 @@ export interface GroupedLayout extends PartsLayout {
   lane: number;
   /** y of the channel above each Platform shelf row. */
   shelves: number[];
+  /** Each Platform shelf slot's gap: its x, from its shelf channel down to the slot's bottom. */
+  slots: { x: number; lo: number; hi: number }[];
+  /** Every channel's width as laid out, by its `Room` key. */
+  widths: Record<string, number>;
 }
 
 const natural = (a: string, b: string) =>
@@ -213,7 +217,13 @@ export function layoutGrouped(
   const drawn = new Set(input.ids);
   const kindOf = (id: string) => nodeOf(model, id).kind;
   const records = new Map(input.namespaces.map((r) => [r.namespace, r]));
-  const width = (key: string, def: number) => Math.max(def, room.get(key) ?? 0);
+  const widths: Record<string, number> = {};
+  const width = (key: string, def: number) => {
+    const w = Math.max(def, room.get(key) ?? 0);
+    widths[key] = w;
+    return w;
+  };
+  const slots: GroupedLayout["slots"] = [];
   const places: Record<string, Place> = {};
   const grids: Record<string, Grid> = {};
   const argos: Record<string, ArgoArea> = {};
@@ -991,6 +1001,7 @@ export function layoutGrouped(
         const f = parts.frames.find((fr) => fr.key === ap.unit.key);
         if (f) f.parent = pf.key;
       }
+      slots.push({ x: door.x, lo: shelves[row], hi: py + h });
       rowH = Math.max(rowH, h);
       right = Math.max(right, px + w);
       px += w + slotW;
@@ -1015,5 +1026,7 @@ export function layoutGrouped(
     argos,
     lane,
     shelves,
+    slots,
+    widths,
   };
 }

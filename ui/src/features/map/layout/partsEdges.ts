@@ -191,14 +191,21 @@ export function routeBetween(
 }
 
 /**
- * Every graph edge between drawn ends, routed: Pods' shared edges once from their owner, an edge
- * between two keys drawn by one item left out. `atRest` decides which draw without the path.
+ * Every graph edge between drawn ends, routed by `route` (Architecture's and Lanes' containers by
+ * default): Pods' shared edges once from their owner, an edge between two keys drawn by one item
+ * left out. `atRest` decides which draw without the path.
  */
 export function graphEdges(
   input: PartsInput,
   layout: PartsLayout,
   ports: Ports,
   atRest: (a: Resolved, b: Resolved) => boolean,
+  route: (a: Resolved, b: Resolved, ports: Ports, cls: string) => Pt[] = (
+    a,
+    b,
+    p,
+    cls,
+  ) => routeBetween(layout, a, b, p, cls),
 ): SceneEdge[] {
   const resolve = resolver(input, layout);
   const groups = new Map<
@@ -231,7 +238,7 @@ export function graphEdges(
   const edges: SceneEdge[] = [];
   for (const [key, g] of groups) {
     const style = styleOf(g.rel);
-    const r = ortho(routeBetween(layout, g.a, g.b, ports, style), true);
+    const r = ortho(route(g.a, g.b, ports, style), true);
     if (r.pts.length < 2) continue;
     edges.push({
       key,
