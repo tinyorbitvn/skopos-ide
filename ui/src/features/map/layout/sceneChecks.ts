@@ -93,6 +93,19 @@ interface Routed {
 }
 
 export function sceneProblems(scene: Scene, extra: SceneEdge[] = []): string[] {
+  return problems(scene, extra, true);
+}
+
+/**
+ * What a scene moved by hand must still keep (map layouts spec §5.7): every part in its frame,
+ * squares and chips in their owners, and every edge orthogonal from item to item. Overlaps,
+ * crossings and runs on top of each other are the person's own doing, so they are not checked.
+ */
+export function movedProblems(scene: Scene): string[] {
+  return problems(scene, [], false);
+}
+
+function problems(scene: Scene, extra: SceneEdge[], strict: boolean): string[] {
   const parts = scene.parts;
   if (!parts) return ["the scene has no parts"];
   const out: string[] = [];
@@ -128,7 +141,7 @@ export function sceneProblems(scene: Scene, extra: SceneEdge[] = []): string[] {
   }
 
   // 2. No overlaps.
-  for (let i = 0; i < placed.length; i++) {
+  for (let i = 0; strict && i < placed.length; i++) {
     for (let j = i + 1; j < placed.length; j++) {
       if (overlap(placed[i].box, placed[j].box)) {
         out.push(`${placed[i].key} overlaps ${placed[j].key}`);
@@ -197,7 +210,7 @@ export function sceneProblems(scene: Scene, extra: SceneEdge[] = []): string[] {
     else if (!endsOn(r.pts[r.pts.length - 1], bb, circles.has(b)))
       out.push(`${r.name} ends off ${b}`);
     const skip = new Set([a, b, ownerOf.get(a) ?? a, ownerOf.get(b) ?? b]);
-    for (const p of placed) {
+    for (const p of strict ? placed : []) {
       if (skip.has(p.key)) continue;
       if (segments(r.pts).some(([s, t]) => crosses(s, t, p.box))) {
         out.push(`${r.name} crosses ${p.key}`);
@@ -209,7 +222,7 @@ export function sceneProblems(scene: Scene, extra: SceneEdge[] = []): string[] {
   const restAll = [...scene.edges.filter((e) => e.rest), ...extra]
     .map(asRouted)
     .filter((r): r is Routed => r !== null);
-  const checked = [...restAll, ...lines];
+  const checked = strict ? [...restAll, ...lines] : [];
   for (let i = 0; i < checked.length; i++) {
     for (let j = i + 1; j < checked.length; j++) {
       const p = checked[i];

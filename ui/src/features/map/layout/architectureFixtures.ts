@@ -225,6 +225,27 @@ export function bigOwner(n = 120, failing = 3): ArchFixture {
   return { nodes, edges, namespaces: records(nodes), missing: [] };
 }
 
+/** `bigOwner` and a second owner under it (`zz`, one Pod): a row below a folded one. */
+export function twoOwners(): ArchFixture {
+  const f = bigOwner();
+  const nodes = [
+    ...f.nodes,
+    gnode("Deployment/load/zz"),
+    gnode("ReplicaSet/load/zz-1"),
+    gnode("Pod/load/zz-1-a"),
+  ];
+  return {
+    nodes,
+    edges: [
+      ...f.edges,
+      gedge("Deployment/load/zz", "owns", "ReplicaSet/load/zz-1"),
+      gedge("ReplicaSet/load/zz-1", "owns", "Pod/load/zz-1-a"),
+    ],
+    namespaces: records(nodes),
+    missing: [],
+  };
+}
+
 /** `n` application namespaces `team-01` …, each a Deployment with two Pods behind a Service. */
 export function manyNamespaces(n = 24): ArchFixture {
   const nodes: GraphNode[] = [];

@@ -579,34 +579,7 @@ export function partsBuilder(input: PartsInput): PartsBuilder {
       const c = containers[f.key];
       if (c) c.box = f.box;
     }
-    const boxes: Record<string, Box> = {};
-    for (const f of parts.frames) boxes[f.key] = f.box;
-    for (const h of parts.headers) boxes[h.key] = h.box;
-    for (const t of parts.tiles) boxes[t.key] = t.box;
-    for (const i of parts.items) boxes[i.key] = i.box;
-
-    const centres: Record<string, Point> = {};
-    for (const [id, key] of Object.entries(parts.alias)) {
-      if (boxes[key]) centres[id] = boxCentre(boxes[key]);
-    }
-    for (const t of parts.tiles) {
-      if (t.id) centres[t.id] = boxCentre(t.box);
-      for (const r of t.rows)
-        if (!boxes[r.id]) centres[r.id] = boxCentre(r.box);
-    }
-    for (const i of parts.items) if (i.node) centres[i.key] = boxCentre(i.box);
-    for (const s of parts.squares) centres[s.id] = boxCentre(s.box);
-
-    const tops = parts.frames.filter((f) => f.parent === "").map((f) => f.box);
-    const x0 = Math.min(0, ...tops.map((b) => b.x));
-    const y0 = Math.min(0, ...tops.map((b) => b.y));
-    const x1 = Math.max(0, ...tops.map((b) => b.x + b.w));
-    const y1 = Math.max(0, ...tops.map((b) => b.y + b.h));
-    return {
-      boxes,
-      centres,
-      extent: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 },
-    };
+    return measureParts(parts);
   }
 
   return {
@@ -629,6 +602,39 @@ export function partsBuilder(input: PartsInput): PartsBuilder {
     header,
     frameOf,
     finish,
+  };
+}
+
+/** Boxes by key, centres and the extent of the top frames, from where the parts are. */
+export function measureParts(
+  parts: SceneParts,
+): Pick<PartsLayout, "boxes" | "centres" | "extent"> {
+  const boxes: Record<string, Box> = {};
+  for (const f of parts.frames) boxes[f.key] = f.box;
+  for (const h of parts.headers) boxes[h.key] = h.box;
+  for (const t of parts.tiles) boxes[t.key] = t.box;
+  for (const i of parts.items) boxes[i.key] = i.box;
+
+  const centres: Record<string, Point> = {};
+  for (const [id, key] of Object.entries(parts.alias)) {
+    if (boxes[key]) centres[id] = boxCentre(boxes[key]);
+  }
+  for (const t of parts.tiles) {
+    if (t.id) centres[t.id] = boxCentre(t.box);
+    for (const r of t.rows) if (!boxes[r.id]) centres[r.id] = boxCentre(r.box);
+  }
+  for (const i of parts.items) if (i.node) centres[i.key] = boxCentre(i.box);
+  for (const s of parts.squares) centres[s.id] = boxCentre(s.box);
+
+  const tops = parts.frames.filter((f) => f.parent === "").map((f) => f.box);
+  const x0 = Math.min(0, ...tops.map((b) => b.x));
+  const y0 = Math.min(0, ...tops.map((b) => b.y));
+  const x1 = Math.max(0, ...tops.map((b) => b.x + b.w));
+  const y1 = Math.max(0, ...tops.map((b) => b.y + b.h));
+  return {
+    boxes,
+    centres,
+    extent: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 },
   };
 }
 

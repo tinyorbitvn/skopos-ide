@@ -1,11 +1,14 @@
-import type { Scene, SceneEdge } from "../scene";
+import type { Pt, Scene, SceneEdge } from "../scene";
+import type { Positions } from "./geometry";
 import {
   type GroupedInput,
   type GroupedLayout,
   layoutGrouped,
   type Room,
 } from "./groupedLayout";
+import { moveGrouped } from "./groupedMoves";
 import { atRest, groupedRouter } from "./groupedRoutes";
+import { toScene } from "./partsBuilder";
 import { finishScene, graphEdges } from "./partsEdges";
 import { Ports } from "./route";
 
@@ -223,8 +226,26 @@ export function routeGrouped(input: GroupedInput): {
   return { layout, edges };
 }
 
-/** Grouped's scene (map layouts spec §8): `routeGrouped`, then the nudge that spreads the runs. */
-export function groupedScene(input: GroupedInput): Scene {
-  const { layout, edges } = routeGrouped(input);
-  return finishScene(layout, edges, []);
+/**
+ * Grouped's scene (map layouts spec §8): the settled layout and edges of `rest`, with the units in
+ * `moved` moved by hand and their edges routed again (no channel widens for a move), then the
+ * nudge that spreads the runs. A drag on a big scene may leave the nudge out (`nudge` false) until
+ * the pointer is up. `rest` is kept as it is, so a caller can keep it between moves.
+ */
+export function groupedScene(
+  input: GroupedInput,
+  rest: { layout: GroupedLayout; edges: SceneEdge[] } = routeGrouped(input),
+  moved: Positions = {},
+  nudge = true,
+): Scene {
+  const layout = moveGrouped(rest.layout, moved);
+  if (layout !== rest.layout) {
+    const edges = groupedEdges(input, layout);
+    return nudge ? finishScene(layout, edges, []) : toScene(layout, edges);
+  }
+  const edges = rest.edges.map((e) => ({
+    ...e,
+    pts: e.pts?.map(([x, y]): Pt => [x, y]),
+  }));
+  return finishScene(structuredClone(layout), edges, []);
 }
