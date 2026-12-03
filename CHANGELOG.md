@@ -9,8 +9,8 @@ release notes (see `docs/releasing.md`).
 - **Grouped layout redrawn:** in the resource map's `Grouped` layout each application namespace is a dashed frame
   with owner boxes that show a row of Pods per ReplicaSet or Job. Cluster-wide objects (load balancers, classes,
   storage, cluster-wide access) sit in a row on top, platform namespaces at the bottom, and an Argo CD Application
-  frames the namespaces it deploys. Links run in the gaps between frames and resources, and any frame or resource
-  can be dragged. The map in an object's details drawer starts fitted to its width.
+  frames the namespaces it deploys. Links run in the gaps between frames and resources. Drag a namespace frame, an
+  Argo CD frame or an owner box to move it. The layout opens fitted to the map's width, starting at the top.
 
 ## [0.18.0] - 2026-12-02
 
