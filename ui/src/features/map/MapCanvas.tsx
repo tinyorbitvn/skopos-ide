@@ -163,6 +163,9 @@ const FRAME_DEPTH: Readonly<Record<SceneFrame["kind"], number>> = {
  */
 const NUDGE_DRAG_EDGES = 200;
 
+/** The kinds Grouped may fold (a Pod or PersistentVolume square, an Application chip). */
+const FOLDS = new Set(["Pod", "PersistentVolume", "Application"]);
+
 /** A name cut to the label's width; the full name is in the tooltip. */
 function shortName(name: string): string {
   return name.length > 30 ? `${name.slice(0, 29)}…` : name;
@@ -412,14 +415,35 @@ export function MapCanvas({
     if (searching) for (const id of ids) if (lit(id)) out.add(id);
     return out;
   }, [parted, selected, searching, ids, lit]);
-  // Roles, missing kinds and statuses change a parts layout's drawing without changing its shape.
+  // Grouped folds only Pods, PersistentVolumes and Applications: it lays out again when the kept
+  // ones change, not on every new selection, search or snapshot.
+  const foldKey = useMemo(
+    () =>
+      grouped
+        ? [...keep]
+            .filter((id) => FOLDS.has(id.slice(0, id.indexOf("/"))))
+            .sort()
+            .join("\n")
+        : "",
+    [grouped, keep],
+  );
+  const groupedKeep = useMemo<ReadonlySet<string>>(
+    () => new Set(foldKey === "" ? [] : foldKey.split("\n")),
+    [foldKey],
+  );
+  // Roles, missing kinds, statuses and their texts change a parts layout's drawing without
+  // changing its shape.
   const namespacesKey = useMemo(() => JSON.stringify(namespaces), [namespaces]);
   const missingKey = missing.join(",");
-  const statuses = useMemo(
-    () =>
-      parted ? ids.map((id) => model.byId.get(id)?.status ?? "").join(",") : "",
-    [parted, model, ids],
-  );
+  const statuses = useMemo(() => {
+    if (!parted) return "";
+    return ids
+      .map((id) => {
+        const n = model.byId.get(id);
+        return n ? `${n.status}|${n.statusText ?? ""}` : "";
+      })
+      .join("\n");
+  }, [parted, model, ids]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: as for `arranged`: the shape and the keys rebuild the drawing; the model, ids and records are read from `latest`.
   const partsScene = useMemo(() => {
     if (!parted || grouped) return null;
@@ -456,7 +480,7 @@ export function MapCanvas({
       namespaces: latest.current.namespaces,
       missing: latest.current.missing,
       open,
-      keep,
+      keep: groupedKeep,
       compact,
     };
     const rest = routeGrouped(input);
@@ -474,7 +498,7 @@ export function MapCanvas({
     missingKey,
     statuses,
     open,
-    keep,
+    groupedKeep,
     compact,
   ]);
   const handles = groupedRest?.handles ?? null;
@@ -793,7 +817,11 @@ export function MapCanvas({
     let best: string | null = null;
     let bestScore = Number.POSITIVE_INFINITY;
     for (const [id, p] of Object.entries(centres)) {
-      if (id === selected || scene.parts?.alias[id] !== undefined) continue;
+      if (
+        id === selected ||
+        (scene.parts?.alias[id] !== undefined && !rowIds.has(id))
+      )
+        continue;
       const dx = p.x - from.x;
       const dy = p.y - from.y;
       const main =

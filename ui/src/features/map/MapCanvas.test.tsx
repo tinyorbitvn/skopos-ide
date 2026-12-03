@@ -1069,6 +1069,67 @@ describe("MapCanvas in Grouped", () => {
     expect(route.mock.calls.length).toBe(calls);
   });
 
+  it("reaches each owner row with the arrow keys, and leaves a row from its own centre", () => {
+    const f = defaultCluster();
+    const view = drawGrouped(f);
+    const onSelect = vi.mocked(view.props.onSelect);
+    const canvas = screen.getByTestId("map-canvas");
+    const reached = new Set<string>();
+    for (const n of f.nodes) {
+      view.rerender(<MapCanvas {...view.props} selected={n.id} />);
+      for (const key of ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]) {
+        onSelect.mockClear();
+        fireEvent.keyDown(canvas, { key });
+        const to = onSelect.mock.lastCall?.[0];
+        if (typeof to === "string") reached.add(to);
+      }
+    }
+    expect(reached).toContain(IDS.webRs);
+    expect(reached).toContain(IDS.ctrlRs);
+    // From the row, up is its owner's header, not a step off the box's centre.
+    view.rerender(<MapCanvas {...view.props} selected={IDS.webRs} />);
+    onSelect.mockClear();
+    fireEvent.keyDown(canvas, { key: "ArrowUp" });
+    expect(onSelect).toHaveBeenLastCalledWith(IDS.web);
+  });
+
+  it("routes again when what may fold or a status changes, not on a selection, a search or the same graph again", () => {
+    const route = vi.mocked(routeGrouped);
+    const f = defaultCluster();
+    const view = drawGrouped(f);
+    const again = (over: Partial<MapCanvasProps>) =>
+      view.rerender(<MapCanvas {...view.props} {...over} />);
+    const fresh = (nodes = f.nodes) => ({
+      model: buildModel(nodes, f.edges),
+      ids: nodes.map((n) => n.id),
+    });
+    const start = route.mock.calls.length;
+    again({ selected: IDS.service });
+    again({ selected: IDS.web });
+    again({ selected: IDS.web, search: "config" });
+    again({ selected: IDS.web, search: "web-con" });
+    again({ ...fresh(), selected: IDS.web, search: "web-con" });
+    again({ ...fresh(), selected: null });
+    expect(route.mock.calls.length).toBe(start);
+    // A selected Pod and a Pod the search finds never fold.
+    again({ ...fresh(), selected: IDS.podA });
+    expect(route.mock.calls.length).toBe(start + 1);
+    again({ ...fresh(), selected: IDS.podA, search: "web-7d9-b" });
+    expect(route.mock.calls.length).toBe(start + 2);
+    const sick = f.nodes.map((n) =>
+      n.id === IDS.db ? { ...n, status: "critical" as const } : n,
+    );
+    again({ ...fresh(sick), selected: IDS.podA, search: "web-7d9-b" });
+    expect(route.mock.calls.length).toBe(start + 3);
+    // A new status text under the same status is drawn too.
+    const counted = sick.map((n) =>
+      n.id === IDS.web ? { ...n, statusText: "3 of 4 available" } : n,
+    );
+    again({ ...fresh(counted), selected: IDS.podA, search: "web-7d9-b" });
+    expect(route.mock.calls.length).toBe(start + 4);
+    expect(document.body.textContent).toContain("3 of 4 available");
+  });
+
   it("leaves the nudge out while a drag moves a scene of more than 200 rest edges, and nudges on pointer up", () => {
     const scene = vi.mocked(groupedScene);
     const frames = heldFrames();

@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { gnode, ns } from "../../../test/graph";
+import { buildModel } from "../model";
 import type { Box, SceneItem } from "../scene";
 import {
   type ArchFixture,
@@ -29,8 +31,9 @@ import {
   NOT_VISIBLE,
   OWN_W,
 } from "./groupedLayout";
-import { toScene } from "./partsBuilder";
+import { TAB_ROOM, toScene } from "./partsBuilder";
 import { sceneProblems } from "./sceneChecks";
+import { FIT, textW } from "./text";
 
 const input = (f: ArchFixture, over: Partial<GroupedInput> = {}) =>
   archInput(f, over) as GroupedInput;
@@ -404,6 +407,35 @@ describe("the Grouped layout", () => {
     expect(gone.parts.headers.find((h) => h.key === "head:shop")?.badge).toBe(
       "Argo CD · gone",
     );
+  });
+
+  it("keeps a namespace tab's name whole, and cuts its Argo CD badge to the tab first", () => {
+    for (const [name, app] of [
+      ["monitoring", "kube-prometheus-stack"],
+      ["payments-api", "payments-production-eu-west-1-blue-green-rollout"],
+    ]) {
+      const nodes = [gnode(`Deployment/${name}/web`)];
+      const l = layoutGrouped({
+        model: buildModel(nodes, []),
+        ids: nodes.map((n) => n.id),
+        namespaces: [
+          { ...ns(name, 1), deployedBy: [`Application/argocd/${app}`] },
+        ],
+        missing: [],
+        open: new Set(),
+        keep: new Set(),
+      });
+      const head = l.parts.headers.find((h) => h.key === `head:${name}`);
+      expect(head?.name).toBe(name);
+      expect(head?.badge.startsWith("Argo CD")).toBe(true);
+      expect(head?.badge.endsWith("…")).toBe(true);
+      expect(head?.title).toContain(app);
+      const text =
+        textW(head?.name ?? "", 13, true) / FIT +
+        (head?.sub ? 8 + textW(head.sub, 12) / FIT : 0) +
+        (head?.badge ? 8 + textW(head.badge, 11) / FIT : 0);
+      expect(TAB_ROOM + text).toBeLessThanOrEqual((head?.box.w ?? 0) + 0.5);
+    }
   });
 
   it("frames an app of apps' namespace with the root, its children as their own frames' tabs", () => {

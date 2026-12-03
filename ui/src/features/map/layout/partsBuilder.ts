@@ -498,6 +498,23 @@ export function partsBuilder(input: PartsInput): PartsBuilder {
           : `Argo CD · ${deployers.length} Applications`;
     return { sub, badge };
   }
+  /**
+   * A tab header's name, sub line and badge in `room`: the name first, then the sub line and the
+   * badge, each after a gap and cut with `…` to what is left, or left out under 24 px.
+   */
+  const tabLine = (ns: string, sub: string, badge: string, room: number) => {
+    const name = fitText(ns, room, 13, true);
+    let left = room - textW(name, 13, true) / FIT;
+    const after = (text: string, px: number) => {
+      const r = left - 8;
+      if (text === "" || r < 24) return "";
+      const out = fitText(text, r, px);
+      left = r - textW(out, px) / FIT;
+      return out;
+    };
+    const s = after(sub, 12);
+    return { name, sub: s, badge: after(badge, 11) };
+  };
   /** A tab header's room after the name: its sub line and badge, each with a gap. */
   const tabTail = (sub: string, badge: string) =>
     (sub ? textW(sub, 12) / FIT + 8 : 0) +
@@ -524,23 +541,23 @@ export function partsBuilder(input: PartsInput): PartsBuilder {
       ...pods.map((p) => nodeOf(model, p).status),
     ]);
     const look = opts.look ?? "card";
-    const room =
-      look === "card"
-        ? box.w - 54
-        : look === "tab"
-          ? box.w - TAB_ROOM - tabTail(sub, badge)
-          : box.w - 50;
+    const room = look === "card" ? box.w - 54 : box.w - 50;
+    // A tab's one line gives the name priority: the sub line, then the badge, take what is left.
+    const line =
+      look === "tab"
+        ? tabLine(ns, sub, badge, box.w - TAB_ROOM)
+        : { name: fitText(ns, room, 13, true), sub, badge };
     const h: SceneHeader = {
       key: opts.key ?? `head:${ns}`,
       frame,
       namespace: ns,
       role,
       box,
-      name: fitText(ns, room, 13, true),
+      name: line.name,
       title: [ns, sub, badge].filter(Boolean).join(", "),
-      sub: look === "label" ? "" : sub,
+      sub: look === "label" ? "" : line.sub,
       status: WORST.find((s) => statuses.has(s)) ?? "neutral",
-      badge: look === "label" ? "" : badge,
+      badge: look === "label" ? "" : line.badge,
       look,
       menu: opts.menu ?? true,
     };
@@ -624,6 +641,9 @@ export function measureParts(
     for (const r of t.rows) if (!boxes[r.id]) centres[r.id] = boxCentre(r.box);
   }
   for (const i of parts.items) if (i.node) centres[i.key] = boxCentre(i.box);
+  // An owner row aliases to its box, but is drawn, selected and reached on its own.
+  for (const i of parts.items)
+    for (const r of i.rows ?? []) centres[r.id] = boxCentre(r.box);
   for (const s of parts.squares) centres[s.id] = boxCentre(s.box);
 
   const tops = parts.frames.filter((f) => f.parent === "").map((f) => f.box);
