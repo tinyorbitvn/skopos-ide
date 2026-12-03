@@ -81,6 +81,8 @@ export const ROOM: Readonly<Record<ItemLook, number>> = {
   box: 40,
   row: 30 + ROW_SQUARES_W + 8,
   pods: 40,
+  circle: 0,
+  tab: 36,
 };
 export const PX: Readonly<Record<ItemLook, number>> = {
   tile: 12,
@@ -88,6 +90,8 @@ export const PX: Readonly<Record<ItemLook, number>> = {
   box: 13,
   row: 12,
   pods: 13,
+  circle: 12,
+  tab: 12,
 };
 export const BOLD: Readonly<Record<ItemLook, boolean>> = {
   tile: true,
@@ -95,6 +99,8 @@ export const BOLD: Readonly<Record<ItemLook, boolean>> = {
   box: true,
   row: false,
   pods: true,
+  circle: false,
+  tab: true,
 };
 
 /** What every parts layout reads. */

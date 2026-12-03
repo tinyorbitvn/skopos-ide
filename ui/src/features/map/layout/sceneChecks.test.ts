@@ -242,3 +242,134 @@ describe("scene checks", () => {
     );
   });
 });
+
+describe("scene checks on Grouped's parts", () => {
+  // A circle's cell: centre (70, 42), radius 22; the name below it to y 129.
+  const circle: SceneItem = {
+    ...item("C", box(34, 20, 72, 107)),
+    look: "circle",
+  };
+
+  it("takes an end on a circle's rim or under its name, and refuses one on its cell's side", () => {
+    const rim = edge(
+      "A>C",
+      [
+        [200, 42],
+        [92, 42],
+      ],
+      ["X", "C"],
+    );
+    const dy = 6;
+    const slanted = edge(
+      "B>C",
+      [
+        [200, 42 + dy],
+        [70 + Math.sqrt(22 * 22 - dy * dy), 42 + dy],
+      ],
+      ["X", "C"],
+    );
+    const under = edge(
+      "C>D",
+      [
+        [70, 127],
+        [70, 140],
+        [200, 140],
+      ],
+      ["C", "X"],
+    );
+    const X = item("X", box(200, 30, 60, 200));
+    expect(
+      sceneProblems(scene({ items: [circle, X] }, [rim, slanted, under])),
+    ).toEqual([]);
+    const side = edge(
+      "S>C",
+      [
+        [200, 60],
+        [106, 60],
+      ],
+      ["X", "C"],
+    );
+    expect(sceneProblems(scene({ items: [circle, X] }, [side]))).toContain(
+      "edge S>C ends off C",
+    );
+  });
+
+  it("finds a fold chip by the row or the Argo CD frame that keeps it", () => {
+    const owner: SceneItem = {
+      ...item("Deployment/a/web", box(20, 20, 170, 100), "card:a"),
+      look: "box",
+      rows: [
+        {
+          id: "ReplicaSet/a/web-1",
+          box: box(28, 60, 154, 50),
+          name: "web-1",
+          sub: "",
+          title: "web-1",
+          status: "nominal",
+        },
+      ],
+    };
+    const argo = {
+      key: "argo:Application/argocd/shop",
+      kind: "argo" as const,
+      box: box(0, 150, 300, 100),
+      label: "shop",
+      sub: "",
+      status: null,
+      parent: "",
+      namespace: "",
+      role: null,
+      section: null,
+    };
+    const chip = (by: string, b: Box) => ({
+      owner: by,
+      box: b,
+      hidden: 4,
+      open: false,
+    });
+    expect(
+      sceneProblems(
+        scene({
+          frames: [scene({}).parts?.frames[0], argo].filter(
+            (f): f is NonNullable<typeof f> => f !== undefined,
+          ),
+          items: [owner],
+          alias: { "ReplicaSet/a/web-1": "Deployment/a/web" },
+          chips: [
+            chip("ReplicaSet/a/web-1", box(150, 95, 24, 14)),
+            chip(argo.key, box(250, 160, 24, 14)),
+          ],
+        }),
+      ),
+    ).toEqual([]);
+    expect(
+      sceneProblems(
+        scene({
+          items: [owner],
+          alias: { "ReplicaSet/a/web-1": "Deployment/a/web" },
+          chips: [chip("ReplicaSet/a/web-1", box(150, 130, 24, 14))],
+        }),
+      ),
+    ).toContain("fold chip of ReplicaSet/a/web-1 is outside it");
+  });
+
+  it("finds an owner box's row outside its box", () => {
+    const owner: SceneItem = {
+      ...item("Deployment/a/web", box(20, 20, 170, 60)),
+      look: "box",
+      rows: [
+        {
+          id: "ReplicaSet/a/web-1",
+          box: box(28, 60, 154, 50),
+          name: "web-1",
+          sub: "",
+          title: "web-1",
+          status: "nominal",
+        },
+      ],
+    };
+    expect(sceneProblems(scene({ items: [owner] }))).toContain(
+      "row ReplicaSet/a/web-1 is outside Deployment/a/web",
+    );
+  });
+});

@@ -1,4 +1,11 @@
-import type { Box, Pt, Scene, SceneEdge } from "../scene";
+import {
+  type Box,
+  CIRCLE_R,
+  circleCentre,
+  type Pt,
+  type Scene,
+  type SceneEdge,
+} from "../scene";
 
 /**
  * The geometry rules of map layouts spec §5.7, ported from the board's smoke. Used by tests only:
@@ -25,6 +32,21 @@ function onEdge([x, y]: Pt, r: Box): boolean {
   return (
     (inY && (Math.abs(x - r.x) < e || Math.abs(x - r.x - r.w) < e)) ||
     (inX && (Math.abs(y - r.y) < e || Math.abs(y - r.y - r.h) < e))
+  );
+}
+
+/**
+ * Whether a route ends on `r`: on its border, or for a Grouped circle on its rim or under its
+ * name (the bottom of its box).
+ */
+function endsOn(p: Pt, r: Box, circle: boolean): boolean {
+  if (!circle) return onEdge(p, r);
+  const c = circleCentre(r);
+  if (Math.abs(Math.hypot(p[0] - c.x, p[1] - c.y) - CIRCLE_R) < 1.5)
+    return true;
+  const e = 1.2;
+  return (
+    Math.abs(p[1] - r.y - r.h) < e && p[0] >= r.x - e && p[0] <= r.x + r.w + e
   );
 }
 
@@ -99,6 +121,11 @@ export function sceneProblems(scene: Scene, extra: SceneEdge[] = []): string[] {
       if (!inside(r.box, t.box)) out.push(`row ${r.id} is outside ${t.key}`);
     }
   }
+  for (const it of parts.items) {
+    for (const r of it.rows ?? []) {
+      if (!inside(r.box, it.box)) out.push(`row ${r.id} is outside ${it.key}`);
+    }
+  }
 
   // 2. No overlaps.
   for (let i = 0; i < placed.length; i++) {
@@ -116,8 +143,12 @@ export function sceneProblems(scene: Scene, extra: SceneEdge[] = []): string[] {
     if (!o || !inside(s.box, o))
       out.push(`square ${s.id} is outside ${s.owner}`);
   }
+  // A chip is kept by its owner, by an owner box's row (aliased to the box) or by an Argo CD frame.
   for (const c of parts.chips) {
-    const o = owners.get(c.owner);
+    const o =
+      owners.get(c.owner) ??
+      owners.get(parts.alias[c.owner] ?? "") ??
+      frames.get(c.owner)?.box;
     if (!o || !inside(c.box, o))
       out.push(`fold chip of ${c.owner} is outside it`);
   }
@@ -131,6 +162,9 @@ export function sceneProblems(scene: Scene, extra: SceneEdge[] = []): string[] {
     if (o) drawn.set(s.id, o);
   }
   const ownerOf = new Map(parts.squares.map((s) => [s.id, s.owner]));
+  const circles = new Set(
+    parts.items.filter((it) => it.look === "circle").map((it) => it.key),
+  );
   const asRouted = (e: SceneEdge): Routed | null =>
     e.pts && e.ends
       ? { name: `edge ${e.key}`, style: e.style, pts: e.pts, ends: e.ends }
@@ -157,9 +191,10 @@ export function sceneProblems(scene: Scene, extra: SceneEdge[] = []): string[] {
       out.push(`${r.name} is not orthogonal`);
     }
     if (!ab) out.push(`${r.name} starts on nothing drawn (${a})`);
-    else if (!onEdge(r.pts[0], ab)) out.push(`${r.name} starts off ${a}`);
+    else if (!endsOn(r.pts[0], ab, circles.has(a)))
+      out.push(`${r.name} starts off ${a}`);
     if (!bb) out.push(`${r.name} ends on nothing drawn (${b})`);
-    else if (!onEdge(r.pts[r.pts.length - 1], bb))
+    else if (!endsOn(r.pts[r.pts.length - 1], bb, circles.has(b)))
       out.push(`${r.name} ends off ${b}`);
     const skip = new Set([a, b, ownerOf.get(a) ?? a, ownerOf.get(b) ?? b]);
     for (const p of placed) {

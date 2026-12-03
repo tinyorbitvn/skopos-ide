@@ -139,6 +139,8 @@ const ICON: Readonly<Record<ItemLook, number>> = {
   box: 20,
   row: 14,
   pods: 20,
+  circle: 24,
+  tab: 16,
 };
 const TEXT_X: Readonly<Record<ItemLook, number>> = {
   tile: 30,
@@ -146,6 +148,8 @@ const TEXT_X: Readonly<Record<ItemLook, number>> = {
   box: 34,
   row: 26,
   pods: 34,
+  circle: 0,
+  tab: 28,
 };
 
 export const ArchItem = memo(function ArchItem(props: {

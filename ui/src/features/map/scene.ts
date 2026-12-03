@@ -155,7 +155,8 @@ export const boxCentre = (b: Box): Point => ({
 
 /**
  * The frames of map layouts spec §5.1; Architecture uses `strip`, `card`, `section` and
- * `platform`, Lanes `strip`, `band`, `lane` and `platform`.
+ * `platform`, Lanes `strip`, `band`, `lane` and `platform`, Grouped `strip` (its cluster row),
+ * `section` (the row's groups), `namespace`, `platform` and `argo`.
  */
 export type FrameKind =
   | "namespace"
@@ -168,7 +169,13 @@ export type FrameKind =
   | "owner"
   | "argo";
 
-export type SectionId = "entry" | "workloads" | "config" | "storage";
+export type SectionId =
+  | "entry"
+  | "workloads"
+  | "config"
+  | "storage"
+  | "access"
+  | "policies";
 
 export interface SceneFrame {
   key: string;
@@ -182,12 +189,15 @@ export interface SceneFrame {
   /** The namespace of a card, a platform namespace's block or a section; "" for the others. */
   namespace: string;
   role: NamespaceRole | null;
-  /** A section's id, or a lane's (`entry`, `workloads`, `config`). */
+  /** A section's id, a lane's (`entry`, `workloads`, `config`), or a cluster row group's. */
   section: SectionId | null;
 }
 
-/** A namespace's header on a card, a band or a platform block, or the small label over a platform namespace's rows in a Lanes cell. */
-export type HeaderLook = "card" | "label";
+/**
+ * A namespace's header on a card, a band or a platform block, the small label over a platform
+ * namespace's rows in a Lanes cell, or the corner tab of a Grouped namespace frame.
+ */
+export type HeaderLook = "card" | "label" | "tab";
 
 /** The header cards, bands and platform blocks share (map layouts spec §5.5). */
 export interface SceneHeader {
@@ -212,8 +222,36 @@ export interface SceneHeader {
   menu: boolean;
 }
 
-/** How an item is drawn: an entry tile, an owner's box, a chip, a platform row, or the row of bare Pods. */
-export type ItemLook = "tile" | "box" | "chip" | "row" | "pods";
+/**
+ * How an item is drawn: an entry tile, an owner's box, a chip, a platform row, the row of bare
+ * Pods, Grouped's circle (its icon over a name of up to three lines), or an Argo CD frame's tab.
+ */
+export type ItemLook =
+  | "tile"
+  | "box"
+  | "chip"
+  | "row"
+  | "pods"
+  | "circle"
+  | "tab";
+
+/** A Grouped circle's radius: its centre sits this far below its box's top, in the middle. */
+export const CIRCLE_R = 22;
+export const circleCentre = (b: Box): Point => ({
+  x: b.x + b.w / 2,
+  y: b.y + CIRCLE_R,
+});
+
+/** A row of a Grouped owner box: an owned ReplicaSet or Job, over its own Pod squares (spec §8). */
+export interface SceneRow {
+  /** The ReplicaSet's or Job's node id; it aliases to the owner's item. */
+  id: string;
+  box: Box;
+  name: string;
+  sub: string;
+  title: string;
+  status: GraphStatus;
+}
 
 /** An object drawn as a rectangle with its icon and name. */
 export interface SceneItem {
@@ -230,6 +268,10 @@ export interface SceneItem {
   title: string;
   /** The side edges attach to: a chip in a left column takes the left. */
   side: "L" | "R";
+  /** A circle's name, a line each. */
+  lines?: string[];
+  /** A Grouped owner box's rows, one per owned ReplicaSet or Job. */
+  rows?: SceneRow[];
 }
 
 /** A Pod (or PersistentVolume) drawn as a small square in its owner's item (spec §5.1). */
@@ -243,6 +285,10 @@ export interface SceneSquare {
 
 /** A strip's fold chip: `+N` while folded, `Less` while open. */
 export interface SceneChip {
+  /**
+   * What it folds and the key its open state is kept by: an owner item, a Grouped owner box's
+   * row (a ReplicaSet or Job id, aliased to the box), or an Argo CD frame whose tab it folds.
+   */
   owner: string;
   box: Box;
   /** How many squares the fold hides. */
