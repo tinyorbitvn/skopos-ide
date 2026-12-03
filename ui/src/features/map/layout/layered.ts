@@ -1,7 +1,7 @@
 import type { GraphRel } from "../../../ipc/generated/GraphRel";
 import { type MapModel, nodeOf } from "../model";
 import { levelOf, SPINE, USE } from "./constants";
-import type { Positions } from "./grouped";
+import type { Positions } from "./geometry";
 
 const SELECTS: ReadonlySet<GraphRel> = new Set(["selects"]);
 const ROUTES: ReadonlySet<GraphRel> = new Set(["routes"]);

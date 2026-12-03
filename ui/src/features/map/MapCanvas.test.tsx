@@ -16,12 +16,25 @@ import {
   argoTwo,
   bigOwner,
   defaultCluster,
+  denseBand,
   IDS,
   manyNamespaces,
+  rbacMissing,
 } from "./layout/architectureFixtures";
+import { groupedScene, routeGrouped } from "./layout/groupedEdges";
 import { MapCanvas, type MapCanvasProps, resetMovedForTest } from "./MapCanvas";
 import { buildModel } from "./model";
 import type { LayoutName } from "./scene";
+
+// Pass-through spies: how often Grouped is laid out, and whether its moved scene is nudged.
+vi.mock("./layout/groupedEdges", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./layout/groupedEdges")>();
+  return {
+    ...real,
+    routeGrouped: vi.fn(real.routeGrouped),
+    groupedScene: vi.fn(real.groupedScene),
+  };
+});
 
 function demoModel() {
   const { nodes, edges } = demoGraph();
@@ -102,7 +115,8 @@ describe("MapCanvas", () => {
         .getAllByTestId("map-namespace")
         .map((el) => el.getAttribute("data-namespace")),
     ).toEqual(["edge", "jobs", "shop"]);
-    expect(edges()).toContain(`${DEMO.service} selects ${DEMO.replicaSet}`);
+    // A Service that selects every Pod of an owner points at the owner's box.
+    expect(edges()).toContain(`${DEMO.service} selects ${DEMO.deployment}`);
     expect(edges().some((e) => e.includes(" owns "))).toBe(false);
   });
 
@@ -152,25 +166,25 @@ describe("MapCanvas", () => {
     }
   });
 
-  it("draws the Cluster-wide access box like a namespace box, with the c-role icon", () => {
+  it("puts the ClusterRoleBinding and its ClusterRole in the cluster row's Cluster-wide access group", () => {
     const { nodes, edges: links } = rbacGraph();
     const model = buildModel(nodes, links);
-    const first = draw({ model });
-    const box = screen.getByTestId("map-access");
-    expect(box.getAttribute("class")?.split(" ")).toContain("boxAccess");
-    expect(box.getAttribute("data-box")).toBe("access");
-    expect(box.querySelector("svg")?.getAttribute("data-icon")).toBe("c-role");
-    expect(box.textContent).toBe(
-      "Cluster-wide accessClusterRoleBindings and ClusterRoles",
+    draw({ model });
+    const group = screen
+      .getAllByTestId("map-section")
+      .find((s) => s.getAttribute("data-section") === "access") as Element;
+    expect(group.textContent).toBe("Cluster-wide access");
+    const [gx, gy, gw, gh] = ["x", "y", "width", "height"].map((a) =>
+      Number(group.querySelector(":scope > rect")?.getAttribute(a)),
     );
-    expect(
-      screen
-        .getAllByTestId("map-namespace")
-        .map((el) => el.getAttribute("data-namespace")),
-    ).toEqual(["edge", "jobs", "shop"]);
-    first.unmount();
-    draw({ model, layout: "layered", memoryKey: "c1|cluster|layered" });
+    for (const id of [RBAC.clusterBinding, RBAC.clusterRole]) {
+      const [cx, cy] = ["cx", "cy"].map((a) =>
+        Number(node(id).querySelector(":scope > circle")?.getAttribute(a)),
+      );
+      expect(cx > gx && cx < gx + gw && cy > gy && cy < gy + gh, id).toBe(true);
+    }
     expect(screen.queryByTestId("map-access")).toBeNull();
+    expect(document.querySelector("[data-box]")).toBeNull();
   });
 
   it("dims the nodes the search does not match", () => {
@@ -385,7 +399,7 @@ describe("MapCanvas", () => {
   });
 
   it("compact: fits the width at most 100%, is as tall as the drawing, with no controls", () => {
-    draw({ compact: true, page: "object", flow: "v", focusId: DEMO.podA });
+    draw({ compact: true, page: "object", focusId: DEMO.podA });
     expect(screen.queryByTestId("map-zoom-in")).toBeNull();
     expect(screen.queryByTestId("map-fit")).toBeNull();
     expect(screen.queryByTestId("map-legend-toggle")).toBeNull();
@@ -407,11 +421,15 @@ describe("MapCanvas", () => {
   });
 
   it("compact: a click selects, but drags, the wheel and zoom keys do nothing", () => {
-    const { props } = draw({ compact: true, page: "object", flow: "v" });
+    const { props } = draw({ compact: true, page: "object" });
     const canvas = screen.getByTestId("map-canvas");
     const world = () =>
       canvas.querySelector("svg > g")?.getAttribute("transform");
-    const before = node(DEMO.podA).getAttribute("transform");
+    // Grouped draws a Pod as a square in its owner's box.
+    const at = () =>
+      `${node(DEMO.podA).getAttribute("x")} ${node(DEMO.podA).getAttribute("y")}`;
+    const before = at();
+    expect(before).toMatch(/^-?[\d.]+ -?[\d.]+$/);
     const view = world();
     fireEvent.pointerDown(node(DEMO.podA), {
       button: 0,
@@ -425,14 +443,14 @@ describe("MapCanvas", () => {
     fireEvent.pointerUp(window);
     fireEvent.wheel(canvas, { deltaY: -200 });
     fireEvent.keyDown(canvas, { key: "+" });
-    expect(node(DEMO.podA).getAttribute("transform")).toBe(before);
+    expect(at()).toBe(before);
     expect(world()).toBe(view);
     fireEvent.click(node(DEMO.podA));
     expect(props.onSelect).toHaveBeenCalledWith(DEMO.podA);
   });
 
   it("shows the legend on demand", () => {
-    draw();
+    draw({ layout: "layered", memoryKey: "c1|cluster|layered" });
     expect(screen.queryByTestId("map-legend")).toBeNull();
     const toggle = screen.getByTestId("map-legend-toggle");
     expect(toggle.getAttribute("aria-label")).toBe("Show or hide the legend");
@@ -558,13 +576,13 @@ describe("MapCanvas", () => {
     draw({
       model,
       ids: model.nodes.map((n) => n.id),
-      memoryKey: "c1|cluster|grouped|b",
+      layout: "layered",
+      memoryKey: "c1|cluster|layered",
     });
     fireEvent.click(screen.getByTestId("map-legend-toggle"));
     const line = screen.getByTestId("map-legend-bridge");
     expect(line.textContent).toBe("Through a hidden kind (hover for which)");
     expect(line.querySelector(".key-bridge")).not.toBeNull();
-    // Grouped draws the bridged owns edges as branches in the owner's box.
     expect(edges()).toContain(`${DEMO.deployment} owns ${DEMO.podA}`);
   });
 });
@@ -575,7 +593,11 @@ describe("the selection's halo", () => {
     Number(el?.getAttribute(name));
 
   it("rings a selected node outside its line and follows the selection", () => {
-    const { rerender, props } = draw({ selected: DEMO.podB });
+    const { rerender, props } = draw({
+      layout: "layered",
+      memoryKey: "c1|cluster|layered",
+      selected: DEMO.podB,
+    });
     expect(halos().map((h) => h.getAttribute("data-for"))).toEqual([DEMO.podB]);
     const halo = halos()[0];
     expect(halo.getAttribute("transform")).toBe(
@@ -636,8 +658,11 @@ describe("the selection's halo", () => {
     expect(css).toMatch(
       /@media \(prefers-reduced-motion: reduce\) \{\s*\.halo \{\s*animation: none;/,
     );
-    const line = cssRules(css).find(
-      (r) => r.selector === ".box.selected > rect",
+    const line = cssRules(css).find((r) =>
+      r.selector
+        .split(",")
+        .map((s) => s.trim())
+        .includes(".archItem.selected > rect"),
     );
     expect(line?.decls).toContainEqual(["stroke-width", "2.5"]);
   });
@@ -714,6 +739,504 @@ describe("the path", () => {
     fireEvent.pointerLeave(screen.getByTestId("map-canvas"));
     expect(offPath(node(DEMO.jobPod))).toBe(false);
     expect(offPath(node(DEMO.podB))).toBe(true);
+  });
+});
+
+describe("MapCanvas in Grouped", () => {
+  function drawGrouped(f: ArchFixture, over: Partial<MapCanvasProps> = {}) {
+    return draw({
+      model: buildModel(f.nodes, f.edges),
+      ids: f.nodes.map((n) => n.id),
+      namespaces: f.namespaces,
+      missing: f.missing,
+      ...over,
+    });
+  }
+  const world = () =>
+    (
+      screen
+        .getByTestId("map-canvas")
+        .querySelector("svg > g")
+        ?.getAttribute("transform") ?? ""
+    )
+      .match(/-?[\d.]+/g)
+      ?.map(Number) ?? [];
+  const at = (key: string) =>
+    document.querySelector(`[data-key="${key}"]`) as Element;
+  /** A drawn shape's box: a rect's, or a circle's centre and radius. */
+  const rectOf = (el: Element | null) =>
+    ["x", "y", "width", "height"].map((a) => Number(el?.getAttribute(a)));
+  const ringOf = (id: string) =>
+    ["cx", "cy", "r"].map((a) =>
+      Number(node(id).querySelector(":scope > circle")?.getAttribute(a)),
+    );
+  const ownRect = (el: Element) => el.querySelector(":scope > rect");
+  const holds = (outer: Element | null, inner: Element | null) => {
+    const [ox, oy, ow, oh] = rectOf(outer);
+    const [ix, iy, iw, ih] = rectOf(inner);
+    return ix >= ox && iy >= oy && ix + iw <= ox + ow && iy + ih <= oy + oh;
+  };
+  const drag = (el: Element, dx: number, dy: number) => {
+    fireEvent.pointerDown(el, { button: 0, clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(window, { clientX: 100 + dx, clientY: 100 + dy });
+    fireEvent.pointerUp(window);
+  };
+  const ARGO_FRAME = `argo:${IDS.app}`;
+
+  it("draws the cluster row, namespace frames, the Argo CD frame, circles, owner rows and squares with their test ids", () => {
+    drawGrouped(defaultCluster());
+    expect(screen.getByTestId("map-strip")).toBeTruthy();
+    const groups = screen.getAllByTestId("map-section");
+    expect(groups.map((s) => s.getAttribute("data-section"))).toEqual([
+      "entry",
+      "storage",
+      "access",
+    ]);
+    expect(groups.map((s) => s.textContent)).toEqual([
+      "Entry",
+      "Storage",
+      "Cluster-wide access",
+    ]);
+    expect(
+      screen
+        .getAllByTestId("map-namespace")
+        .map((s) => [
+          s.getAttribute("data-namespace"),
+          s.getAttribute("data-role"),
+        ]),
+    ).toEqual(
+      expect.arrayContaining([
+        ["shop", "application"],
+        ["argocd", "platform"],
+        ["ingress-nginx", "platform"],
+      ]),
+    );
+    expect(screen.getByTestId("map-platform")).toBeTruthy();
+    // The Application frames its namespace; the frame is not a node, its tab is.
+    const argo = screen.getByTestId("map-argo-frame");
+    expect(argo.getAttribute("data-apps")).toBe(IDS.app);
+    expect(argo.hasAttribute("data-id")).toBe(false);
+    expect(holds(ownRect(argo), ownRect(at("ns:shop")))).toBe(true);
+    expect(node(IDS.app).getAttribute("data-kind")).toBe("Application");
+    expect(node(IDS.app).textContent).toContain("shop");
+    expect(holds(ownRect(argo), ownRect(node(IDS.app)))).toBe(true);
+    // A namespace's header is its frame's corner tab, with the Argo CD badge.
+    const head = at("head:shop");
+    expect(head.textContent).toContain("shop");
+    expect(head.textContent).toContain("Argo CD · shop");
+    expect(holds(ownRect(at("ns:shop")), ownRect(head))).toBe(true);
+    // A circle: its ring, the kind icon in it, and its name under it.
+    const service = node(IDS.service);
+    expect(service.getAttribute("data-kind")).toBe("Service");
+    expect(service.getAttribute("data-status")).toBe("nominal");
+    const [cx, cy, r] = ringOf(IDS.service);
+    expect(r).toBe(22);
+    expect(
+      service.querySelector(":scope > circle")?.classList.contains("nominal"),
+    ).toBe(true);
+    const icon = service.querySelector("svg");
+    expect(Number(icon?.getAttribute("x")) + 12).toBe(cx);
+    expect(Number(icon?.getAttribute("y")) + 12).toBe(cy);
+    const lines = [...service.querySelectorAll(":scope > text")];
+    expect(lines.map((t) => t.textContent)).toEqual(["web"]);
+    expect(Number(lines[0].getAttribute("y"))).toBeGreaterThan(cy + r);
+    expect(service.querySelector("title")?.textContent).toBe(
+      "Service web, Healthy",
+    );
+    // An owner box holds a row per ReplicaSet, which is a node of its own, and its Pods.
+    const box = ownRect(node(IDS.web));
+    const row = node(IDS.webRs);
+    expect(row.getAttribute("data-kind")).toBe("ReplicaSet");
+    expect(row.getAttribute("aria-selected")).toBe("false");
+    expect(holds(box, ownRect(row))).toBe(true);
+    expect(holds(box, node(IDS.podA))).toBe(true);
+    expect(node(IDS.podB).getAttribute("data-status")).toBe("critical");
+    expect(node(IDS.podA).getAttribute("data-kind")).toBe("Pod");
+    // A StorageClass's PersistentVolumes are squares of their own kind.
+    expect(node(IDS.pv0).tagName).toBe("rect");
+    expect(node(IDS.pv0).getAttribute("data-kind")).toBe("PersistentVolume");
+  });
+
+  it("paints the Platform frame, then Argo CD frames, then the namespace frames they hold", () => {
+    drawGrouped(defaultCluster());
+    const under = (a: string, b: string) =>
+      (at(a).compareDocumentPosition(at(b)) &
+        Node.DOCUMENT_POSITION_FOLLOWING) !==
+      0;
+    expect(under("platform", ARGO_FRAME)).toBe(true);
+    expect(under(ARGO_FRAME, "ns:shop")).toBe(true);
+    expect(under("platform", "ns:argocd")).toBe(true);
+    expect(under("strip:cluster", "group:entry")).toBe(true);
+  });
+
+  it("draws a cluster row group's note when its kinds are not visible", () => {
+    drawGrouped(rbacMissing());
+    const access = screen
+      .getAllByTestId("map-section")
+      .find((s) => s.getAttribute("data-section") === "access");
+    expect(access?.textContent).toBe(
+      "Cluster-wide accessNot visible to this account",
+    );
+  });
+
+  it("frames several Applications of one namespace with a chip each", () => {
+    drawGrouped(argoTwo());
+    const argo = screen.getByTestId("map-argo-frame");
+    const apps = (argo.getAttribute("data-apps") ?? "").split(" ");
+    expect(apps).toHaveLength(2);
+    expect(apps).toContain(IDS.app);
+    for (const id of apps) {
+      expect(node(id).getAttribute("data-kind")).toBe("Application");
+      expect(node(id).classList.contains("look-chip")).toBe(true);
+    }
+  });
+
+  it("selects a circle, an owner row, a square and the Argo CD tab on click, never a frame", () => {
+    const { props } = drawGrouped(defaultCluster());
+    for (const id of [IDS.service, IDS.webRs, IDS.podA, IDS.app]) {
+      fireEvent.click(node(id));
+      expect(props.onSelect).toHaveBeenLastCalledWith(id);
+    }
+    vi.mocked(props.onSelect).mockClear();
+    fireEvent.click(ownRect(screen.getByTestId("map-argo-frame")) as Element);
+    fireEvent.click(ownRect(at("ns:shop")) as Element);
+    fireEvent.click(ownRect(at("head:shop")) as Element);
+    expect(props.onSelect).not.toHaveBeenCalled();
+  });
+
+  it("marks a selected owner row alone, with its halo around the row", () => {
+    drawGrouped(defaultCluster(), { selected: IDS.webRs });
+    expect(node(IDS.webRs).getAttribute("aria-selected")).toBe("true");
+    expect(node(IDS.webRs).classList.contains("selected")).toBe(true);
+    expect(node(IDS.web).getAttribute("aria-selected")).toBe("false");
+    const halos = screen.getAllByTestId("map-halo");
+    expect(halos.map((h) => h.getAttribute("data-for"))).toEqual([IDS.webRs]);
+    const [x, y, w, h] = rectOf(ownRect(node(IDS.webRs)));
+    expect(rectOf(halos[0].querySelector("rect"))).toEqual([
+      x - 4.25,
+      y - 4.25,
+      w + 8.5,
+      h + 8.5,
+    ]);
+  });
+
+  it("rings a selected circle with a round halo outside its line", () => {
+    drawGrouped(defaultCluster(), { selected: IDS.service });
+    const halo = screen.getByTestId("map-halo").querySelector("circle");
+    const [cx, cy, r] = ringOf(IDS.service);
+    expect(["cx", "cy", "r"].map((a) => Number(halo?.getAttribute(a)))).toEqual(
+      [cx, cy, r + 4.25],
+    );
+  });
+
+  it("moves an owner box with its rows and Pods by the drag's offset, and nothing else", () => {
+    drawGrouped(defaultCluster());
+    const k = world()[2];
+    const box = rectOf(ownRect(node(IDS.web)));
+    const row = rectOf(ownRect(node(IDS.webRs)));
+    const pod = rectOf(node(IDS.podA));
+    const service = ringOf(IDS.service);
+    drag(node(IDS.web), 60, 30);
+    const moved = (before: number[], after: number[]) => {
+      expect(after[0]).toBeCloseTo(before[0] + 60 / k, 3);
+      expect(after[1]).toBeCloseTo(before[1] + 30 / k, 3);
+    };
+    moved(box, rectOf(ownRect(node(IDS.web))));
+    moved(row, rectOf(ownRect(node(IDS.webRs))));
+    moved(pod, rectOf(node(IDS.podA)));
+    expect(ringOf(IDS.service)).toEqual(service);
+    // A Pod's square and a row move their box too, from where it is now.
+    const now = rectOf(ownRect(node(IDS.web)));
+    drag(node(IDS.podB), -20, 0);
+    expect(rectOf(ownRect(node(IDS.web)))[0]).toBeCloseTo(now[0] - 20 / k, 3);
+    drag(node(IDS.webRs), 0, 10);
+    expect(rectOf(ownRect(node(IDS.web)))[1]).toBeCloseTo(now[1] + 10 / k, 3);
+  });
+
+  it("moves a namespace frame with what it holds by its header, and its Argo CD frame grows around it", () => {
+    drawGrouped(defaultCluster());
+    const k = world()[2];
+    const frame = rectOf(ownRect(at("ns:shop")));
+    const service = ringOf(IDS.service);
+    const lb = ringOf(IDS.lb);
+    drag(at("head:shop"), 80, 40);
+    const now = rectOf(ownRect(at("ns:shop")));
+    expect(now[0]).toBeCloseTo(frame[0] + 80 / k, 3);
+    expect(now[1]).toBeCloseTo(frame[1] + 40 / k, 3);
+    expect(ringOf(IDS.service)[0]).toBeCloseTo(service[0] + 80 / k, 3);
+    expect(ringOf(IDS.lb)).toEqual(lb);
+    expect(holds(ownRect(at(ARGO_FRAME)), ownRect(at("ns:shop")))).toBe(true);
+  });
+
+  it("moves a cluster row group and an Argo CD frame by their own frames", () => {
+    drawGrouped(defaultCluster());
+    const k = world()[2];
+    const lb = ringOf(IDS.lb);
+    drag(ownRect(at("group:entry")) as Element, 30, 0);
+    expect(ringOf(IDS.lb)[0]).toBeCloseTo(lb[0] + 30 / k, 3);
+    const tab = rectOf(ownRect(node(IDS.app)));
+    const frame = rectOf(ownRect(at("ns:shop")));
+    drag(node(IDS.app), 0, 50);
+    expect(rectOf(ownRect(node(IDS.app)))[1]).toBeCloseTo(tab[1] + 50 / k, 3);
+    expect(rectOf(ownRect(at("ns:shop")))[1]).toBeCloseTo(frame[1] + 50 / k, 3);
+  });
+
+  it("pans from the cluster strip, the Platform frame and empty space", () => {
+    drawGrouped(defaultCluster());
+    const web = rectOf(ownRect(node(IDS.web)));
+    const lb = ringOf(IDS.lb);
+    for (const el of [
+      ownRect(screen.getByTestId("map-strip")) as Element,
+      ownRect(screen.getByTestId("map-platform")) as Element,
+      screen.getByTestId("map-canvas"),
+    ]) {
+      const [tx, ty] = world();
+      drag(el, 40, 20);
+      expect(world()[0]).toBeCloseTo(tx + 40, 3);
+      expect(world()[1]).toBeCloseTo(ty + 20, 3);
+    }
+    expect(rectOf(ownRect(node(IDS.web)))).toEqual(web);
+    expect(ringOf(IDS.lb)).toEqual(lb);
+  });
+
+  it("keeps a moved unit after a new snapshot, until Reset layout", () => {
+    const f = defaultCluster();
+    const { rerender, props } = drawGrouped(f);
+    const before = rectOf(ownRect(node(IDS.web)));
+    drag(node(IDS.web), 60, 30);
+    const after = rectOf(ownRect(node(IDS.web)));
+    expect(after).not.toEqual(before);
+    rerender(<MapCanvas {...props} model={buildModel(f.nodes, f.edges)} />);
+    expect(rectOf(ownRect(node(IDS.web)))).toEqual(after);
+    rerender(
+      <MapCanvas
+        {...props}
+        model={buildModel(f.nodes, f.edges)}
+        resetSignal={1}
+      />,
+    );
+    expect(rectOf(ownRect(node(IDS.web)))).toEqual(before);
+  });
+
+  it("does not select what a drag moved, and the drawer never drags", () => {
+    const first = drawGrouped(defaultCluster());
+    drag(node(IDS.web), 60, 30);
+    fireEvent.click(node(IDS.web));
+    expect(first.props.onSelect).not.toHaveBeenCalled();
+    first.unmount();
+    const { props } = drawGrouped(defaultCluster(), { compact: true });
+    const box = rectOf(ownRect(node(IDS.web)));
+    const view = world();
+    drag(node(IDS.web), 60, 30);
+    drag(screen.getByTestId("map-canvas"), 60, 30);
+    expect(rectOf(ownRect(node(IDS.web)))).toEqual(box);
+    expect(world()).toEqual(view);
+    fireEvent.click(node(IDS.web));
+    expect(props.onSelect).toHaveBeenCalledWith(IDS.web);
+  });
+
+  /** Drag frames run when the test says, as `requestAnimationFrame` would run them. */
+  function heldFrames() {
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) =>
+      frames.push(cb),
+    );
+    return {
+      move(x: number, y: number) {
+        fireEvent.pointerMove(window, { clientX: x, clientY: y });
+        act(() => frames.shift()?.(0));
+      },
+    };
+  }
+
+  it("lays the scene out and routes it once, not on each frame of a drag", () => {
+    const route = vi.mocked(routeGrouped);
+    const frames = heldFrames();
+    drawGrouped(defaultCluster());
+    const calls = route.mock.calls.length;
+    const box = rectOf(ownRect(node(IDS.web)));
+    fireEvent.pointerDown(node(IDS.web), {
+      button: 0,
+      clientX: 100,
+      clientY: 100,
+    });
+    for (const x of [120, 140, 160]) {
+      frames.move(x, 100);
+      expect(rectOf(ownRect(node(IDS.web)))[0]).toBeGreaterThan(box[0]);
+    }
+    fireEvent.pointerUp(window);
+    fireEvent.click(node(IDS.service));
+    expect(route.mock.calls.length).toBe(calls);
+  });
+
+  it("reaches each owner row with the arrow keys, and leaves a row from its own centre", () => {
+    const f = defaultCluster();
+    const view = drawGrouped(f);
+    const onSelect = vi.mocked(view.props.onSelect);
+    const canvas = screen.getByTestId("map-canvas");
+    const reached = new Set<string>();
+    for (const n of f.nodes) {
+      view.rerender(<MapCanvas {...view.props} selected={n.id} />);
+      for (const key of ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]) {
+        onSelect.mockClear();
+        fireEvent.keyDown(canvas, { key });
+        const to = onSelect.mock.lastCall?.[0];
+        if (typeof to === "string") reached.add(to);
+      }
+    }
+    expect(reached).toContain(IDS.webRs);
+    expect(reached).toContain(IDS.ctrlRs);
+    // From the row, up is its owner's header, not a step off the box's centre.
+    view.rerender(<MapCanvas {...view.props} selected={IDS.webRs} />);
+    onSelect.mockClear();
+    fireEvent.keyDown(canvas, { key: "ArrowUp" });
+    expect(onSelect).toHaveBeenLastCalledWith(IDS.web);
+  });
+
+  it("routes again when what may fold or a status changes, not on a selection, a search or the same graph again", () => {
+    const route = vi.mocked(routeGrouped);
+    const f = defaultCluster();
+    const view = drawGrouped(f);
+    const again = (over: Partial<MapCanvasProps>) =>
+      view.rerender(<MapCanvas {...view.props} {...over} />);
+    const fresh = (nodes = f.nodes) => ({
+      model: buildModel(nodes, f.edges),
+      ids: nodes.map((n) => n.id),
+    });
+    const start = route.mock.calls.length;
+    again({ selected: IDS.service });
+    again({ selected: IDS.web });
+    again({ selected: IDS.web, search: "config" });
+    again({ selected: IDS.web, search: "web-con" });
+    again({ ...fresh(), selected: IDS.web, search: "web-con" });
+    again({ ...fresh(), selected: null });
+    expect(route.mock.calls.length).toBe(start);
+    // A selected Pod and a Pod the search finds never fold.
+    again({ ...fresh(), selected: IDS.podA });
+    expect(route.mock.calls.length).toBe(start + 1);
+    again({ ...fresh(), selected: IDS.podA, search: "web-7d9-b" });
+    expect(route.mock.calls.length).toBe(start + 2);
+    const sick = f.nodes.map((n) =>
+      n.id === IDS.db ? { ...n, status: "critical" as const } : n,
+    );
+    again({ ...fresh(sick), selected: IDS.podA, search: "web-7d9-b" });
+    expect(route.mock.calls.length).toBe(start + 3);
+    // A new status text under the same status is drawn too.
+    const counted = sick.map((n) =>
+      n.id === IDS.web ? { ...n, statusText: "3 of 4 available" } : n,
+    );
+    again({ ...fresh(counted), selected: IDS.podA, search: "web-7d9-b" });
+    expect(route.mock.calls.length).toBe(start + 4);
+    expect(document.body.textContent).toContain("3 of 4 available");
+  });
+
+  it("leaves the nudge out while a drag moves a scene of more than 200 rest edges, and nudges on pointer up", () => {
+    const scene = vi.mocked(groupedScene);
+    const frames = heldFrames();
+    const nudges = (from: number) =>
+      scene.mock.calls.slice(from).map((c) => c[3]);
+    const owner = "Deployment/shop/app-00";
+    const run = (n: number) => {
+      const view = drawGrouped(denseBand(n));
+      const start = scene.mock.calls.length;
+      fireEvent.pointerDown(node(owner), {
+        button: 0,
+        clientX: 100,
+        clientY: 100,
+      });
+      frames.move(140, 100);
+      frames.move(160, 120);
+      const during = nudges(start);
+      const mid = scene.mock.calls.length;
+      fireEvent.pointerUp(window);
+      const after = nudges(mid);
+      view.unmount();
+      return { during, after };
+    };
+    // 51 owners hold 204 rest edges; 50 hold 200.
+    const big = run(51);
+    expect(big.during.length).toBeGreaterThan(0);
+    expect(big.during.every((n) => n === false)).toBe(true);
+    expect(big.after.at(-1)).toBe(true);
+    const small = run(50);
+    expect(small.during.length).toBeGreaterThan(0);
+    expect([...small.during, ...small.after].every((n) => n === true)).toBe(
+      true,
+    );
+  });
+
+  it("starts at the top, fitted to the width, in the drawer too, and 0 fits again", () => {
+    const first = drawGrouped(defaultCluster(), { flow: "v" });
+    const [, ty, k] = world();
+    expect(k).toBeLessThanOrEqual(1);
+    // The cluster row's top (y = 0) sits FIT_PAD below the canvas's top.
+    expect(ty).toBeCloseTo(24, 3);
+    fireEvent.click(screen.getByTestId("map-zoom-in"));
+    fireEvent.keyDown(screen.getByTestId("map-canvas"), { key: "0" });
+    expect(world()[1]).toBeCloseTo(24, 3);
+    expect(world()[2]).toBe(k);
+    first.unmount();
+    drawGrouped(defaultCluster(), { compact: true });
+    expect(world()[1]).toBeCloseTo(24, 3);
+    expect(world()[2]).toBe(k);
+  });
+
+  it("names the cluster row in the legend", () => {
+    const first = drawGrouped(defaultCluster());
+    fireEvent.click(screen.getByTestId("map-legend-toggle"));
+    const legend = within(screen.getByTestId("map-legend"));
+    const line = legend.getByText(
+      "Cluster row: load balancers, classes, storage, cluster-wide access",
+    );
+    expect(line.querySelector(".key-cluster")).not.toBeNull();
+    expect(
+      legend.queryByText("Outside the cluster (load balancers)"),
+    ).toBeNull();
+    expect(legend.getByText("Box holds what it owns")).toBeTruthy();
+    first.unmount();
+    draw({ layout: "layered", memoryKey: "c1|cluster|layered" });
+    fireEvent.click(screen.getByTestId("map-legend-toggle"));
+    expect(
+      within(screen.getByTestId("map-legend")).queryByText(
+        "Cluster row: load balancers, classes, storage, cluster-wide access",
+      ),
+    ).toBeNull();
+  });
+
+  it("offers the namespace actions on each namespace tab, but not in the drawer", () => {
+    const namespaceMenu = {
+      lists: { platform: [], application: [] },
+      act: vi.fn(),
+    };
+    const first = drawGrouped(defaultCluster(), { namespaceMenu });
+    expect(
+      screen
+        .getAllByTestId("map-namespace-menu")
+        .map((m) => m.getAttribute("data-namespace")),
+    ).toEqual(expect.arrayContaining(["shop", "argocd", "ingress-nginx"]));
+    first.unmount();
+    drawGrouped(defaultCluster(), { namespaceMenu, compact: true });
+    expect(screen.queryByTestId("map-namespace-menu")).toBeNull();
+  });
+
+  it("folds a big row's Pods into a chip that opens and closes, in the drawer too", () => {
+    for (const compact of [false, true]) {
+      const view = drawGrouped(bigOwner(120, 3), { compact });
+      const squares = () =>
+        screen
+          .getAllByTestId("map-node")
+          .filter((el) => el.getAttribute("data-kind") === "Pod");
+      const folded = squares().length;
+      expect(folded).toBeLessThan(120);
+      const chip = screen.getByTestId("map-pod-fold");
+      expect(chip.getAttribute("data-owner")).toBe("ReplicaSet/load/api-6c");
+      expect(chip.getAttribute("aria-label")).toBe(`Show ${120 - folded} more`);
+      fireEvent.click(chip);
+      expect(squares()).toHaveLength(120);
+      fireEvent.click(screen.getByTestId("map-pod-fold"));
+      expect(squares()).toHaveLength(folded);
+      view.unmount();
+    }
   });
 });
 

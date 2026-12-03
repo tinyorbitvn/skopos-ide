@@ -1,6 +1,6 @@
 import { type MapModel, nodeOf } from "../model";
+import type { Positions } from "./geometry";
 import { labelHalf } from "./geometry";
-import type { Positions } from "./grouped";
 
 /** The number of steps every Force layout runs. */
 export const FORCE_STEPS = 420;

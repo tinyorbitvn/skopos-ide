@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FIT, fitText, textW } from "./text";
+import { FIT, fitText, textW, wrapText } from "./text";
 
 describe("text widths", () => {
   it("reads Manrope advance widths at weight 500 and 600", () => {
@@ -30,5 +30,44 @@ describe("text widths", () => {
       12,
     );
     expect(cut).toBe("ingress…");
+  });
+});
+
+describe("wrapText", () => {
+  const room = 72;
+  const fits = (line: string) => textW(line, 12) <= room * FIT;
+
+  it("keeps a short name on one line", () => {
+    expect(wrapText("web", room, 12, false, 3)).toEqual(["web"]);
+  });
+
+  it("breaks after a hyphen, a dot or a space, never inside a part that fits", () => {
+    const lines = wrapText("ingress-nginx-controller", room, 12, false, 3);
+    expect(lines.join("")).toBe("ingress-nginx-controller");
+    expect(lines.length).toBeGreaterThan(1);
+    for (const l of lines) expect(fits(l)).toBe(true);
+    expect(lines[0].endsWith("-")).toBe(true);
+    expect(wrapText("a.example.com", 80, 12, false, 3)).toEqual([
+      "a.example.",
+      "com",
+    ]);
+    expect(wrapText("web data store", 60, 12, false, 3)).toEqual([
+      "web data",
+      "store",
+    ]);
+  });
+
+  it("cuts a part longer than a line by characters", () => {
+    const lines = wrapText("x".repeat(20), room, 12, false, 3);
+    expect(lines.join("")).toBe("x".repeat(20));
+    for (const l of lines) expect(fits(l)).toBe(true);
+  });
+
+  it("ends the last line in … when the name needs more lines than it may take", () => {
+    const long = `ns-${"x".repeat(60)}`;
+    const lines = wrapText(long, room, 12, false, 3);
+    expect(lines).toHaveLength(3);
+    expect(lines[2].endsWith("…")).toBe(true);
+    for (const l of lines) expect(fits(l)).toBe(true);
   });
 });

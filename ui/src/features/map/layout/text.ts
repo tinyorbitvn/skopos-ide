@@ -61,3 +61,42 @@ export function fitText(
   }
   return `${out.trimEnd()}…`;
 }
+
+/**
+ * `text` on lines that fit `room`, broken after a space, a hyphen or a dot; a part wider than a
+ * line breaks between characters. Past `max` lines the last one ends in `…`. Ported from the
+ * board's `mcLines`, which counts the lines a Grouped circle's name takes.
+ */
+export function wrapText(
+  text: string,
+  room: number,
+  px: number,
+  bold: boolean,
+  max: number,
+): string[] {
+  const limit = room * FIT;
+  const width = (s: string) => textW(s.trimEnd(), px, bold);
+  const raw: string[] = [];
+  let cur = "";
+  for (const part of text.split(/(?<=[ .-])/)) {
+    if (cur !== "" && width(cur + part) > limit) {
+      raw.push(cur);
+      cur = "";
+    }
+    if (width(part) <= limit) {
+      cur += part;
+      continue;
+    }
+    for (const ch of part) {
+      if (cur !== "" && width(cur + ch) > limit) {
+        raw.push(cur);
+        cur = "";
+      }
+      cur += ch;
+    }
+  }
+  if (cur !== "") raw.push(cur);
+  if (raw.length <= max) return raw.map((l) => l.trimEnd());
+  const last = fitText(raw.slice(max - 1).join(""), room, px, bold);
+  return [...raw.slice(0, max - 1).map((l) => l.trimEnd()), last];
+}

@@ -47,13 +47,18 @@ export function columnsFor(width: number | null): number {
   );
 }
 
-const SECTIONS: readonly SectionId[] = [
+/** A card's sections; the cluster row's groups are Grouped's. */
+type CardSection = Extract<
+  SectionId,
+  "entry" | "workloads" | "config" | "storage"
+>;
+const SECTIONS: readonly CardSection[] = [
   "entry",
   "workloads",
   "config",
   "storage",
 ];
-const SECTION_LABEL: Readonly<Record<SectionId, string>> = {
+const SECTION_LABEL: Readonly<Record<CardSection, string>> = {
   entry: "Entry",
   workloads: "Workloads",
   config: "Config and access",
@@ -129,7 +134,7 @@ export function layoutArchitecture(input: ArchInput): ArchLayout {
     const cw = (iw - GAP) / 2;
     const placedHpa = new Set<string>();
     const fill: Record<
-      SectionId,
+      CardSection,
       ((top: number, frame: string) => number) | null
     > = {
       entry:

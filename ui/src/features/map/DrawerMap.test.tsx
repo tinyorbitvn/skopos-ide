@@ -96,6 +96,24 @@ describe("DrawerMap", () => {
     expect(node(DEMO.service).getAttribute("aria-selected")).toBe("true");
   });
 
+  it("draws Grouped with the snapshot's namespace roles", async () => {
+    await show("Deployment", "shop", "web");
+    const snapshot = demoSnapshot();
+    await g.send({
+      ...snapshot,
+      namespaces: snapshot.namespaces.map((n) =>
+        n.namespace === "shop"
+          ? { ...n, role: "platform", platformBy: "builtIn" }
+          : n,
+      ),
+    });
+    expect(screen.getByTestId("map-platform")).toBeTruthy();
+    const shop = document.querySelector(
+      '[data-testid="map-namespace"][data-namespace="shop"]',
+    );
+    expect(shop?.getAttribute("data-role")).toBe("platform");
+  });
+
   it("says when the object is gone", async () => {
     await show("Deployment", "shop", "gone");
     await g.send(demoSnapshot());

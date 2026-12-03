@@ -84,27 +84,6 @@ export const SPINE: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Owners the Grouped layout draws as boxes around what they own; an ApplicationSet holds
- * its Applications (spec §3.3), and an Application what it manages.
- */
-export const BOX: ReadonlySet<string> = new Set([
-  "Deployment",
-  "StatefulSet",
-  "DaemonSet",
-  "CronJob",
-  "Job",
-  "ReplicaSet",
-  "ApplicationSet",
-  "Application",
-]);
-
-/** The Argo CD boxes, which sit at the root rather than in their namespace's box. */
-export const ARGO_BOX: ReadonlySet<string> = new Set([
-  "ApplicationSet",
-  "Application",
-]);
-
-/**
  * Relations drawn in the dashed "uses" style: `project` is an Application's AppProject, and
  * `volume`, `scales`, `tls` and `controller` are the storage, autoscaling, TLS and controller
  * links of map layouts spec §4.2.
@@ -163,13 +142,6 @@ export const FOCUSABLE: ReadonlySet<string> = new Set([
 /** A node's icon, and the focus's (spec E §8.1). */
 export const NODE_SIZE = 44;
 export const FOCUS_SIZE = 64;
-/** Room under an icon for its name. */
-export const LABEL_ROOM = 28;
-/** Grouped boxes: inner padding, header height, gap between items, gap between columns. */
-export const PAD = 14;
-export const HEAD = 48;
-export const GAP = 16;
-export const FLOW = 76;
 
 /** The status words used when a node has no status text (spec E §12.1). */
 export const STATUS_TEXT: Readonly<Record<GraphStatus, string>> = {

@@ -280,24 +280,11 @@ async function fact(label: string): Promise<string> {
 }
 
 /**
- * Whether the centre of each node's ring lies inside the Cluster-wide access box. One call
- * reads them all, so a refit cannot move the drawing between two of them.
+ * Whether the centre of each node lies inside the cluster row's Cluster-wide access group.
+ * One call reads them all, so a refit cannot move the drawing between two of them.
  */
-async function inAccessBox(ids: string[]): Promise<boolean[]> {
-  return browser.execute((wanted: string[]) => {
-    const box = document
-      .querySelector('[data-testid="map-access"] > rect')
-      ?.getBoundingClientRect();
-    return wanted.map((id) => {
-      const ring = document
-        .querySelector(`[data-testid="map-node"][data-id="${id}"] circle`)
-        ?.getBoundingClientRect();
-      if (!box || !ring) return false;
-      const x = ring.x + ring.width / 2;
-      const y = ring.y + ring.height / 2;
-      return x > box.left && x < box.right && y > box.top && y < box.bottom;
-    });
-  }, ids);
+async function inAccessGroup(ids: string[]): Promise<boolean[]> {
+  return inFrame('[data-testid="map-section"][data-section="access"]', ids);
 }
 
 /**
@@ -358,29 +345,25 @@ async function drawnSize(): Promise<{
 }
 
 /**
- * Whether the centre of each node lies inside the box of `box`: a ring for an icon, the
- * frame for a box. One call reads them all, so a refit cannot move the drawing between
- * two of them.
+ * Whether the centre of each node lies inside the frame `frame` selects: its own rectangle,
+ * the frame's first child. One call reads them all, so a refit cannot move the drawing
+ * between two of them.
  */
-async function inBox(box: string, ids: string[]): Promise<boolean[]> {
+async function inFrame(frame: string, ids: string[]): Promise<boolean[]> {
   return browser.execute(
     (outer: string, wanted: string[]) => {
-      const frame = document
-        .querySelector(`[data-box="${outer}"] > rect`)
+      const box = document
+        .querySelector(`${outer} > rect`)
         ?.getBoundingClientRect();
       return wanted.map((selector) => {
-        const el = document.querySelector(selector);
-        const shape = el?.querySelector(":scope > rect, :scope > circle");
-        const r = shape?.getBoundingClientRect();
-        if (!frame || !r) return false;
+        const r = document.querySelector(selector)?.getBoundingClientRect();
+        if (!box || !r) return false;
         const x = r.x + r.width / 2;
         const y = r.y + r.height / 2;
-        return (
-          x > frame.left && x < frame.right && y > frame.top && y < frame.bottom
-        );
+        return x > box.left && x < box.right && y > box.top && y < box.bottom;
       });
     },
-    box,
+    frame,
     ids.map((id) => `[data-testid="map-node"]${idMatch("data-id", id)}`),
   );
 }
@@ -783,20 +766,20 @@ describe("resource map", () => {
     await clickWhenShown("map-details-close");
   });
 
-  it("puts the ClusterRoleBinding and its ClusterRole in the Cluster-wide access box", async () => {
+  it("puts the ClusterRoleBinding and its ClusterRole in the cluster row's Cluster-wide access group", async () => {
     await chooseLayout("grouped");
-    await shown("map-access", 15000);
+    await shown("map-strip", 15000);
     await until(
       async () =>
         JSON.stringify(
-          await inAccessBox([
+          await inAccessGroup([
             VIEW_BINDING,
             VIEW_ROLE,
             READER_BINDING,
             READER_ROLE,
           ]),
         ) === JSON.stringify([true, true, false, false]),
-      "the Access box never held just the ClusterRoleBinding and its ClusterRole",
+      "the Cluster-wide access group never held just the ClusterRoleBinding and its ClusterRole",
     );
   });
 
@@ -821,7 +804,7 @@ describe("resource map", () => {
 
   it("exports the whole map or the current view, as a PNG image or a PDF document", async () => {
     await chooseLayout("grouped");
-    await shown("map-access", 15000);
+    await shown("map-strip", 15000);
     // The whole map: the drawing's extent with the fit's 24 px around it.
     await exportAs("whole", "png", "Map exported as PNG");
     const whole = saved("png");
@@ -981,23 +964,54 @@ describe("resource map", () => {
     await clickWhenShown("map-details-close");
   });
 
-  it("draws the Argo CD Application as the outer box of what it manages", async () => {
+  it("frames the namespace the Argo CD Application deploys, with the Application as the frame's tab", async () => {
     await chooseLayout("grouped");
-    // The Deployment and its Pods and the Service are in the Application's box; the
-    // ConfigMap, which it does not manage, stays in the namespace's box.
+    const frame = `[data-testid="map-argo-frame"][data-apps~="${APP}"]`;
+    // The namespace's frame sits inside the Application's frame with all it holds, the
+    // ConfigMap too: the Application no longer contains what it manages.
     await until(
       async () =>
-        JSON.stringify(await inBox(APP, [DEPLOYMENT, POD, SERVICE, CONFIG])) ===
-        JSON.stringify([true, true, true, false]),
-      "the Application's box never held just what it manages",
+        JSON.stringify(
+          await inFrame(frame, [DEPLOYMENT, POD, SERVICE, CONFIG, APP]),
+        ) === JSON.stringify([true, true, true, true, true]),
+      "the Application's frame never held its namespace and its tab",
     );
-    const head = await browser.execute(
-      (app: string) =>
-        document.querySelector(`[data-box="${app}"]`)?.textContent ?? "",
+    // Frames are drawn side by side, not nested: the namespace frame's rectangle lies inside the
+    // Application frame's.
+    expect(
+      await browser.execute(
+        (outer: string, ns: string) => {
+          const a = document
+            .querySelector(`${outer} > rect`)
+            ?.getBoundingClientRect();
+          const b = document
+            .querySelector(
+              `[data-testid="map-namespace"][data-namespace="${ns}"] > rect`,
+            )
+            ?.getBoundingClientRect();
+          if (!a || !b) return false;
+          return (
+            b.left >= a.left &&
+            b.top >= a.top &&
+            b.right <= a.right &&
+            b.bottom <= a.bottom
+          );
+        },
+        frame,
+        NS,
+      ),
+    ).toBe(true);
+    // The tab is the Application's node: its name, health and sync.
+    const tab = await browser.execute(
+      (id: string) =>
+        document.querySelector(`[data-testid="map-node"][data-id="${id}"]`)
+          ?.textContent ?? "",
       APP,
     );
-    expect(head).toContain(`Application · ${NS} · Healthy · Synced`);
-    // The box shows what the Application manages, so no manages link is drawn.
+    expect(tab).toContain("web");
+    expect(tab).toContain("Healthy · Synced");
+    // The tab stands for what the Application manages in its frame, so no manages link is
+    // drawn at rest; its project's link is.
     expect(await edge(APP, "manages", DEPLOYMENT).isExisting()).toBe(false);
     expect(await edge(APP, "project", PROJECT).isExisting()).toBe(true);
   });

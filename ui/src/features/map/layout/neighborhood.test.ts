@@ -11,7 +11,7 @@ import {
   rbacGraph,
 } from "../../../test/graph";
 import { buildModel } from "../model";
-import { boxText, cellW, headW, labelHalf } from "./geometry";
+import { cellW, labelHalf } from "./geometry";
 import { neighborhood } from "./neighborhood";
 
 function demoModel(extra = false) {
@@ -189,33 +189,6 @@ describe("geometry", () => {
     expect(labelHalf("a".repeat(80))).toBe(110);
     expect(cellW("db", false)).toBe(72);
     expect(cellW("db", true)).toBe(80);
-  });
-
-  it("titles boxes", () => {
-    const model = demoModel();
-    expect(boxText(model, { kind: "Namespace", id: "", name: "shop" })).toEqual(
-      { title: "shop", sub: "Namespace" },
-    );
-    expect(boxText(model, { kind: "External", id: "", name: "" })).toEqual({
-      title: "Outside the cluster",
-      sub: "Load balancers",
-    });
-    expect(boxText(model, { kind: "Access", id: "", name: "" })).toEqual({
-      title: "Cluster-wide access",
-      sub: "ClusterRoleBindings and ClusterRoles",
-    });
-    const deployment = boxText(model, {
-      kind: "Deployment",
-      id: DEMO.deployment,
-      name: "web",
-    });
-    expect(deployment).toEqual({
-      title: "web",
-      sub: "Deployment · 1 of 2 available",
-    });
-    expect(headW(deployment)).toBe(
-      Math.ceil(46 + "Deployment · 1 of 2 available".length * 7.2 + 16),
-    );
   });
 });
 

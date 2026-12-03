@@ -7,8 +7,8 @@ import { buildModel } from "../model";
 import type { ArchInput } from "./architecture";
 
 /**
- * The inputs of map layouts spec §11 and §13 for the Architecture tests. Test data only: no
- * product code imports this file.
+ * The inputs of map layouts spec §11 and §13 for the parts layouts' tests (Architecture, Lanes,
+ * Grouped). Test data only: no product code imports this file.
  */
 export interface ArchFixture {
   nodes: GraphNode[];
@@ -223,6 +223,27 @@ export function bigOwner(n = 120, failing = 3): ArchFixture {
     edges.push(gedge("ReplicaSet/load/api-6c", "owns", id));
   }
   return { nodes, edges, namespaces: records(nodes), missing: [] };
+}
+
+/** `bigOwner` and a second owner under it (`zz`, one Pod): a row below a folded one. */
+export function twoOwners(): ArchFixture {
+  const f = bigOwner();
+  const nodes = [
+    ...f.nodes,
+    gnode("Deployment/load/zz"),
+    gnode("ReplicaSet/load/zz-1"),
+    gnode("Pod/load/zz-1-a"),
+  ];
+  return {
+    nodes,
+    edges: [
+      ...f.edges,
+      gedge("Deployment/load/zz", "owns", "ReplicaSet/load/zz-1"),
+      gedge("ReplicaSet/load/zz-1", "owns", "Pod/load/zz-1-a"),
+    ],
+    namespaces: records(nodes),
+    missing: [],
+  };
 }
 
 /** `n` application namespaces `team-01` …, each a Deployment with two Pods behind a Service. */
@@ -486,3 +507,273 @@ export function denseBand(n: number, platform = false): ArchFixture {
     missing: [],
   };
 }
+
+/**
+ * The cluster row's channels at density `n`: `n` Ingresses on one IngressClass, `n` claims each
+ * bound to its own PersistentVolume of one StorageClass, and a ClusterRoleBinding per
+ * ServiceAccount, all into one namespace (`data`).
+ */
+export function denseCluster(n: number): ArchFixture {
+  const [cls, sc, role] = [
+    "IngressClass//nginx",
+    "StorageClass//fast",
+    "ClusterRole//edit",
+  ];
+  const nodes: GraphNode[] = [gnode(cls), gnode(sc), gnode(role)];
+  const edges: GraphEdge[] = [];
+  for (let i = 0; i < n; i++) {
+    const k = String(i).padStart(2, "0");
+    const [ing, svc, claim, pv, sa, crb] = [
+      `Ingress/data/web-${k}`,
+      `Service/data/web-${k}`,
+      `PersistentVolumeClaim/data/vol-${k}`,
+      `PersistentVolume//pv-data-${k}`,
+      `ServiceAccount/data/sa-${k}`,
+      `ClusterRoleBinding//sa-${k}`,
+    ];
+    nodes.push(...[ing, svc, claim, pv, sa, crb].map((id) => gnode(id)));
+    edges.push(
+      gedge(ing, "class", cls),
+      gedge(ing, "routes", svc),
+      gedge(claim, "volume", pv),
+      gedge(claim, "class", sc),
+      gedge(pv, "class", sc),
+      gedge(crb, "binds", sa),
+      gedge(crb, "grants", role),
+    );
+  }
+  return { nodes, edges, namespaces: records(nodes), missing: [] };
+}
+
+/**
+ * Links between namespaces: a Gateway in `edge` routes an HTTPRoute in `shop`, a RoleBinding in
+ * `ops` binds a ServiceAccount in `shop`, and an Application in `argocd` with no destination
+ * record manages a Deployment in `shop`.
+ */
+export function crossNamespaces(): ArchFixture {
+  const loose = "Application/argocd/loose";
+  const nodes = [
+    gnode("Gateway/edge/public"),
+    gnode("HTTPRoute/shop/web"),
+    gnode("Service/shop/web"),
+    gnode("Deployment/shop/web"),
+    gnode("ReplicaSet/shop/web-1"),
+    gnode("Pod/shop/web-1-a"),
+    gnode("ServiceAccount/shop/web"),
+    gnode("RoleBinding/ops/read"),
+    gnode("ClusterRole//view"),
+    gnode(loose),
+  ];
+  return {
+    nodes,
+    edges: [
+      gedge("Gateway/edge/public", "routes", "HTTPRoute/shop/web"),
+      gedge("HTTPRoute/shop/web", "routes", "Service/shop/web"),
+      gedge("Service/shop/web", "selects", "Pod/shop/web-1-a"),
+      gedge("Deployment/shop/web", "owns", "ReplicaSet/shop/web-1"),
+      gedge("ReplicaSet/shop/web-1", "owns", "Pod/shop/web-1-a"),
+      gedge("Pod/shop/web-1-a", "runsAs", "ServiceAccount/shop/web"),
+      gedge("RoleBinding/ops/read", "binds", "ServiceAccount/shop/web"),
+      gedge("RoleBinding/ops/read", "grants", "ClusterRole//view"),
+      gedge(loose, "manages", "Deployment/shop/web"),
+    ],
+    namespaces: records(nodes, { argocd: "builtIn" }),
+    missing: [],
+  };
+}
+
+/**
+ * Two platform namespaces side by side on the Platform shelf (`gw-a`, `gw-b`), each with `n`
+ * Gateways routing their own HTTPRoute in `shop`: `n` runs up each shelf slot's gap at once.
+ */
+export function platformFan(n: number): ArchFixture {
+  const nodes: GraphNode[] = [gnode("Service/shop/web")];
+  const edges: GraphEdge[] = [];
+  for (const ns of ["gw-a", "gw-b"]) {
+    for (let i = 0; i < n; i++) {
+      const gw = `Gateway/${ns}/g-${String(i).padStart(2, "0")}`;
+      const route = `HTTPRoute/shop/${ns}-${String(i).padStart(2, "0")}`;
+      nodes.push(gnode(gw), gnode(route));
+      edges.push(
+        gedge(gw, "routes", route),
+        gedge(route, "routes", "Service/shop/web"),
+      );
+    }
+  }
+  return {
+    nodes,
+    edges,
+    namespaces: records(nodes, { "gw-a": "builtIn", "gw-b": "builtIn" }),
+    missing: [],
+  };
+}
+
+/** An Application that deploys an application namespace (`web`) and a platform one (`monitoring`). */
+export function argoMixed(): ArchFixture {
+  const app = "Application/argocd/stack";
+  const nodes = [
+    gnode(app),
+    gnode("Deployment/argocd/argocd-server"),
+    gnode("Deployment/web/api"),
+    gnode("DaemonSet/monitoring/agent"),
+  ];
+  return {
+    nodes,
+    edges: [
+      gedge(app, "manages", "Deployment/web/api"),
+      gedge(app, "manages", "DaemonSet/monitoring/agent"),
+    ],
+    namespaces: records(
+      nodes,
+      { argocd: "builtIn", monitoring: "builtIn" },
+      { web: [app], monitoring: [app] },
+    ),
+    missing: [],
+  };
+}
+
+/**
+ * Applications whose destinations meet: `front` and `back` both deploy `shop`, `one` deploys
+ * `alpha` and `beta`, `two` deploys `beta` and `gamma`.
+ */
+export function argoShared(): ArchFixture {
+  const a = (n: string) => `Application/argocd/${n}`;
+  const nodes = [
+    ...["front", "back", "one", "two"].map((n) => gnode(a(n))),
+    gnode("Deployment/shop/front"),
+    gnode("Deployment/shop/back"),
+    gnode("Deployment/alpha/api"),
+    gnode("Deployment/beta/api"),
+    gnode("Deployment/gamma/api"),
+  ];
+  return {
+    nodes,
+    edges: [
+      gedge(a("front"), "manages", "Deployment/shop/front"),
+      gedge(a("back"), "manages", "Deployment/shop/back"),
+      gedge(a("one"), "manages", "Deployment/alpha/api"),
+      gedge(a("one"), "manages", "Deployment/beta/api"),
+      gedge(a("two"), "manages", "Deployment/gamma/api"),
+    ],
+    namespaces: records(
+      nodes,
+      { argocd: "builtIn" },
+      {
+        shop: [a("front"), a("back")],
+        alpha: [a("one")],
+        beta: [a("one"), a("two")],
+        gamma: [a("two")],
+      },
+    ),
+    missing: [],
+  };
+}
+
+/**
+ * App of apps: `root` deploys `argocd`, where its two child Applications live; each child deploys
+ * its own namespace.
+ */
+export function argoAppOfApps(): ArchFixture {
+  const a = (n: string) => `Application/argocd/${n}`;
+  const nodes = [
+    gnode(a("root")),
+    gnode(a("child-a")),
+    gnode(a("child-b")),
+    gnode("AppProject/argocd/default"),
+    gnode("Deployment/a/api"),
+    gnode("Deployment/b/api"),
+  ];
+  return {
+    nodes,
+    edges: [
+      gedge(a("root"), "manages", a("child-a")),
+      gedge(a("root"), "manages", a("child-b")),
+      gedge(a("root"), "project", "AppProject/argocd/default"),
+      gedge(a("child-a"), "manages", "Deployment/a/api"),
+      gedge(a("child-b"), "manages", "Deployment/b/api"),
+    ],
+    namespaces: records(
+      nodes,
+      { argocd: "builtIn" },
+      { argocd: [a("root")], a: [a("child-a")], b: [a("child-b")] },
+    ),
+    missing: [],
+  };
+}
+
+/** `n` Applications that all deploy `shop`, a Deployment each. */
+export function argoMany(n: number): ArchFixture {
+  const nodes: GraphNode[] = [];
+  const edges: GraphEdge[] = [];
+  const apps: string[] = [];
+  for (let i = 0; i < n; i++) {
+    const app = `Application/argocd/part-${i}`;
+    apps.push(app);
+    nodes.push(gnode(app), gnode(`Deployment/shop/part-${i}`));
+    edges.push(gedge(app, "manages", `Deployment/shop/part-${i}`));
+  }
+  return {
+    nodes,
+    edges,
+    namespaces: records(nodes, { argocd: "builtIn" }, { shop: apps }),
+    missing: [],
+  };
+}
+
+/** `denseBand(n)` deployed by one Application, which manages every Deployment and Service. */
+export function argoDense(n: number): ArchFixture {
+  const f = denseBand(n);
+  const app = "Application/argocd/shop";
+  const managed = f.nodes.filter(
+    (x) => x.kind === "Deployment" || x.kind === "Service",
+  );
+  const nodes = [...f.nodes, gnode(app)];
+  return {
+    nodes,
+    edges: [...f.edges, ...managed.map((x) => gedge(app, "manages", x.id))],
+    namespaces: records(nodes, { argocd: "builtIn" }, { shop: [app] }),
+    missing: [],
+  };
+}
+
+/** `shop`'s record names an Application that is not drawn: no frame, the header's badge stays. */
+export function argoGone(): ArchFixture {
+  const nodes = [gnode("Deployment/shop/web")];
+  return {
+    nodes,
+    edges: [],
+    namespaces: records(nodes, {}, { shop: ["Application/argocd/gone"] }),
+    missing: [],
+  };
+}
+
+/** Every fixture of spec §11 and §13, and Grouped's own cases (phase 4 plan), by name. */
+export const GROUPED_FIXTURES: [string, () => ArchFixture][] = [
+  ["default", defaultCluster],
+  ["big owner", () => bigOwner()],
+  ["24 namespaces", () => manyNamespaces(24)],
+  ["RBAC kinds missing", rbacMissing],
+  ["two Applications", argoTwo],
+  ["Applications in an application namespace", argoInApp],
+  ["Application below", argoBelow],
+  ["no load balancer", noLoadBalancer],
+  ["bare Pods and a lonely Service", bareAndLonely],
+  ["long names", longNames],
+  ["only platform", onlyPlatform],
+  ["config only", configOnly],
+  ["dense namespace 12", () => denseBand(12)],
+  ["dense namespace 24", () => denseBand(24)],
+  ["dense platform namespace 12", () => denseBand(12, true)],
+  ["dense platform namespace 24", () => denseBand(24, true)],
+  ["dense cluster row 6", () => denseCluster(6)],
+  ["dense cluster row 18", () => denseCluster(18)],
+  ["across namespaces", crossNamespaces],
+  ["Application on both shelves", argoMixed],
+  ["shared destinations", argoShared],
+  ["app of apps", argoAppOfApps],
+  ["five Applications on one namespace", () => argoMany(5)],
+  ["dense Argo CD namespace 12", () => argoDense(12)],
+  ["dense Argo CD namespace 24", () => argoDense(24)],
+  ["Application not drawn", argoGone],
+  ["two platform namespaces fanning out", () => platformFan(6)],
+];
