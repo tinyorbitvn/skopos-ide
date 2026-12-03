@@ -185,15 +185,28 @@ export function groupedEdges(
   input: GroupedInput,
   layout: GroupedLayout,
 ): SceneEdge[] {
-  const edges = graphEdges(
+  const route = groupedRouter(layout);
+  const ports = new Ports();
+  // Routes that leave their frame ask for their ports first: they take a side's middle, and a
+  // route between neighbours in one frame, which arrives level, takes the side's next port.
+  graphEdges(
     input,
     layout,
-    new Ports(),
+    ports,
     () => true,
-    groupedRouter(layout),
+    (a, b, p, cls) =>
+      oneGrid(layout, a.end.key, b.end.key) ? [] : route(a, b, p, cls),
   );
+  const edges = graphEdges(input, layout, ports, () => true, route);
   for (const e of edges) e.rest = atRest(layout, e.rel, e.from, e.to);
   return edges;
+}
+
+/** Whether the drawn keys `a` and `b` sit in one namespace frame's columns. */
+function oneGrid(layout: GroupedLayout, a: string, b: string): boolean {
+  const pa = layout.places[a];
+  const pb = layout.places[b];
+  return pa?.kind === "cell" && pb?.kind === "cell" && pa.grid === pb.grid;
 }
 
 /** How many times the layout widens its channels before it settles. */

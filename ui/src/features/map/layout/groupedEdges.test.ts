@@ -68,6 +68,35 @@ describe("Grouped's edges", () => {
     },
   );
 
+  it.each(GROUPED_FIXTURES)(
+    "routes every focused view of %s apart at depth 1 and 2, in the drawer and on the object page",
+    (_, make) => {
+      const base = input(make());
+      // Every node as the focus for the small fixtures; every 7th node on the big ones.
+      const step = base.ids.length > 80 ? 7 : 1;
+      base.ids.forEach((focus, n) => {
+        if (n % step !== 0) return;
+        for (const depth of [1, 2] as const) {
+          for (const compact of [false, true]) {
+            const ids = neighborhood(base.model, focus, depth);
+            const s = groupedScene({
+              ...base,
+              ids,
+              compact,
+              keep: new Set([focus]),
+            });
+            expect({
+              focus,
+              depth,
+              compact,
+              problems: sceneProblems(s),
+            }).toEqual({ focus, depth, compact, problems: [] });
+          }
+        }
+      });
+    },
+  );
+
   it("draws every edge at rest but an Application's manages into its own frame", () => {
     const i = input(argoTwo());
     const s = groupedScene(i);
