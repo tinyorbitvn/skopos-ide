@@ -24,7 +24,7 @@ import {
 import type { Point } from "./geometry";
 import type { Container } from "./route";
 import { CARD_SQUARES, podStrip, type SquareSize, stripPods } from "./squares";
-import { fitText } from "./text";
+import { FIT, fitText, textW } from "./text";
 
 /**
  * What Architecture and Lanes build their parts with (map layouts spec §5.1, §5.2, §5.5): how a
@@ -42,6 +42,8 @@ export const CHIP_H = 28;
 export const BOX_HEAD = 38;
 export const ROW_H = 26;
 export const ROW_SQUARES_W = 63;
+/** A tab header's status dot and inset before the name, and its menu button after the text. */
+export const TAB_ROOM = 22 + 36;
 
 export const ENTRY_KINDS = ["Ingress", "Gateway", "HTTPRoute", "Service"];
 export const OWNER_KINDS = [
@@ -218,6 +220,8 @@ export interface PartsBuilder {
     w: number,
     size: SquareSize,
   ): number;
+  /** The width a `tab` header needs for the namespace's name, sub line and badge in full. */
+  tabNeed(ns: string): number;
   /** The namespace's header (spec §5.5) in `box`; `key` defaults to `head:‹ns›`. */
   header(
     ns: string,
@@ -475,18 +479,12 @@ export function partsBuilder(input: PartsInput): PartsBuilder {
     return box.y + box.h;
   }
 
-  function header(
-    ns: string,
-    frame: string,
-    box: Box,
-    a: Analysis,
-    opts: { key?: string; look?: HeaderLook; menu?: boolean } = {},
-  ): SceneHeader {
+  /** What a header says beside the name: its sub line and its Argo CD badge. */
+  function says(ns: string): { sub: string; badge: string } {
     const rec = records.get(ns);
-    const role = roleOf(ns);
     const list = byNs.get(ns) ?? [];
     const sub =
-      role === "platform"
+      roleOf(ns) === "platform"
         ? rec?.platformBy
           ? PLATFORM_BY[rec.platformBy]
           : ""
@@ -498,23 +496,51 @@ export function partsBuilder(input: PartsInput): PartsBuilder {
         : deployers.length === 1
           ? `Argo CD · ${nameOfId(deployers[0])}`
           : `Argo CD · ${deployers.length} Applications`;
+    return { sub, badge };
+  }
+  /** A tab header's room after the name: its sub line and badge, each with a gap. */
+  const tabTail = (sub: string, badge: string) =>
+    (sub ? textW(sub, 12) / FIT + 8 : 0) +
+    (badge ? textW(badge, 11) / FIT + 8 : 0);
+  const tabNeed = (ns: string) => {
+    const { sub, badge } = says(ns);
+    return Math.ceil(
+      textW(ns, 13, true) / FIT + TAB_ROOM + tabTail(sub, badge),
+    );
+  };
+
+  function header(
+    ns: string,
+    frame: string,
+    box: Box,
+    a: Analysis,
+    opts: { key?: string; look?: HeaderLook; menu?: boolean } = {},
+  ): SceneHeader {
+    const role = roleOf(ns);
+    const { sub, badge } = says(ns);
     const pods = [...a.podsOf.values()].flat().concat(a.bare);
     const statuses = new Set([
       ...a.owners.map((o) => o.status),
       ...pods.map((p) => nodeOf(model, p).status),
     ]);
     const look = opts.look ?? "card";
+    const room =
+      look === "card"
+        ? box.w - 54
+        : look === "tab"
+          ? box.w - TAB_ROOM - tabTail(sub, badge)
+          : box.w - 50;
     const h: SceneHeader = {
       key: opts.key ?? `head:${ns}`,
       frame,
       namespace: ns,
       role,
       box,
-      name: fitText(ns, box.w - (look === "card" ? 54 : 50), 13, true),
+      name: fitText(ns, room, 13, true),
       title: [ns, sub, badge].filter(Boolean).join(", "),
-      sub: look === "card" ? sub : "",
+      sub: look === "label" ? "" : sub,
       status: WORST.find((s) => statuses.has(s)) ?? "neutral",
-      badge: look === "card" ? badge : "",
+      badge: look === "label" ? "" : badge,
       look,
       menu: opts.menu ?? true,
     };
@@ -599,6 +625,7 @@ export function partsBuilder(input: PartsInput): PartsBuilder {
     squares,
     ownerBox,
     row,
+    tabNeed,
     header,
     frameOf,
     finish,
