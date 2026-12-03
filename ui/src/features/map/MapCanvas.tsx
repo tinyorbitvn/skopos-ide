@@ -1,5 +1,4 @@
 import {
-  Fragment,
   memo,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
@@ -22,15 +21,21 @@ import {
   ArchItem,
   ArchLine,
   ArchOverlay,
+  ArchRow,
   ArchSquare,
   ArchTile,
   archBox,
+  archRound,
+  argoApps,
   LaneNames,
 } from "./ArchitectureParts";
 import { KindIcon } from "./icons/KindIcon";
 import { columnsFor } from "./layout/architecture";
 import { architectureScene } from "./layout/architectureEdges";
-import type { Flow, Positions } from "./layout/geometry";
+import type { Flow, Positions, Rect } from "./layout/geometry";
+import { groupedScene, routeGrouped } from "./layout/groupedEdges";
+import type { GroupedInput } from "./layout/groupedLayout";
+import { moveHandles } from "./layout/groupedMoves";
 import { lanesScene } from "./layout/lanesEdges";
 import { settle } from "./layout/partsEdges";
 import styles from "./MapCanvas.module.css";
@@ -45,14 +50,17 @@ import {
   type LayoutName,
   MOVED_BY_HAND,
   PARTS_LAYOUTS,
-  type SceneBox,
   type SceneEdge,
   type SceneFrame,
   type SceneIcon,
   viaMark,
 } from "./scene";
 
-/** Positions moved by hand, per cluster, page and layout, for the session (spec E §8.2). */
+/**
+ * Positions moved by hand, per cluster, page and layout, for the session (spec E §8.2). Layered
+ * and Force keep each node's centre; Grouped keeps each moved unit's offset from where its layout
+ * puts it, so the layout can reflow under the moves.
+ */
 const MOVED = new Map<string, Positions>();
 
 export function resetMovedForTest(): void {
@@ -97,11 +105,11 @@ export interface MapCanvasProps {
   compact?: boolean;
   /** Pointed at the `map-canvas` element, for the page's Export (spec O §6.2). */
   canvasRef?: RefObject<HTMLDivElement | null>;
-  /** Architecture: the snapshot's namespace records (map layouts spec §4.4), roles as the menu saved them. */
+  /** Parts layouts: the snapshot's namespace records (map layouts spec §4.4), roles as the menu saved them. */
   namespaces?: readonly GraphNamespace[];
-  /** Architecture: the plurals of the kinds the account cannot list. */
+  /** Parts layouts: the plurals of the kinds the account cannot list. */
   missing?: readonly string[];
-  /** Architecture: the `Namespace actions` menu on each namespace's header (map layouts spec §5.5). */
+  /** Parts layouts: the `Namespace actions` menu on each namespace's header (map layouts spec §5.5). */
   namespaceMenu?: NamespaceMenuActions;
 }
 
@@ -121,6 +129,10 @@ const LEGEND_EDGES = [
   ["access", "Grants access: binding to ServiceAccount and role"],
 ] as const;
 
+/** Grouped's cluster row, in place of the outside entry (map layouts spec §8). */
+const LEGEND_CLUSTER_ROW =
+  "Cluster row: load balancers, classes, storage, cluster-wide access";
+
 /** Architecture's lines that are not graph edges; it has no outside box. */
 const LEGEND_LINES = [
   ["served", "Entry served by a platform namespace"],
@@ -134,22 +146,22 @@ const NO_MISSING: readonly string[] = [];
 const FRAME_DEPTH: Readonly<Record<SceneFrame["kind"], number>> = {
   strip: 0,
   platform: 0,
-  namespace: 0,
   // Lanes under the bands, so the bands' dashed edges show across them.
   lane: 0,
   band: 1,
+  // Grouped: an Argo CD frame over the Platform frame, under the namespace frames it holds.
   argo: 1,
   card: 1,
+  namespace: 2,
   owner: 2,
   section: 2,
 };
 
-/** The icon in the head of a box that is not an owner (spec E §8.1, O §5.2). */
-const BOX_ICON: Readonly<Record<string, string>> = {
-  Namespace: "Namespace",
-  External: "LoadBalancer",
-  Access: "ClusterRole",
-};
+/**
+ * Over this many rest edges, Grouped draws a drag's frames without the nudge that spreads the
+ * runs, and nudges once the pointer is up (decision D11).
+ */
+const NUDGE_DRAG_EDGES = 200;
 
 /** A name cut to the label's width; the full name is in the tooltip. */
 function shortName(name: string): string {
@@ -203,61 +215,7 @@ const MapHull = memo(function MapHull({ namespace, rect }: SceneHullProps) {
   );
 });
 
-type SceneHullProps = { namespace: string; rect: SceneBox["rect"] };
-
-const MapBox = memo(function MapBox(props: {
-  box: SceneBox;
-  status: GraphStatus | undefined;
-  focus: boolean;
-  selected: boolean;
-  dim: boolean;
-  off?: boolean;
-}) {
-  const { box: b, status } = props;
-  const r = b.rect;
-  const node = b.node;
-  const nodeProps = node
-    ? {
-        "data-testid": "map-node",
-        "data-id": node.id,
-        "data-kind": node.kind,
-        "data-status": status,
-        "aria-selected": props.selected,
-      }
-    : b.kind === "Namespace"
-      ? { "data-testid": "map-namespace", "data-namespace": b.namespace }
-      : b.kind === "Access"
-        ? { "data-testid": "map-access" }
-        : {};
-  return (
-    <g
-      className={classes(
-        styles.box,
-        styles[`box${b.kind}`] ?? styles.boxOwner,
-        props.focus && styles.focus,
-        props.selected && styles.selected,
-        props.dim && styles.dim,
-      )}
-      data-box={b.key}
-      data-off-path={props.off ? "true" : undefined}
-      {...nodeProps}
-    >
-      <rect x={r.x0} y={r.y0} width={r.x1 - r.x0} height={r.y1 - r.y0} />
-      <KindIcon
-        kind={node ? node.kind : BOX_ICON[b.kind]}
-        size={28}
-        x={r.x0 + 10}
-        y={r.y0 + 9}
-      />
-      <text x={r.x0 + 46} y={r.y0 + 22} className={styles.boxTitle}>
-        {b.title}
-      </text>
-      <text x={r.x0 + 46} y={r.y0 + 38} className={styles.boxSub}>
-        {b.sub}
-      </text>
-    </g>
-  );
-});
+type SceneHullProps = { namespace: string; rect: Rect };
 
 const MapEdgeLine = memo(function MapEdgeLine(props: {
   edge: SceneEdge;
@@ -381,33 +339,6 @@ function IconHalo(props: { icon: SceneIcon; dim: boolean; off?: boolean }) {
   );
 }
 
-/** Around a selected box, whose 2.5 px line ends 1.25 px outside its frame. */
-function BoxHalo(props: {
-  box: SceneBox;
-  id: string;
-  dim: boolean;
-  off?: boolean;
-}) {
-  const r = props.box.rect;
-  const out = 1.25 + HALO_HALF;
-  return (
-    <g
-      data-testid="map-halo"
-      data-for={props.id}
-      data-off-path={props.off ? "true" : undefined}
-      className={props.dim ? styles.dim : undefined}
-    >
-      <rect
-        x={r.x0 - out}
-        y={r.y0 - out}
-        width={r.x1 - r.x0 + 2 * out}
-        height={r.y1 - r.y0 + 2 * out}
-        className={styles.halo}
-      />
-    </g>
-  );
-}
-
 function matches(search: string, name: string, kind: string): boolean {
   const q = search.trim().toLowerCase();
   return (
@@ -457,35 +388,6 @@ export function MapCanvas({
   const shape = useMemo(() => shapeOf(model, ids), [model, ids]);
   const latest = useRef({ model, ids, namespaces, missing });
   latest.current = { model, ids, namespaces, missing };
-  const lastBase = useRef<{
-    options: typeof options;
-    key: string;
-    base: Positions;
-  } | null>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new shape is what lays the drawing out again; the model and ids are read from `latest`.
-  const base = useMemo(() => {
-    // Force starts from the last drawing of the same view; any other options start cold.
-    const prev =
-      lastBase.current?.options === options &&
-      lastBase.current.key === memoryKey
-        ? lastBase.current.base
-        : undefined;
-    const out = arrange(
-      latest.current.model,
-      latest.current.ids,
-      options,
-      prev,
-    );
-    lastBase.current = { options, key: memoryKey, base: out };
-    return out;
-  }, [shape, options, memoryKey]);
-  const [, setVersion] = useState(0);
-  const moved = MOVED.get(memoryKey);
-  const pos = useMemo<Positions>(() => {
-    const out: Positions = { ...base };
-    for (const [k, p] of Object.entries(moved ?? {})) if (k in out) out[k] = p;
-    return out;
-  }, [base, moved]);
   const searching = search.trim() !== "";
   const lit = useCallback(
     (id: string) => {
@@ -496,7 +398,8 @@ export function MapCanvas({
   );
 
   const arch = layout === "architecture";
-  // Architecture and Lanes: scenes of parts, built here, with nothing moved by hand.
+  const grouped = layout === "grouped";
+  // Architecture, Lanes and Grouped: scenes of parts, built here.
   const parted = PARTS_LAYOUTS.has(layout);
   // Fold chips and tiles that are open, by owner or tile key.
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
@@ -517,9 +420,9 @@ export function MapCanvas({
       parted ? ids.map((id) => model.byId.get(id)?.status ?? "").join(",") : "",
     [parted, model, ids],
   );
-  // biome-ignore lint/correctness/useExhaustiveDependencies: as for `base`: the shape and the keys rebuild the drawing; the model, ids and records are read from `latest`.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: as for `arranged`: the shape and the keys rebuild the drawing; the model, ids and records are read from `latest`.
   const partsScene = useMemo(() => {
-    if (!parted) return null;
+    if (!parted || grouped) return null;
     const input = {
       model: latest.current.model,
       ids: latest.current.ids,
@@ -533,6 +436,7 @@ export function MapCanvas({
       : architectureScene({ ...input, columns });
   }, [
     parted,
+    grouped,
     layout,
     shape,
     namespacesKey,
@@ -542,12 +446,92 @@ export function MapCanvas({
     open,
     keep,
   ]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: as for `base`: the shape, not each snapshot, rebuilds the scene.
+  // Grouped: its layout and routes at rest, kept while a drag moves its units (decision D11).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: as for `partsScene`.
+  const groupedRest = useMemo(() => {
+    if (!grouped) return null;
+    const input: GroupedInput = {
+      model: latest.current.model,
+      ids: latest.current.ids,
+      namespaces: latest.current.namespaces,
+      missing: latest.current.missing,
+      open,
+      keep,
+      compact,
+    };
+    const rest = routeGrouped(input);
+    return {
+      input,
+      rest,
+      // What a pointer on each drawn key moves.
+      handles: moveHandles(rest.layout),
+      restEdges: rest.edges.filter((e) => e.rest).length,
+    };
+  }, [
+    grouped,
+    shape,
+    namespacesKey,
+    missingKey,
+    statuses,
+    open,
+    keep,
+    compact,
+  ]);
+  const handles = groupedRest?.handles ?? null;
+  // Grouped moves each unit by an offset from where its layout puts it: every unit starts at 0.
+  const units = useMemo<Positions | null>(() => {
+    if (!handles) return null;
+    const out: Positions = {};
+    for (const unit of new Set(Object.values(handles)))
+      out[unit] = { x: 0, y: 0 };
+    return out;
+  }, [handles]);
+  const lastBase = useRef<{
+    options: typeof options;
+    key: string;
+    base: Positions;
+  } | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new shape is what lays the drawing out again; the model and ids are read from `latest`.
+  const arranged = useMemo(() => {
+    // Force starts from the last drawing of the same view; any other options start cold.
+    const prev =
+      lastBase.current?.options === options &&
+      lastBase.current.key === memoryKey
+        ? lastBase.current.base
+        : undefined;
+    const out = arrange(
+      latest.current.model,
+      latest.current.ids,
+      options,
+      prev,
+    );
+    lastBase.current = { options, key: memoryKey, base: out };
+    return out;
+  }, [shape, options, memoryKey]);
+  const base = units ?? arranged;
+  const [, setVersion] = useState(0);
+  const moved = MOVED.get(memoryKey);
+  const pos = useMemo<Positions>(() => {
+    const out: Positions = { ...base };
+    for (const [k, p] of Object.entries(moved ?? {})) if (k in out) out[k] = p;
+    return out;
+  }, [base, moved]);
+  // Whether a drag is moving something now; a big Grouped scene leaves the nudge out meanwhile.
+  const [dragging, setDragging] = useState(false);
+  const nudge = !dragging || (groupedRest?.restEdges ?? 0) <= NUDGE_DRAG_EDGES;
+  const groupedDrawn = useMemo(
+    () =>
+      groupedRest
+        ? groupedScene(groupedRest.input, groupedRest.rest, pos, nudge)
+        : null,
+    [groupedRest, pos, nudge],
+  );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: as for `arranged`: the shape, not each snapshot, rebuilds the scene.
   const built = useMemo(
     () => buildScene(latest.current.model, latest.current.ids, options, pos),
     [shape, options, pos],
   );
-  const scene = partsScene ?? built;
+  const scene = partsScene ?? groupedDrawn ?? built;
   const toggle = useCallback(
     (key: string) =>
       setOpen((prev) => {
@@ -593,7 +577,8 @@ export function MapCanvas({
       });
       return;
     }
-    if (compact || arch) {
+    // Architecture and Grouped fit the width and start at the top, as the drawer does.
+    if (compact || arch || grouped) {
       if (!w) return;
       const k = clampZoom(Math.min((w - 2 * FIT_PAD) / ew, 1));
       setView({
@@ -612,7 +597,16 @@ export function MapCanvas({
       tx: (w - ew * k) / 2 - extent.x0 * k,
       ty: (h - eh * k) / 2 - extent.y0 * k,
     });
-  }, [extent.x0, extent.y0, extent.x1, extent.y1, compact, arch, layout]);
+  }, [
+    extent.x0,
+    extent.y0,
+    extent.x1,
+    extent.y1,
+    compact,
+    arch,
+    grouped,
+    layout,
+  ]);
 
   // A new memoryKey (cluster, page, focus or layout) is a new drawing: forget the
   // old pan and zoom. Declared before the fit effect so it runs first.
@@ -739,6 +733,7 @@ export function MapCanvas({
         }
         // A moved node changes the drawing's extent, so the view must not refit under it.
         userMoved.current = true;
+        setDragging(true);
         const k = viewRef.current.k;
         const next: Positions = { ...(MOVED.get(memoryKey) ?? {}) };
         for (const id of d.ids) {
@@ -754,6 +749,7 @@ export function MapCanvas({
         }
         clickBlocked.current = drag.current?.moved ?? false;
         drag.current = null;
+        setDragging(false);
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
       };
@@ -776,21 +772,6 @@ export function MapCanvas({
       start,
       moved: false,
     });
-  };
-
-  /** A box moves with everything in it: its leaves and the boxes under it. */
-  const boxContents = (key: string): string[] => {
-    const tree = scene.tree;
-    if (!tree) return [key];
-    const out = [key];
-    const visit = (k: string) => {
-      for (const c of tree.groups[k]?.kids ?? []) {
-        out.push(c);
-        visit(c);
-      }
-    };
-    visit(key);
-    return out;
   };
 
   const pick = (id: string) => {
@@ -875,7 +856,7 @@ export function MapCanvas({
     (id: string) => path !== null && !path.has(id),
     [path],
   );
-  // Ids that Architecture draws as another item, grouped by the item that draws them.
+  // Ids that a parts layout draws as another item, grouped by the item that draws them.
   const aliasedTo = useMemo(() => {
     const by = new Map<string, string[]>();
     for (const [id, key] of Object.entries(scene.parts?.alias ?? {})) {
@@ -885,6 +866,20 @@ export function MapCanvas({
     }
     return by;
   }, [scene.parts]);
+  // Grouped's owner rows, drawn on their own though they alias to their box; Argo CD frames' Applications.
+  const rowIds = useMemo(
+    () =>
+      new Set(
+        (scene.parts?.items ?? []).flatMap((i) =>
+          (i.rows ?? []).map((r) => r.id),
+        ),
+      ),
+    [scene.parts],
+  );
+  const appsOf = useMemo(
+    () => (scene.parts ? argoApps(scene.parts) : new Map<string, string[]>()),
+    [scene.parts],
+  );
   const pathNamespaces = useMemo(
     () =>
       path === null
@@ -892,7 +887,7 @@ export function MapCanvas({
         : new Set([...path].map((id) => model.byId.get(id)?.namespace)),
     [path, model],
   );
-  // Architecture draws the path's own edges while it shows, spread off what is drawn at rest.
+  // A parts layout draws the path's own edges while it shows, spread off what is drawn at rest.
   const pathEdges = useMemo(
     () =>
       scene.parts && path
@@ -923,14 +918,22 @@ export function MapCanvas({
     const parts = scene.parts;
     if (parts) {
       const dimId = (id: string) => searching && !lit(id);
+      // A selected owner row is marked on its own, not on the box it aliases to.
       const item =
-        selected === null ? null : (parts.alias[selected] ?? selected);
+        selected === null || rowIds.has(selected)
+          ? null
+          : (parts.alias[selected] ?? selected);
       return (
         <>
           {[...parts.frames]
             .sort((a, b) => FRAME_DEPTH[a.kind] - FRAME_DEPTH[b.kind])
             .map((f) => (
-              <ArchFrame key={f.key} frame={f} />
+              <ArchFrame
+                key={f.key}
+                frame={f}
+                apps={appsOf.get(f.key)?.join(" ")}
+                movable={handles?.[f.key] === f.key}
+              />
             ))}
           {parts.tiles.map((t) => (
             <ArchTile
@@ -964,10 +967,24 @@ export function MapCanvas({
               }
             />
           ))}
+          {parts.items.flatMap((it) =>
+            (it.rows ?? []).map((r) => (
+              <ArchRow
+                key={r.id}
+                row={r}
+                kind={model.byId.get(r.id)?.kind ?? ""}
+                status={model.byId.get(r.id)?.status ?? r.status}
+                selected={r.id === selected}
+                dim={dimId(r.id)}
+                off={off(r.id)}
+              />
+            )),
+          )}
           {parts.squares.map((s) => (
             <ArchSquare
               key={s.id}
               square={s}
+              kind={model.byId.get(s.id)?.kind ?? "Pod"}
               status={model.byId.get(s.id)?.status ?? s.status}
               selected={s.id === selected}
               dim={dimId(s.id)}
@@ -985,32 +1002,6 @@ export function MapCanvas({
         {scene.hulls.map((h) => (
           <MapHull key={h.namespace} namespace={h.namespace} rect={h.rect} />
         ))}
-        {scene.boxes.map((b) => {
-          const on = b.node !== null && b.node.id === selected;
-          const dim = searching && b.node !== null && !lit(b.node.id);
-          return (
-            <Fragment key={b.key}>
-              {/* Over the boxes around it, under the box itself. */}
-              {on && b.node ? (
-                <BoxHalo
-                  key={picks}
-                  box={b}
-                  id={b.node.id}
-                  dim={dim}
-                  off={off(b.node.id)}
-                />
-              ) : null}
-              <MapBox
-                box={b}
-                status={b.node ? model.byId.get(b.node.id)?.status : undefined}
-                focus={b.node !== null && b.node.id === focusId}
-                selected={on}
-                dim={dim}
-                off={b.node !== null && off(b.node.id)}
-              />
-            </Fragment>
-          );
-        })}
         <g>
           {edges.map((e) => (
             <MapEdgeLine
@@ -1026,15 +1017,16 @@ export function MapCanvas({
     );
   }, [
     aliasedTo,
+    rowIds,
+    appsOf,
+    handles,
     scene,
     model,
     edges,
-    focusId,
     selected,
     searching,
     lit,
     dimEdge,
-    picks,
     path,
     off,
     pathNamespaces,
@@ -1086,6 +1078,7 @@ export function MapCanvas({
               key={`${selected}|${picks}`}
               box={box}
               id={selected}
+              round={archRound(scene.parts, selected)}
               dim={searching && !lit(selected)}
               off={off(selected)}
             />
@@ -1132,14 +1125,13 @@ export function MapCanvas({
     );
   }, [scene, model, hot, selected, searching, lit, picks, off]);
 
-  // Nodes, boxes and areas are found from the event's target, so the drawing itself
+  // Nodes, parts and areas are found from the event's target, so the drawing itself
   // holds no handlers.
   const hit = (target: EventTarget | null, selector: string) =>
     target instanceof Element ? target.closest(selector) : null;
   const onPointerDown = (e: ReactPointerEvent) => {
     if (e.button !== 0 || compact) return;
-    if (!MOVED_BY_HAND.has(layout)) {
-      // Architecture and Lanes place everything themselves: a drag anywhere pans (map layouts spec §10).
+    const pan = () =>
       startDrag(e, {
         type: "pan",
         x: e.clientX,
@@ -1147,29 +1139,28 @@ export function MapCanvas({
         view: viewRef.current,
         moved: false,
       });
-      return;
+    // Architecture and Lanes place everything themselves: a drag anywhere pans (map layouts spec §10).
+    if (!MOVED_BY_HAND.has(layout)) return pan();
+    if (handles) {
+      // Grouped moves the one unit the part under the pointer belongs to (decision D8); the
+      // cluster row's strip, the Platform frame and empty space move nothing, so they pan.
+      const el = hit(e.target, "[data-id], [data-key]");
+      const key = el?.getAttribute("data-id") ?? el?.getAttribute("data-key");
+      const unit = key ? handles[key] : undefined;
+      return unit ? startMove(e, [unit]) : pan();
     }
-    const el = hit(e.target, "[data-id], [data-box], [data-hull]");
+    const el = hit(e.target, "[data-id], [data-hull]");
     const hull = el?.getAttribute("data-hull");
-    const box = el?.getAttribute("data-box");
     const id = el?.getAttribute("data-id");
     if (hull) {
       startMove(
         e,
         scene.icons.filter((s) => s.node.namespace === hull).map((s) => s.id),
       );
-    } else if (box) {
-      startMove(e, boxContents(box));
     } else if (id) {
       startMove(e, [id]);
     } else {
-      startDrag(e, {
-        type: "pan",
-        x: e.clientX,
-        y: e.clientY,
-        view: viewRef.current,
-        moved: false,
-      });
+      pan();
     }
   };
   const onClick = (e: React.MouseEvent) => {
@@ -1223,14 +1214,15 @@ export function MapCanvas({
           </g>
         </svg>
       </div>
-      {scene.parts && !compact ? (
+      {scene.parts ? (
         <ArchOverlay
           chips={scene.parts.chips}
           tiles={scene.parts.tiles}
           view={view}
           onToggle={toggle}
         >
-          {namespaceMenu
+          {/* The drawer opens fold chips but has no namespace menus. */}
+          {namespaceMenu && !compact
             ? scene.parts.headers
                 .filter((h) => h.menu)
                 .map((h) => (
@@ -1243,10 +1235,13 @@ export function MapCanvas({
                         namespaceMenu.lists.application.includes(h.namespace))
                     }
                     // Right of the name, which `fitText` keeps 54 px (50 on a label) short of the
-                    // header's edge, and above a card header's Argo CD badge line.
+                    // header's edge, and above a card header's Argo CD badge line; in the middle
+                    // of a tab's 26 px, after its badge.
                     box={{
                       x: h.box.x + h.box.w - 26,
-                      y: h.look === "label" ? h.box.y + 1 : h.box.y + 4,
+                      y:
+                        h.box.y +
+                        (h.look === "label" ? 1 : h.look === "tab" ? 3 : 4),
                       w: 22,
                       h: 20,
                     }}
@@ -1312,15 +1307,19 @@ export function MapCanvas({
               </ul>
               <ul className={styles.legendList}>
                 {LEGEND_EDGES.filter(
-                  ([style]) => !(parted && style === "outside"),
-                ).map(([style, text]) => (
-                  <li key={style}>
-                    <span
-                      className={`${styles.swatch} ${styles[`key-${style}`]}`}
-                    />
-                    {text}
-                  </li>
-                ))}
+                  // Architecture and Lanes have no outside box; Grouped names its cluster row there.
+                  ([style]) => !(parted && !grouped && style === "outside"),
+                ).map(([style, text]) => {
+                  const row = grouped && style === "outside";
+                  return (
+                    <li key={style}>
+                      <span
+                        className={`${styles.swatch} ${styles[row ? "key-cluster" : `key-${style}`]}`}
+                      />
+                      {row ? LEGEND_CLUSTER_ROW : text}
+                    </li>
+                  );
+                })}
                 {arch
                   ? LEGEND_LINES.map(([style, text]) => (
                       <li key={style}>

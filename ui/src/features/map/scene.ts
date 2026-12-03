@@ -5,7 +5,6 @@ import type { NamespaceRole } from "../../ipc/generated/NamespaceRole";
 import { ACCESS, USE } from "./layout/constants";
 import { layoutCluster } from "./layout/force";
 import {
-  boxText,
   cellW,
   type Flow,
   leafSize,
@@ -13,20 +12,12 @@ import {
   type Positions,
   type Rect,
 } from "./layout/geometry";
-import {
-  boxRects,
-  type GroupTree,
-  groupedEdges,
-  groupTree,
-  layoutGrouped,
-  ROOT,
-} from "./layout/grouped";
 import { layoutClusterLayered, layoutFocus } from "./layout/layered";
 import { type MapModel, nodeOf } from "./model";
 
 /**
- * The layouts of spec E §7.1 and map layouts spec §6 and §7. Force is offered on the cluster map
- * only; Architecture and Lanes draw `SceneParts` rather than icons and boxes.
+ * The layouts of spec E §7.1 and map layouts spec §6, §7 and §8. Force is offered on the cluster
+ * map only; Architecture, Lanes and Grouped draw `SceneParts` rather than icons.
  */
 export type LayoutName =
   | "architecture"
@@ -39,6 +30,7 @@ export type LayoutName =
 export const PARTS_LAYOUTS: ReadonlySet<LayoutName> = new Set([
   "architecture",
   "lanes",
+  "grouped",
 ]);
 
 /**
@@ -69,11 +61,8 @@ export function arrange(
   o: ArrangeOptions,
   prev?: Positions,
 ): Positions {
-  // Architecture and Lanes place nothing by hand: MapCanvas calls their layout for a whole scene.
+  // The parts layouts place nothing here: MapCanvas calls their layout for a whole scene.
   if (PARTS_LAYOUTS.has(o.layout)) return {};
-  if (o.layout === "grouped") {
-    return layoutGrouped(model, ids, o.flow, o.focusId);
-  }
   if (o.layout === "force") return layoutCluster(model, ids, prev);
   return o.page === "cluster"
     ? layoutClusterLayered(model, ids)
@@ -87,20 +76,6 @@ export interface SceneIcon {
   x: number;
   y: number;
   size: number;
-}
-
-/**
- * A Grouped box: an owner (with its node), a namespace, the outside, or the Cluster-wide
- * access box.
- */
-export interface SceneBox {
-  key: string;
-  node: GraphNode | null;
-  kind: string;
-  namespace: string;
-  rect: Rect;
-  title: string;
-  sub: string;
 }
 
 export type EdgeStyle = "own" | "net" | "use" | "access" | "bridge";
@@ -348,7 +323,7 @@ export interface SceneLine {
   app: string | null;
 }
 
-/** What Architecture draws (map layouts spec §5.1). */
+/** What the parts layouts draw (map layouts spec §5.1). */
 export interface SceneParts {
   frames: SceneFrame[];
   headers: SceneHeader[];
@@ -367,15 +342,16 @@ export interface SceneParts {
 
 export interface Scene {
   icons: SceneIcon[];
-  boxes: SceneBox[];
+  /** Always empty: no layout draws the old Grouped's boxes any more. */
+  boxes: [];
   edges: SceneEdge[];
   hulls: SceneHull[];
   extent: Rect;
-  /** Where each drawn node is: an icon's centre, or an owner box's centre. */
+  /** Where each drawn node is: an icon's centre, or a part's centre. */
   centres: Record<string, Point>;
-  /** The Grouped containment, for moving a box with its contents. */
-  tree: GroupTree | null;
-  /** Architecture's frames, items, squares, tiles and lines; null for the other layouts. */
+  /** Always null: no layout keeps the old Grouped's containment tree any more. */
+  tree: null;
+  /** The parts layouts' frames, items, squares, tiles and lines; null for Layered and Force. */
   parts: SceneParts | null;
 }
 
@@ -437,7 +413,7 @@ export function buildScene(
   pos: Positions,
 ): Scene {
   if (PARTS_LAYOUTS.has(o.layout)) {
-    // MapCanvas draws Architecture and Lanes from their own scenes; this is never theirs.
+    // MapCanvas draws the parts layouts from their own scenes; this is never theirs.
     return {
       icons: [],
       boxes: [],
@@ -465,60 +441,6 @@ export function buildScene(
       s.y + s.size / 2 + 28,
     );
   };
-
-  if (o.layout === "grouped") {
-    const tree = groupTree(model, ids);
-    const { boxes: rects, extent } = boxRects(model, tree, pos, o.focusId);
-    const icons = ids.filter((id) => !tree.groups[id]).map(icon);
-    const boxes = Object.keys(rects)
-      .filter((k) => k !== ROOT)
-      .sort((a, b) => tree.depth[a] - tree.depth[b])
-      .map((k): SceneBox => {
-        const g = tree.groups[k];
-        const text = boxText(model, g);
-        return {
-          key: k,
-          node: g.id ? nodeOf(model, g.id) : null,
-          kind: g.kind,
-          namespace: g.namespace,
-          rect: rects[k],
-          title: text.title,
-          sub: text.sub,
-        };
-      });
-    const centres: Record<string, Point> = {};
-    for (const s of icons) centres[s.id] = { x: s.x, y: s.y };
-    for (const b of boxes) {
-      if (b.node) centres[b.node.id] = { x: b.rect.cx, y: b.rect.cy };
-    }
-    const edges = groupedEdges(model, tree, pos, o.flow, o.focusId).map(
-      (e): SceneEdge => ({
-        key: `${e.from}>${e.rel}>${e.to}`,
-        from: e.from,
-        rel: e.rel,
-        to: e.to,
-        ids: e.ids,
-        d: e.d,
-        head: e.head,
-        style: e.via ? "bridge" : e.cls,
-        across:
-          nodeOf(model, e.from).namespace !== nodeOf(model, e.to).namespace,
-        mid: e.mid,
-        rest: true,
-        ...(e.via ? { via: e.via } : {}),
-      }),
-    );
-    return {
-      icons,
-      boxes,
-      edges,
-      hulls: [],
-      extent,
-      centres,
-      tree,
-      parts: null,
-    };
-  }
 
   const icons = ids.map(icon);
   const centres: Record<string, Point> = {};

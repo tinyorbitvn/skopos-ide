@@ -91,12 +91,13 @@ export function DrawerMap({
           ids={ids}
           layout="grouped"
           page="object"
-          flow="v"
           focusId={focusId}
           memoryKey={`${clusterId}|drawer|${focusId}`}
           selected={shown}
           onSelect={setSelected}
           compact
+          namespaces={snapshot?.namespaces}
+          missing={snapshot?.missing}
         />
         {node !== null ? (
           <section

@@ -99,59 +99,6 @@
   fill: var(--text-secondary);
 }
 
-.box {
-  cursor: pointer;
-}
-
-.box rect {
-  fill: var(--surface-card);
-  stroke: var(--border-default);
-  stroke-width: 1;
-}
-
-.boxNamespace rect,
-.boxAccess rect {
-  fill: var(--surface-page);
-  stroke: var(--border-strong-color);
-  stroke-width: 1.5;
-  stroke-dasharray: 6 4;
-}
-
-.boxExternal rect {
-  fill: var(--surface-sunken);
-  stroke: var(--border-strong-color);
-  stroke-width: 1.5;
-  stroke-dasharray: 2 3;
-}
-
-/* Argo CD boxes hold namespaces' objects: page fill as a namespace, with a solid line. */
-.boxApplication rect,
-.boxApplicationSet rect {
-  fill: var(--surface-page);
-  stroke: var(--border-strong-color);
-  stroke-width: 1.5;
-}
-
-.boxReplicaSet rect {
-  fill: var(--surface-sunken);
-  stroke-dasharray: 4 3;
-}
-
-.boxOwner rect {
-  fill: var(--surface-card);
-}
-
-.box.focus > rect {
-  stroke: var(--border-accent);
-  stroke-width: 2;
-}
-
-/* After the focus, so the selected focus takes the selection's line. */
-.box.selected > rect {
-  stroke: var(--border-accent);
-  stroke-width: 2.5;
-}
-
 /* The selection's halo (spec E §8.4): a soft accent line outside the selected line. It
    grows out of that line, blinks three times and stays; reduced motion shows it at rest. */
 .halo {
@@ -184,19 +131,6 @@
   50% {
     opacity: 0;
   }
-}
-
-.boxTitle {
-  font-family: var(--font-sans);
-  font-size: var(--text-13);
-  font-weight: 600;
-  fill: var(--text-primary);
-}
-
-.boxSub {
-  font-family: var(--font-sans);
-  font-size: var(--text-11);
-  fill: var(--text-secondary);
 }
 
 .edge {
@@ -367,6 +301,13 @@
   border: 1.5px dotted var(--border-strong-color);
 }
 
+/* Grouped's cluster row, drawn as the strip frame. */
+.key-cluster {
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-default);
+  background: var(--surface-page);
+}
+
 .key-own,
 .key-net,
 .key-use,
@@ -427,6 +368,23 @@
   stroke-dasharray: 4 3;
 }
 
+/* Grouped (map layouts spec §8): dashed namespace frames, and Argo CD frames tinted around them. */
+.frame-namespace rect {
+  fill: var(--surface-page);
+  stroke: var(--border-strong-color);
+  stroke-dasharray: 5 3;
+}
+
+.frame-argo rect {
+  fill: var(--surface-accent-soft);
+  stroke: var(--border-strong-color);
+}
+
+/* A frame a drag moves takes the pointer over its whole area, filled or not. */
+.movable > rect {
+  pointer-events: all;
+}
+
 /* Lanes (map layouts spec §7): rows across the bands, under the bands' dashed edges. */
 .frame-lane rect {
   fill: var(--surface-inset);
@@ -458,6 +416,13 @@
   fill: var(--text-secondary);
 }
 
+.frameSub {
+  font-family: var(--font-sans);
+  font-size: var(--text-11);
+  font-weight: 400;
+  fill: var(--text-secondary);
+}
+
 .archHeader rect {
   fill: transparent;
   stroke: none;
@@ -476,17 +441,20 @@
   font-size: var(--text-13);
 }
 
+/* Regular even in a name's text, where a tab or row runs its sub line on after the name. */
 .archSub,
 .archBadge,
 .rowDetail {
   font-family: var(--font-sans);
   font-size: var(--text-11);
+  font-weight: 400;
   fill: var(--text-secondary);
 }
 
 .archItem,
 .archTile,
 .tileRow,
+.ownerRow,
 .square {
   cursor: pointer;
 }
@@ -496,17 +464,41 @@
   stroke-width: 1;
 }
 
+/* A Grouped owner box's row: an owned ReplicaSet or Job over its Pods. */
+.ownerRow > rect {
+  fill: var(--surface-page);
+  stroke-width: 1;
+}
+
 .archItem:not([data-status]) > rect {
   stroke: var(--border-default);
 }
 
 .look-chip .archName,
-.look-row .archName {
+.look-row .archName,
+.look-circle .archName,
+.ownerRow .archName {
   font-weight: 500;
+}
+
+/* Grouped's circle: a ring in its status colour around the kind's icon. */
+.archItem.look-circle > circle {
+  fill: var(--surface-card);
+  stroke-width: 2;
+}
+
+.look-circle:not([data-status]) > circle {
+  stroke: var(--border-default);
+}
+
+.look-circle.selected > circle {
+  stroke: var(--border-accent);
+  stroke-width: 2.5;
 }
 
 .archItem.selected > rect,
 .tileRow.selected > rect,
+.ownerRow.selected > rect,
 .archTile.selected > rect {
   stroke: var(--border-accent);
   stroke-width: 2.5;
@@ -544,6 +536,17 @@
 .square.selected {
   stroke: var(--border-accent);
   stroke-width: 2;
+}
+
+/* A Grouped namespace frame's corner tab. */
+.archHeader.tabHeader > rect {
+  fill: var(--surface-card);
+  stroke: var(--border-strong-color);
+  stroke-width: 1;
+}
+
+.tabHeader .archSub {
+  font-size: var(--text-12);
 }
 
 .fill-nominal {

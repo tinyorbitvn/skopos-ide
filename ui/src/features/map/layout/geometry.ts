@@ -1,4 +1,3 @@
-import { type MapModel, nodeOf, statusLine } from "../model";
 import { FOCUS_SIZE, NODE_SIZE } from "./constants";
 
 /** `h` runs the flow left to right; `v` runs it top to bottom for narrow panels. */
@@ -36,43 +35,4 @@ export function leafSize(focus: boolean): number {
 /** The width of a node's cell: its icon with room around it, or its name. */
 export function cellW(name: string, focus: boolean): number {
   return Math.max(leafSize(focus) + 16, 2 * labelHalf(name));
-}
-
-/** What a Grouped box shows in its head. */
-export interface BoxText {
-  title: string;
-  sub: string;
-}
-
-/** A box of the Grouped layout, as `boxText` reads it. */
-export interface BoxRef {
-  kind: string;
-  /** The owner's node id; empty for the other boxes. */
-  id: string;
-  name: string;
-  /** The one namespace of what an Application's box holds, shown in its head. */
-  place?: string;
-}
-
-export function boxText(model: MapModel, box: BoxRef): BoxText {
-  if (box.kind === "Namespace") return { title: box.name, sub: "Namespace" };
-  if (box.kind === "External") {
-    return { title: "Outside the cluster", sub: "Load balancers" };
-  }
-  if (box.kind === "Access") {
-    return {
-      title: "Cluster-wide access",
-      sub: "ClusterRoleBindings and ClusterRoles",
-    };
-  }
-  const node = nodeOf(model, box.id);
-  const parts = [node.kind, box.place, statusLine(node)];
-  return { title: node.name, sub: parts.filter(Boolean).join(" · ") };
-}
-
-/** The width a box's head needs for its icon, title and subtitle. */
-export function headW(text: BoxText): number {
-  return Math.ceil(
-    46 + Math.max(text.title.length * 8, text.sub.length * 7.2) + 16,
-  );
 }
