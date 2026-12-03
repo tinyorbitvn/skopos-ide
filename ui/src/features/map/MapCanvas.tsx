@@ -30,7 +30,7 @@ import {
 import { KindIcon } from "./icons/KindIcon";
 import { columnsFor } from "./layout/architecture";
 import { architectureScene } from "./layout/architectureEdges";
-import type { Flow, Positions } from "./layout/grouped";
+import type { Flow, Positions } from "./layout/geometry";
 import { lanesScene } from "./layout/lanesEdges";
 import { settle } from "./layout/partsEdges";
 import styles from "./MapCanvas.module.css";
@@ -43,6 +43,7 @@ import {
   buildScene,
   FIT_PAD,
   type LayoutName,
+  MOVED_BY_HAND,
   PARTS_LAYOUTS,
   type SceneBox,
   type SceneEdge,
@@ -1137,7 +1138,7 @@ export function MapCanvas({
     target instanceof Element ? target.closest(selector) : null;
   const onPointerDown = (e: ReactPointerEvent) => {
     if (e.button !== 0 || compact) return;
-    if (parted) {
+    if (!MOVED_BY_HAND.has(layout)) {
       // Architecture and Lanes place everything themselves: a drag anywhere pans (map layouts spec §10).
       startDrag(e, {
         type: "pan",

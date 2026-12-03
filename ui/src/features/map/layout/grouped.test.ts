@@ -13,7 +13,7 @@ import {
   rbacGraph,
 } from "../../../test/graph";
 import { buildModel, type MapModel } from "../model";
-import { boxText, leafSize } from "./geometry";
+import { boxText, leafSize, type Positions, type Rect } from "./geometry";
 import {
   ACCESS_BOX,
   appNamespaceKey,
@@ -23,9 +23,7 @@ import {
   groupedEdges,
   groupTree,
   layoutGrouped,
-  type Positions,
   poly,
-  type Rect,
   ROOT,
 } from "./grouped";
 

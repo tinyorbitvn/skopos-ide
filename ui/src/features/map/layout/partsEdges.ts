@@ -10,7 +10,7 @@ import {
   type SceneParts,
   styleOf,
 } from "../scene";
-import type { Point } from "./grouped";
+import type { Point } from "./geometry";
 import {
   GAP,
   type PartsInput,

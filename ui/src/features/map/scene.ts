@@ -4,17 +4,21 @@ import type { GraphStatus } from "../../ipc/generated/GraphStatus";
 import type { NamespaceRole } from "../../ipc/generated/NamespaceRole";
 import { ACCESS, USE } from "./layout/constants";
 import { layoutCluster } from "./layout/force";
-import { boxText, cellW, leafSize } from "./layout/geometry";
+import {
+  boxText,
+  cellW,
+  type Flow,
+  leafSize,
+  type Point,
+  type Positions,
+  type Rect,
+} from "./layout/geometry";
 import {
   boxRects,
-  type Flow,
   type GroupTree,
   groupedEdges,
   groupTree,
   layoutGrouped,
-  type Point,
-  type Positions,
-  type Rect,
   ROOT,
 } from "./layout/grouped";
 import { layoutClusterLayered, layoutFocus } from "./layout/layered";
@@ -31,10 +35,20 @@ export type LayoutName =
   | "layered"
   | "force";
 
-/** The layouts that draw `SceneParts`: MapCanvas builds their whole scene, nothing is moved by hand. */
+/** The layouts that draw `SceneParts`: MapCanvas builds their whole scene. */
 export const PARTS_LAYOUTS: ReadonlySet<LayoutName> = new Set([
   "architecture",
   "lanes",
+]);
+
+/**
+ * The layouts whose drawing moves by hand (map layouts spec §10): a drag on what they draw moves
+ * it; in the others a drag anywhere pans.
+ */
+export const MOVED_BY_HAND: ReadonlySet<LayoutName> = new Set([
+  "grouped",
+  "layered",
+  "force",
 ]);
 
 export interface ArrangeOptions {

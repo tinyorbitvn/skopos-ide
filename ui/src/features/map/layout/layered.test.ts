@@ -10,8 +10,7 @@ import {
   rbacGraph,
 } from "../../../test/graph";
 import { buildModel, type MapModel } from "../model";
-import { cellW, leafSize } from "./geometry";
-import type { Positions } from "./grouped";
+import { cellW, leafSize, type Positions } from "./geometry";
 import { layoutClusterLayered, layoutFocus, ranks } from "./layered";
 import { neighborhood } from "./neighborhood";
 

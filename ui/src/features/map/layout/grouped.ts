@@ -11,18 +11,16 @@ import {
   PAD,
   USE,
 } from "./constants";
-import { boxText, cellW, headW, leafSize } from "./geometry";
-
-/** `h` runs the flow left to right; `v` runs it top to bottom for narrow panels. */
-export type Flow = "h" | "v";
-
-export interface Point {
-  x: number;
-  y: number;
-}
-
-/** Node centres, and for boxes their top-left corner, by node id or box key. */
-export type Positions = Record<string, Point>;
+import {
+  boxText,
+  cellW,
+  type Flow,
+  headW,
+  leafSize,
+  type Point,
+  type Positions,
+  type Rect,
+} from "./geometry";
 
 /**
  * A Grouped box: an owner (keyed by its node id), a namespace, the outside, the
@@ -663,17 +661,6 @@ export function layoutGrouped(
     };
   }
   return block(ROOT).pts;
-}
-
-/** A box or a node's rectangle; `lab` is the room its name takes below it. */
-export interface Rect {
-  x0: number;
-  y0: number;
-  x1: number;
-  y1: number;
-  lab: number;
-  cx: number;
-  cy: number;
 }
 
 /** What a node takes: its cell's width, its icon and the name under it. */

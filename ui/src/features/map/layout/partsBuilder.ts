@@ -21,7 +21,7 @@ import {
   type SceneHeader,
   type SceneParts,
 } from "../scene";
-import type { Point } from "./grouped";
+import type { Point } from "./geometry";
 import type { Container } from "./route";
 import { CARD_SQUARES, podStrip, type SquareSize, stripPods } from "./squares";
 import { fitText } from "./text";
