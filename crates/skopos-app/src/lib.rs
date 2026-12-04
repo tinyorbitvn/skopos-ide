@@ -290,6 +290,7 @@ fn run_app(
             commands::metrics::metrics_usage,
             commands::metrics::nodes_disk_usage,
             commands::metrics::volumes_usage,
+            commands::metrics::metrics_node_pods_usage,
             commands::metrics::metrics_secret_set,
             commands::metrics::metrics_secret_saved,
             commands::windows::window_layout_get,

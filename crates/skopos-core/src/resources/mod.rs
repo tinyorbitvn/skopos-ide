@@ -43,7 +43,7 @@ pub use hub::NAMESPACE_LISTS_AT_ONCE;
 pub(crate) use hub::{RowShape, Scope, WatchHub};
 pub(crate) use names::NAMES_TTL;
 pub use names::{ObjectName, ObjectNames};
-pub(crate) use ops::{invalid, is_path_segment};
+pub(crate) use ops::{invalid, is_path_segment, selector_value};
 pub use ops::{InvolvedRef, Propagation};
 pub use patch::PatchKind;
 pub use sanitize::strip_for_list;

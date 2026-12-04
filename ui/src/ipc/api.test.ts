@@ -369,6 +369,11 @@ test.each<[string, () => Promise<unknown>, Record<string, unknown>]>([
     { id: "c1", nodes: ["n1", "n2"] },
   ],
   [
+    "metrics_node_pods_usage",
+    () => api.metricsNodePodsUsage("c1", "n1"),
+    { id: "c1", node: "n1" },
+  ],
+  [
     "metrics_secret_set",
     () => api.metricsSecretSet("c1", "s3cret", { kind: "metricsServer" }),
     { clusterId: "c1", secret: "s3cret", provider: { kind: "metricsServer" } },

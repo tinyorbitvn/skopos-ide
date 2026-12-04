@@ -3,6 +3,8 @@
 
 mod detect;
 mod disk;
+mod node_pods;
+mod pod_resources;
 pub(crate) mod prometheus;
 mod query;
 mod remote;
@@ -12,6 +14,10 @@ pub use detect::MetricsLimits;
 mod usage;
 mod volumes;
 pub use disk::{NodeDisk, NodeDiskSnapshot};
+pub use node_pods::{
+    CpuMemorySource, GpuSource, GpuUsage, KubeletSummary, NodePodsState, NodePodsUsage, PodUsage,
+    UsageAmount,
+};
 pub(crate) use usage::{parse_quantity, METRICS_API};
 pub use usage::{UsageItem, UsageOf, UsageSnapshot};
 pub use volumes::{VolumeUsage, VolumeUsageSnapshot};

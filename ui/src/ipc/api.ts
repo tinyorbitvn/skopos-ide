@@ -61,6 +61,7 @@ import type { MetricsTarget } from "./generated/MetricsTarget";
 import type { MoveOutcome } from "./generated/MoveOutcome";
 import type { MoveTarget } from "./generated/MoveTarget";
 import type { NodeDiskSnapshot } from "./generated/NodeDiskSnapshot";
+import type { NodePodsUsage } from "./generated/NodePodsUsage";
 import type { ObjectNames } from "./generated/ObjectNames";
 import type { ObjectRef } from "./generated/ObjectRef";
 import type { PortForward } from "./generated/PortForward";
@@ -801,6 +802,13 @@ export const api = {
    */
   volumesUsage: (clusterId: string, nodes: string[]) =>
     call<VolumeUsageSnapshot>("volumes_usage", { id: clusterId, nodes }),
+  /**
+   * The Pods bound to `node`, each with its CPU, memory, disk and GPU use against its
+   * requests and limits: from the node's kubelet (metrics-server when that is forbidden),
+   * and dcgm-exporter in Prometheus for GPUs. Nothing is asked when metrics are set to None.
+   */
+  metricsNodePodsUsage: (clusterId: string, node: string) =>
+    call<NodePodsUsage>("metrics_node_pods_usage", { id: clusterId, node }),
   /**
    * Saves the metrics URL's password or token in the keychain, replacing the saved one. The
    * core validates `provider`, the setting about to be saved, first and refuses the secret

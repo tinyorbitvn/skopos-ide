@@ -1,0 +1,23 @@
+{
+  "node": { "nodeName": "n1", "fs": { "usedBytes": 1, "capacityBytes": 2 } },
+  "pods": [
+    {
+      "podRef": { "name": "web-0", "namespace": "shop", "uid": "uid-web-0" },
+      "cpu": { "time": "2026-12-04T10:00:00Z", "usageNanoCores": 250000000 },
+      "memory": { "time": "2026-12-04T10:00:05Z", "workingSetBytes": 134217728 },
+      "ephemeral-storage": { "time": "2026-12-04T10:00:01Z", "usedBytes": 20971520 }
+    },
+    {
+      "podRef": { "name": "kube-apiserver-n1", "namespace": "kube-system", "uid": "3c1d066dcbd3f9058c64129a566af2be" },
+      "cpu": { "time": "2026-12-04T10:00:02Z", "usageNanoCores": 1500000000 },
+      "memory": { "time": "2026-12-04T10:00:02Z", "workingSetBytes": 536870912 },
+      "ephemeral-storage": { "usedBytes": 4096 }
+    },
+    {
+      "podRef": { "name": "half", "namespace": "shop", "uid": "uid-half" },
+      "cpu": { "time": "2026-12-04T09:59:00Z" },
+      "memory": { "workingSetBytes": -5 }
+    },
+    { "podRef": { "name": "no-uid", "namespace": "shop" }, "cpu": { "usageNanoCores": 1 } }
+  ]
+}

@@ -5,7 +5,7 @@ use skopos_core::error::IpcError;
 use skopos_core::kubeconfig::ClusterId;
 use skopos_core::metrics::{
     MetricsProvider, MetricsProviderSetting, MetricsRange, MetricsResult, MetricsTarget,
-    NodeDiskSnapshot, UsageOf, UsageSnapshot, VolumeUsageSnapshot,
+    NodeDiskSnapshot, NodePodsUsage, UsageOf, UsageSnapshot, VolumeUsageSnapshot,
 };
 use skopos_core::secrets::Secret;
 use tauri::State;
@@ -60,6 +60,15 @@ pub async fn volumes_usage(
     nodes: Vec<String>,
 ) -> Result<VolumeUsageSnapshot, IpcError> {
     state.core.volumes_usage(&id, &nodes).await
+}
+
+#[tauri::command]
+pub async fn metrics_node_pods_usage(
+    state: State<'_, AppState>,
+    id: ClusterId,
+    node: String,
+) -> Result<NodePodsUsage, IpcError> {
+    state.core.node_pods_usage(&id, &node).await
 }
 
 /// The only command a secret crosses IPC in (spec I49).
