@@ -11,8 +11,12 @@ use serde::Serialize;
 use serde_json::Value;
 use ts_rs::TS;
 
+use super::dcgm;
+use super::detect::PrometheusApi;
 use super::disk::NODE_TIMEOUT;
 use super::pod_resources::{pod_resources, Bounds, PodResources};
+use super::prometheus::{Sample, Transport};
+use super::templates::dcgm_query;
 use super::{MetricsProvider, NoProviderChoice, UsageItem, UsageOf, UsageSnapshot};
 use crate::app_core::AppCore;
 use crate::cluster::get_raw;
@@ -307,16 +311,6 @@ pub(crate) fn assemble(listed: Vec<Listed>, measured: Measured<'_>) -> Vec<PodUs
     pods
 }
 
-/// Whether any Pod has a GPU. GPU use itself is not read yet: every GPU Pod shows its
-/// allocation.
-fn gpu_source(pods: &[PodUsage]) -> GpuSource {
-    if pods.iter().any(|pod| pod.gpu.is_some()) {
-        GpuSource::NoPrometheus
-    } else {
-        GpuSource::NoGpuPods
-    }
-}
-
 /// What the node's kubelet gave.
 enum KubeletRead {
     Stats(Vec<PodStats>),
@@ -419,7 +413,7 @@ impl AppCore {
         )
         .await;
         let on_node = listed(&list?);
-        let (summary, cpu_memory_from, pods, timestamp) = match kubelet {
+        let (summary, cpu_memory_from, mut pods, timestamp) = match kubelet {
             KubeletRead::Stats(stats) => {
                 let newest = stats.iter().filter_map(|s| s.time).max();
                 (
@@ -449,7 +443,8 @@ impl AppCore {
                 )
             }
         };
-        let gpu_from = gpu_source(&pods);
+        let api = chosen.and_then(|chosen| chosen.api);
+        let gpu_from = self.gpu_source(id, api, &mut pods).await;
         Ok(NodePodsUsage {
             timestamp: timestamp.unwrap_or_else(|| Timestamp::now().to_string()),
             state: NodePodsState::Ready,
@@ -479,6 +474,52 @@ impl AppCore {
                 (source, None)
             }
         }
+    }
+
+    /// Where GPU use comes from, with dcgm-exporter's readings put on the GPU Pods when
+    /// Prometheus is in use and a Pod on the node has a GPU (spec §6.5).
+    async fn gpu_source(
+        &self,
+        id: &ClusterId,
+        api: Option<PrometheusApi>,
+        pods: &mut [PodUsage],
+    ) -> GpuSource {
+        if !pods.iter().any(|pod| pod.gpu.is_some()) {
+            return GpuSource::NoGpuPods;
+        }
+        let Some(api) = api else {
+            return GpuSource::NoPrometheus;
+        };
+        match self.dcgm_samples(id, &api).await {
+            Ok(samples) => {
+                dcgm::apply(pods, &dcgm::readings(&samples));
+                GpuSource::Dcgm
+            }
+            Err(err) => GpuSource::DcgmFailed {
+                message: err.message,
+            },
+        }
+    }
+
+    /// Every dcgm-exporter series Prometheus has now, through the provider's transport, with
+    /// the cluster label and tenant every other query uses.
+    async fn dcgm_samples(&self, id: &ClusterId, api: &PrometheusApi) -> CoreResult<Vec<Sample>> {
+        let client = self.cluster_client(id)?;
+        let remote;
+        let transport = match api {
+            PrometheusApi::ServiceProxy(endpoint) => Transport::ServiceProxy {
+                client: &client,
+                endpoint,
+            },
+            PrometheusApi::Remote(endpoint) => {
+                remote = self.remote(id, endpoint).await?;
+                Transport::Remote(&remote)
+            }
+        };
+        let limit = self.metrics().limits().query;
+        transport
+            .query_instant(&dcgm_query(transport.matcher()), limit)
+            .await
     }
 }
 

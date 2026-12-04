@@ -21,8 +21,9 @@ use skopos_core::error::ErrorCode;
 use skopos_core::helm::{ChartRef, HelmHomes, HelmInstallRequest, HelmRepoAdd};
 use skopos_core::kubeconfig::ClusterId;
 use skopos_core::metrics::{
-    LabelMatcher, MetricName, MetricsProvider, MetricsProviderSetting, MetricsRange, MetricsResult,
-    MetricsTarget, PrometheusChoice, UsageOf, UsageSnapshot, WorkloadKind,
+    CpuMemorySource, GpuSource, KubeletSummary, LabelMatcher, MetricName, MetricsProvider,
+    MetricsProviderSetting, MetricsRange, MetricsResult, MetricsTarget, PrometheusChoice, UsageOf,
+    UsageSnapshot, WorkloadKind,
 };
 use skopos_core::paths::AppPaths;
 use skopos_core::sessions::{SessionEvent, SessionOutput};
@@ -468,6 +469,21 @@ async fn prometheus_from_the_community_chart_answers_every_target() {
             has(r, &[], &[DiskUsage, DiskCapacity])
         })
         .await;
+
+        // The Node drawer's Pods (spec §10.2): kind has no GPU, so Prometheus is not asked for
+        // DCGM, and the kubelet gives CPU, memory and disk.
+        let usage = core.node_pods_usage(&id, NODES[0]).await.unwrap();
+        assert_eq!(usage.summary, KubeletSummary::Ok);
+        assert_eq!(usage.cpu_memory_from, CpuMemorySource::Kubelet);
+        assert_eq!(usage.gpu_from, GpuSource::NoGpuPods);
+        assert!(
+            usage
+                .pods
+                .iter()
+                .any(|p| p.memory.used.is_some_and(|m| m > 0.0) && p.disk.used.is_some()),
+            "{:?}",
+            usage.pods
+        );
     })
     .await;
 }

@@ -133,6 +133,24 @@ pub(crate) fn up_query(extra: Option<&LabelMatcher>) -> String {
     selector("up", &[], extra)
 }
 
+/// dcgm-exporter's GPU utilization and framebuffer in use, under the names of older releases
+/// (percent, MiB) and newer ones (ratio, bytes).
+pub(crate) const DCGM_METRICS: [&str; 4] = [
+    "DCGM_FI_DEV_GPU_UTIL",
+    "DCGM_FI_DEV_GPU_UTIL_RATIO",
+    "DCGM_FI_DEV_FB_USED",
+    "DCGM_FI_DEV_FB_USED_BYTES",
+];
+
+/// Every series of [`DCGM_METRICS`], with the cluster label when there is one (spec §6.5).
+pub(crate) fn dcgm_query(extra: Option<&LabelMatcher>) -> String {
+    selector(
+        "",
+        &[format!("__name__=~{}", quote(&DCGM_METRICS.join("|")))],
+        extra,
+    )
+}
+
 /// A pod counts while it is Pending or Running; completed pods keep their series.
 fn active(extra: Option<&LabelMatcher>) -> String {
     format!(
@@ -808,6 +826,19 @@ mod tests {
         }
         assert_eq!(
             selectors(&extra, &up_query(Some(&extra))),
+            (1, Vec::<String>::new())
+        );
+    }
+
+    #[test]
+    fn the_dcgm_query_asks_for_every_name_and_keeps_the_cluster_label() {
+        assert_eq!(
+            dcgm_query(None),
+            r#"{__name__=~"DCGM_FI_DEV_GPU_UTIL|DCGM_FI_DEV_GPU_UTIL_RATIO|DCGM_FI_DEV_FB_USED|DCGM_FI_DEV_FB_USED_BYTES"}"#
+        );
+        let extra = cluster_label(r#"eu "west" \1"#);
+        assert_eq!(
+            selectors(&extra, &dcgm_query(Some(&extra))),
             (1, Vec::<String>::new())
         );
     }

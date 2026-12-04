@@ -81,6 +81,13 @@ impl Target for Endpoint {
     }
 }
 
+/// One series of an instant answer: its labels and its value.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Sample {
+    pub(crate) labels: BTreeMap<String, String>,
+    pub(crate) value: f64,
+}
+
 /// How requests reach Prometheus (spec I37). Both transports send the same requests and read
 /// the answers alike; they differ in how they send and in the words of a refusal.
 #[derive(Clone, Copy)]
@@ -138,6 +145,20 @@ impl Transport<'_> {
     ) -> CoreResult<Vec<(f64, f64)>> {
         let request = range_request(self.target(), query, window)?;
         matrix_points(&self.call(request, limit).await?)
+    }
+
+    /// One instant query, evaluated now, keeping each series' labels.
+    pub(crate) async fn query_instant(
+        &self,
+        query: &str,
+        limit: Duration,
+    ) -> CoreResult<Vec<Sample>> {
+        let request = build_request(
+            self.target(),
+            "/api/v1/query",
+            &[("query", query.to_owned())],
+        )?;
+        vector_samples(&self.call(request, limit).await?)
     }
 }
 
@@ -319,6 +340,38 @@ fn matrix_points(data: &Value) -> CoreResult<Vec<(f64, f64)>> {
     Ok(sums
         .into_iter()
         .map(|(millis, value)| (millis as f64 / 1000.0, value))
+        .collect())
+}
+
+/// The series of an instant answer. A series without labels, or whose value is not a finite
+/// number written as text, is dropped.
+fn vector_samples(data: &Value) -> CoreResult<Vec<Sample>> {
+    if data["resultType"] != "vector" {
+        return Err(IpcError::new(
+            ErrorCode::Internal,
+            format!(
+                "Prometheus answered an instant query with {}",
+                data["resultType"]
+            ),
+        ));
+    }
+    Ok(data["result"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|series| {
+            let value = series["value"][1]
+                .as_str()?
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.is_finite())?;
+            let labels = series["metric"]
+                .as_object()?
+                .iter()
+                .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())))
+                .collect();
+            Some(Sample { labels, value })
+        })
         .collect())
 }
 
@@ -571,6 +624,34 @@ mod tests {
         assert_eq!(
             probe_request(&endpoint()).unwrap().uri().query(),
             Some("query=up")
+        );
+    }
+
+    #[test]
+    fn an_instant_answer_keeps_each_series_labels_and_drops_values_that_are_not_numbers() {
+        let data = json!({ "resultType": "vector", "result": [
+            { "metric": { "__name__": "DCGM_FI_DEV_GPU_UTIL", "pod": "a" }, "value": [1.0, "88"] },
+            { "metric": { "pod": "b" }, "value": [1.0, "NaN"] },
+            { "metric": { "pod": "c" }, "value": [1.0, "+Inf"] },
+            { "metric": { "pod": "d" }, "value": [1.0, 5] },
+            { "value": [1.0, "1"] },
+        ] });
+        assert_eq!(
+            vector_samples(&data).unwrap(),
+            [Sample {
+                labels: BTreeMap::from([
+                    ("__name__".to_owned(), "DCGM_FI_DEV_GPU_UTIL".to_owned()),
+                    ("pod".to_owned(), "a".to_owned()),
+                ]),
+                value: 88.0,
+            }]
+        );
+        let err = vector_samples(&json!({ "resultType": "matrix", "result": [] })).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Internal);
+        assert!(
+            vector_samples(&json!({ "resultType": "vector", "result": [] }))
+                .unwrap()
+                .is_empty()
         );
     }
 }

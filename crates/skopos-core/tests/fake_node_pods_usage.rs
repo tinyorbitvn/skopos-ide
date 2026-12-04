@@ -307,3 +307,127 @@ async fn a_forbidden_pods_list_fails_the_call() {
     let err = core.node_pods_usage(&id, "n1").await.unwrap_err();
     assert_eq!(err.code, ErrorCode::Forbidden);
 }
+
+fn pinned_prometheus() -> MetricsProviderSetting {
+    MetricsProviderSetting::Prometheus {
+        namespace: "monitoring".to_owned(),
+        service: "prom".to_owned(),
+        port: 9090,
+        scheme: None,
+        path_prefix: None,
+        tenant: None,
+        matcher: None,
+    }
+}
+
+fn vector(result: Value) -> ProxyReply {
+    ProxyReply::json(
+        200,
+        json!({ "status": "success", "data": { "resultType": "vector", "result": result } }),
+    )
+}
+
+/// A dcgm-exporter series for one GPU of `train`, labelled as a ServiceMonitor with
+/// `honorLabels: false` labels it: the workload in `exported_*`, the exporter's own Pod in `pod`.
+fn dcgm_series(name: &str, gpu: &str, value: &str) -> Value {
+    json!({
+        "metric": {
+            "__name__": name,
+            "gpu": gpu,
+            "namespace": "gpu-operator",
+            "pod": "dcgm-exporter-x",
+            "exported_namespace": "ml",
+            "exported_pod": "train",
+        },
+        "value": [1_764_842_400.0, value],
+    })
+}
+
+#[tokio::test]
+async fn dcgm_series_give_a_gpu_pod_its_utilization_and_vram() {
+    let (core, fake, id, _home) = connected_fake(FakeKubeConfig::default()).await;
+    upsert_pods(&fake);
+    fake.upsert(
+        "pods",
+        pod(
+            "ml",
+            "eval",
+            "uid-eval",
+            "n1",
+            json!({ "limits": { "nvidia.com/gpu": "1" } }),
+        ),
+    );
+    serve_summary(&fake, summary(json!([])));
+    fake.serve_proxy("monitoring", "prom:9090", |request| {
+        assert_eq!(request.path, "/api/v1/query");
+        vector(json!([
+            dcgm_series("DCGM_FI_DEV_GPU_UTIL", "0", "50"),
+            dcgm_series("DCGM_FI_DEV_GPU_UTIL", "1", "100"),
+            dcgm_series("DCGM_FI_DEV_FB_USED", "0", "1024"),
+        ]))
+    });
+    save_provider(&core, &id, pinned_prometheus());
+    let usage = core.node_pods_usage(&id, "n1").await.unwrap();
+    assert_eq!(usage.gpu_from, GpuSource::Dcgm);
+    assert_eq!(
+        pod_named(&usage, "train").gpu,
+        Some(GpuUsage {
+            allocated: 1.0,
+            resource: "nvidia.com/gpu".into(),
+            utilization: Some(0.75),
+            memory_bytes: Some(1024.0 * MIB_F),
+        })
+    );
+    // Prometheus had no series for `eval`: it keeps its allocation alone.
+    assert_eq!(
+        pod_named(&usage, "eval")
+            .gpu
+            .as_ref()
+            .map(|gpu| gpu.utilization),
+        Some(None)
+    );
+    let queries = fake.proxy_requests("monitoring", "prom:9090");
+    assert_eq!(queries.len(), 1);
+    assert!(
+        queries[0].params["query"].contains("DCGM_FI_DEV_FB_USED_BYTES"),
+        "{:?}",
+        queries[0].params
+    );
+}
+
+#[tokio::test]
+async fn a_failed_dcgm_query_keeps_the_allocation_and_prometheus_words() {
+    let (core, fake, id, _home) = connected_fake(FakeKubeConfig::default()).await;
+    upsert_pods(&fake);
+    serve_summary(&fake, summary(json!([])));
+    fake.serve_proxy("monitoring", "prom:9090", |_| {
+        ProxyReply::json(
+            500,
+            json!({ "status": "error", "errorType": "execution", "error": "query timed out" }),
+        )
+    });
+    save_provider(&core, &id, pinned_prometheus());
+    let usage = core.node_pods_usage(&id, "n1").await.unwrap();
+    assert_eq!(
+        usage.gpu_from,
+        GpuSource::DcgmFailed {
+            message: "query timed out".into()
+        }
+    );
+    let train = pod_named(&usage, "train").gpu.as_ref().unwrap();
+    assert_eq!((train.allocated, train.utilization), (1.0, None));
+    // The kubelet's part of the answer does not depend on Prometheus.
+    assert_eq!(usage.summary, KubeletSummary::Ok);
+}
+
+#[tokio::test]
+async fn without_a_gpu_pod_prometheus_is_not_asked() {
+    let (core, fake, id, _home) = connected_fake(FakeKubeConfig::default()).await;
+    fake.upsert("pods", pod("shop", "web-0", "uid-web", "n1", json!({})));
+    serve_summary(&fake, summary(json!([])));
+    fake.serve_proxy("monitoring", "prom:9090", |_| vector(json!([])));
+    save_provider(&core, &id, pinned_prometheus());
+    let usage = core.node_pods_usage(&id, "n1").await.unwrap();
+    assert_eq!(usage.gpu_from, GpuSource::NoGpuPods);
+    assert!(fake.proxy_requests("monitoring", "prom:9090").is_empty());
+}

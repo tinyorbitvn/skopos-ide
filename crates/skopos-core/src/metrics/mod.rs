@@ -1,6 +1,7 @@
 //! Metrics (F16): the provider setting, detection of Prometheus or metrics-server with a cache
 //! per cluster, and the queries the interface repeats on its own timer (spec §5.4).
 
+mod dcgm;
 mod detect;
 mod disk;
 mod node_pods;
