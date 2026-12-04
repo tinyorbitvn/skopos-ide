@@ -31,6 +31,11 @@
   background: var(--status-critical);
 }
 
+/* A share of a request, which a Pod may pass: one quiet colour, no levels. */
+.track[data-level="neutral"] .fill {
+  background: var(--text-tertiary);
+}
+
 .percent {
   flex: none;
   min-width: 4ch;

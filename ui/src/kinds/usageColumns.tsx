@@ -1,4 +1,3 @@
-import { USAGE_CRITICAL_AT, USAGE_WARN_AT } from "../design/UsageDonut";
 import type { TableColumn } from "../design/VirtualTable";
 import {
   columnCpu,
@@ -11,7 +10,7 @@ import {
 import { type DiskView, NO_ACCESS_TIP } from "../features/metrics/useNodesDisk";
 import type { UsageItem } from "../ipc/generated/UsageItem";
 import type { KubeObject } from "./objects";
-import styles from "./usageColumns.module.css";
+import { ShareBar } from "./ShareBar";
 
 export interface UsageView {
   /** Latest usage by row key (`namespace/name` for Pods, the name for nodes); null when there is none to show. */
@@ -91,13 +90,6 @@ export interface UsageShare {
   total: number | null;
 }
 
-/** A bar's level, at the thresholds the usage donut uses. */
-function level(percent: number): "ok" | "warn" | "critical" {
-  if (percent >= USAGE_CRITICAL_AT) return "critical";
-  if (percent >= USAGE_WARN_AT) return "warn";
-  return "ok";
-}
-
 export function percentOf(share: UsageShare | null): number | null {
   if (share === null || share.total === null || !(share.total > 0)) {
     return null;
@@ -144,28 +136,12 @@ export function shareColumn(
         );
       }
       return (
-        <span
-          className={styles.share}
-          data-testid={`usage-${id}`}
+        <ShareBar
+          percent={percent}
+          label={`${header} used`}
           title={`${format(share.used)} of ${format(share.total ?? 0)}`}
-        >
-          {/* biome-ignore lint/a11y/useSemanticElements: WebKit draws <meter> its own way; this bar uses the design tokens. */}
-          <span
-            role="meter"
-            aria-label={`${header} used`}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={Math.min(100, percent)}
-            className={styles.track}
-            data-level={level(percent)}
-          >
-            <span
-              className={styles.fill}
-              style={{ width: `${Math.min(100, percent)}%` }}
-            />
-          </span>
-          <span className={styles.percent}>{`${percent}%`}</span>
-        </span>
+          testId={`usage-${id}`}
+        />
       );
     },
   };

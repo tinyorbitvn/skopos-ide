@@ -172,3 +172,27 @@ test("a table given its widths lays them out, not its columns' own", () => {
   const [name] = within(table()).getAllByRole("columnheader");
   expect((name as HTMLElement).style.width).toBe("");
 });
+
+test("a row whose sort value is null sorts last in both directions", () => {
+  type Row = { id: string; n: number | null };
+  const rows: Row[] = [
+    { id: "a", n: null },
+    { id: "b", n: 2 },
+    { id: "c", n: 1 },
+  ];
+  const columns: Column<Row>[] = [
+    {
+      id: "n",
+      header: "N",
+      sortable: true,
+      sortValue: (r) => r.n,
+      render: (r) => r.id,
+    },
+  ];
+  render(<DataTable rows={rows} columns={columns} rowKey={(r) => r.id} />);
+  const order = () => screen.getAllByTestId("row").map((tr) => tr.textContent);
+  fireEvent.click(screen.getByRole("button", { name: "N" }));
+  expect(order()).toEqual(["c", "b", "a"]);
+  fireEvent.click(screen.getByRole("button", { name: "N" }));
+  expect(order()).toEqual(["b", "c", "a"]);
+});

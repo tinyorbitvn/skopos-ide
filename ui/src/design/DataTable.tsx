@@ -15,7 +15,8 @@ export interface Column<T> {
   /** "end" right-aligns the header and the cells, as for numbers. */
   align?: "start" | "end";
   sortable?: boolean;
-  sortValue?(row: T): string | number;
+  /** A null value sorts last in both directions. */
+  sortValue?(row: T): string | number | null;
   render(row: T): ReactNode;
 }
 
@@ -108,7 +109,13 @@ export function DataTable<T>(props: {
     const value = col?.sortValue;
     if (!sort || !value) return props.rows;
     const sign = sort.dir === "asc" ? 1 : -1;
-    return [...props.rows].sort((a, b) => sign * compare(value(a), value(b)));
+    return [...props.rows].sort((a, b) => {
+      const x = value(a);
+      const y = value(b);
+      if (x === null) return y === null ? 0 : 1;
+      if (y === null) return -1;
+      return sign * compare(x, y);
+    });
   }, [props.rows, props.columns, sort]);
 
   function toggle(id: string): void {
