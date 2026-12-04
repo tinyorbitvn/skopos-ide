@@ -9,8 +9,10 @@ use std::time::Duration;
 use skopos_core::app_core::AppCore;
 use skopos_core::error::ErrorCode;
 use skopos_core::kubeconfig::ClusterId;
-use skopos_core::prefs::{ClusterSettings, Prefs};
+use skopos_core::prefs::{ClusterSettings, ClusterTools, Prefs, TerminalEnvVar, ToolChoice};
+use skopos_core::secrets::Secret;
 use skopos_core::sessions::{SessionEvent, SessionOutput, TerminalSize};
+use skopos_core::terminal_env::TerminalEnvSecret;
 use skopos_core::tools::pinned::KUBECTL_VERSION;
 use skopos_core::tools::ToolName;
 use skopos_fakekube::FakeKubeConfig;
@@ -412,6 +414,168 @@ async fn the_managed_tools_come_last_on_the_shells_path() {
     let sep = std::path::MAIN_SEPARATOR;
     let wanted = format!("tools{sep}kubectl{sep}{KUBECTL_VERSION}{separator}END");
     wait_for_text(&core, &session, &mut rx, &wanted).await;
+    core.session_stop(&session);
+    wait_for_exit(&core, &session, &mut rx).await;
+}
+
+fn with_settings(core: &AppCore, id: &ClusterId, change: impl FnOnce(&mut ClusterSettings)) {
+    let mut settings = core.cluster_settings_get(id);
+    change(&mut settings);
+    core.cluster_settings_set(id, settings).unwrap();
+}
+
+/// The `Status` notes sent before `Started`, then the rest of the stream.
+async fn notes_before_start(rx: &mut mpsc::Receiver<SessionOutput>) -> Vec<String> {
+    let mut notes = Vec::new();
+    tokio::time::timeout(LIMIT, async {
+        loop {
+            match rx.recv().await {
+                Some(SessionOutput::Event(SessionEvent::Status { message })) => notes.push(message),
+                Some(SessionOutput::Event(SessionEvent::Started { .. })) => return,
+                Some(_) => {}
+                None => panic!("the session ended before it started"),
+            }
+        }
+    })
+    .await
+    .expect("the session never started");
+    notes
+}
+
+#[tokio::test]
+async fn a_clusters_variables_reach_its_terminal() {
+    let (core, _fake, id, _root) = connected_fake(FakeKubeConfig::default()).await;
+    let env = vec![
+        TerminalEnvVar {
+            name: "GREETING".into(),
+            value: "hello".into(),
+            secret: false,
+        },
+        TerminalEnvVar {
+            name: "VAULT_TOKEN".into(),
+            value: String::new(),
+            secret: true,
+        },
+    ];
+    core.terminal_env_secrets_set(
+        &id,
+        env.clone(),
+        vec![TerminalEnvSecret {
+            name: "VAULT_TOKEN".into(),
+            value: Secret::new("s3cret"),
+        }],
+    )
+    .unwrap();
+    with_settings(&core, &id, |s| s.terminal_env = env);
+    let (session, mut rx) = start_shell(&core, &id, WIDE).await;
+    answer_cursor_query(&core, &session, &mut rx).await;
+    run(
+        &core,
+        &session,
+        if cfg!(windows) {
+            "echo %GREETING%-%VAULT_TOKEN%-END"
+        } else {
+            "echo \"$GREETING-$VAULT_TOKEN-END\""
+        },
+    );
+    wait_for_text(&core, &session, &mut rx, "hello-s3cret-END").await;
+    core.session_stop(&session);
+    wait_for_exit(&core, &session, &mut rx).await;
+}
+
+#[tokio::test]
+async fn an_unusable_choice_is_noted_and_the_terminal_still_opens() {
+    let (core, _fake, id, _root) = connected_fake(FakeKubeConfig::default()).await;
+    with_settings(&core, &id, |s| {
+        s.tools = ClusterTools {
+            kubectl: ToolChoice::Managed {
+                version: "v1.29.15".into(),
+            },
+            ..ClusterTools::default()
+        }
+    });
+    let (session, mut rx) = start_shell(&core, &id, WIDE).await;
+    let notes = notes_before_start(&mut rx).await;
+    assert_eq!(
+        notes,
+        ["kubectl v1.29.15 is not downloaded. Download it in this cluster's settings. The default kubectl runs instead."]
+    );
+    answer_cursor_query(&core, &session, &mut rx).await;
+    run(
+        &core,
+        &session,
+        if cfg!(windows) {
+            "echo still-5-here"
+        } else {
+            "echo still-$((2+3))-here"
+        },
+    );
+    wait_for_text(&core, &session, &mut rx, "still-5-here").await;
+    core.session_stop(&session);
+    wait_for_exit(&core, &session, &mut rx).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_chosen_binary_comes_first_on_the_terminals_path() {
+    let (core, _fake, id, root) = connected_fake(FakeKubeConfig::default()).await;
+    let custom = root.path().join("custom/kubectl-1.24");
+    std::fs::create_dir_all(custom.parent().unwrap()).unwrap();
+    std::fs::write(
+        &custom,
+        "#!/bin/sh\nprintf '{\"clientVersion\":{\"gitVersion\":\"v1.24.17\"}}'\n",
+    )
+    .unwrap();
+    make_executable(&custom);
+    with_settings(&core, &id, |s| {
+        s.tools = ClusterTools {
+            kubectl: ToolChoice::Path {
+                path: custom.to_string_lossy().into_owned(),
+            },
+            ..ClusterTools::default()
+        }
+    });
+    let (session, mut rx) = start_shell(&core, &id, WIDE).await;
+    answer_cursor_query(&core, &session, &mut rx).await;
+    run(
+        &core,
+        &session,
+        "echo \"${PATH%%:*}END\"; kubectl version --client -o json",
+    );
+    let text = wait_for_text(&core, &session, &mut rx, "v1.24.17").await;
+    assert!(text.contains("/tools/links/"), "{text}");
+    core.session_stop(&session);
+    wait_for_exit(&core, &session, &mut rx).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_chosen_binary_that_hangs_is_noted_and_the_terminal_still_opens() {
+    let (core, _fake, id, root) = connected_fake(FakeKubeConfig::default()).await;
+    let custom = root.path().join("custom/kubectl-hangs");
+    std::fs::create_dir_all(custom.parent().unwrap()).unwrap();
+    std::fs::write(&custom, "#!/bin/sh\nexec sleep 30\n").unwrap();
+    make_executable(&custom);
+    with_settings(&core, &id, |s| {
+        s.tools = ClusterTools {
+            kubectl: ToolChoice::Path {
+                path: custom.to_string_lossy().into_owned(),
+            },
+            ..ClusterTools::default()
+        }
+    });
+    let started = std::time::Instant::now();
+    let (session, mut rx) = start_shell(&core, &id, WIDE).await;
+    let notes = notes_before_start(&mut rx).await;
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].ends_with(" The default kubectl runs instead."),
+        "{notes:?}"
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    answer_cursor_query(&core, &session, &mut rx).await;
+    run(&core, &session, "echo hang-$((4+4))-ok");
+    wait_for_text(&core, &session, &mut rx, "hang-8-ok").await;
     core.session_stop(&session);
     wait_for_exit(&core, &session, &mut rx).await;
 }

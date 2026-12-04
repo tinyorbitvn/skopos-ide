@@ -103,6 +103,7 @@ test("missing helm offers its download, shows the progress, and reloads the scre
 
   await emitEvent("tools://progress", {
     tool: "helm",
+    version: "v4.3.1",
     phase: "downloading",
     receivedBytes: 50,
     totalBytes: 100,
@@ -118,6 +119,7 @@ test("missing helm offers its download, shows the progress, and reloads the scre
   statuses = [toolStatus({ tool: "helm", source: "managed" }), KUBECTL];
   await emitEvent("tools://progress", {
     tool: "helm",
+    version: "v4.3.1",
     phase: "done",
     receivedBytes: 100,
     totalBytes: 100,

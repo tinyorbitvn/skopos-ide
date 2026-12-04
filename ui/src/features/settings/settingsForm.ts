@@ -1,10 +1,12 @@
 import { IpcFailure } from "../../ipc/client";
 import type { AgentChanges } from "../../ipc/generated/AgentChanges";
 import type { ClusterSettings } from "../../ipc/generated/ClusterSettings";
+import type { ClusterTools } from "../../ipc/generated/ClusterTools";
 import type { LabelMatcher } from "../../ipc/generated/LabelMatcher";
 import type { MetricsProvider } from "../../ipc/generated/MetricsProvider";
 import type { MetricsProviderSetting } from "../../ipc/generated/MetricsProviderSetting";
 import type { RemoteAuth } from "../../ipc/generated/RemoteAuth";
+import { type EnvRow, rowsFrom, varsFrom } from "./terminalEnvForm";
 
 /** Detect, Prometheus, a Prometheus-compatible URL, metrics-server only or None. */
 export type ProviderKind = MetricsProviderSetting["kind"];
@@ -64,6 +66,10 @@ export interface SettingsDraft {
   agentDefault: string | null;
   /** Notes sent to the agent at the start of every chat. */
   agentNotes: string;
+  /** The kubectl and helm this cluster runs. */
+  tools: ClusterTools;
+  /** The variables of this cluster's terminals. */
+  terminalEnv: EnvRow[];
 }
 
 /** The password or token field (spec I57, I58), kept apart from the draft. */
@@ -93,7 +99,9 @@ export type DraftField =
   | "remoteLabelValue"
   | "remoteUsername"
   | "remoteSecret"
-  | "agentNamespaces";
+  | "agentNamespaces"
+  | "kubectlPath"
+  | "helmPath";
 
 export type DraftErrors = Partial<Record<DraftField, string>>;
 
@@ -189,6 +197,8 @@ export function draftFrom(settings: ClusterSettings): SettingsDraft {
     agentTerminal: settings.agent.terminal,
     agentDefault: settings.agent.defaultAgent,
     agentNotes: settings.agent.notes,
+    tools: settings.tools,
+    terminalEnv: rowsFrom(settings.terminalEnv),
   };
 }
 
@@ -228,6 +238,8 @@ export function emptyDraft(): SettingsDraft {
     agentTerminal: false,
     agentDefault: null,
     agentNotes: "",
+    tools: { kubectl: { kind: "default" }, helm: { kind: "default" } },
+    terminalEnv: [],
   };
 }
 
@@ -430,6 +442,12 @@ export function validate(
   if (/\s/.test(draft.nodeShellImage.trim())) {
     errors.nodeShellImage = "An image reference, such as alpine:3.22";
   }
+  for (const tool of ["kubectl", "helm"] as const) {
+    const choice = draft.tools[tool];
+    if (choice.kind === "path" && choice.path.trim() === "") {
+      errors[`${tool}Path`] = `Enter the path to ${tool}`;
+    }
+  }
   if (draft.provider === "prometheus") {
     if (!isDnsLabel(draft.promNamespace.trim())) {
       errors.promNamespace = "A namespace name";
@@ -545,13 +563,24 @@ export function settingsFrom(draft: SettingsDraft): ClusterSettings {
       defaultAgent: draft.agentDefault,
       notes: draft.agentNotes,
     },
+    tools: draft.tools,
+    terminalEnv: varsFrom(draft.terminalEnv),
   };
 }
 
 export function sameDraft(a: SettingsDraft, b: SettingsDraft): boolean {
-  return (Object.keys(a) as (keyof SettingsDraft)[]).every(
-    (key) => a[key] === b[key],
-  );
+  return (Object.keys(a) as (keyof SettingsDraft)[]).every((key) => {
+    if (key === "terminalEnv") {
+      return (
+        JSON.stringify(varsFrom(a.terminalEnv)) ===
+        JSON.stringify(varsFrom(b.terminalEnv))
+      );
+    }
+    const [x, y] = [a[key], b[key]];
+    return typeof x === "object" && x !== null
+      ? JSON.stringify(x) === JSON.stringify(y)
+      : x === y;
+  });
 }
 
 /** What the Prometheus fields start with: the detected Prometheus, else the defaults. */

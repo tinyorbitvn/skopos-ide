@@ -377,7 +377,7 @@ impl AppCore {
         for namespace in namespaces.iter().flatten() {
             check_namespace(namespace)?;
         }
-        let helm = self.helm_binary().await?;
+        let helm = self.helm_binary(Some(id)).await?;
         let kubeconfig = self.cluster_kubeconfig_path(id)?;
         if let Some(namespaces) = namespaces {
             return self.list_each(&helm, &kubeconfig, namespaces, false).await;
@@ -477,7 +477,7 @@ impl AppCore {
     ) -> CoreResult<HelmReleaseDetail> {
         check_namespace(namespace)?;
         check_name("release", name)?;
-        let helm = self.helm_binary().await?;
+        let helm = self.helm_binary(Some(id)).await?;
         let kubeconfig = self.cluster_kubeconfig_path(id)?;
         let discovery = self.cluster_discovery(id)?;
         let status_call = release_call(
@@ -512,7 +512,7 @@ impl AppCore {
     ) -> CoreResult<String> {
         check_namespace(namespace)?;
         check_name("release", name)?;
-        let helm = self.helm_binary().await?;
+        let helm = self.helm_binary(Some(id)).await?;
         let kubeconfig = self.cluster_kubeconfig_path(id)?;
         let rest: &[&str] = if all {
             &["--all", "--output=yaml"]
@@ -537,7 +537,7 @@ impl AppCore {
     ) -> CoreResult<Vec<HelmRevision>> {
         check_namespace(namespace)?;
         check_name("release", name)?;
-        let helm = self.helm_binary().await?;
+        let helm = self.helm_binary(Some(id)).await?;
         let kubeconfig = self.cluster_kubeconfig_path(id)?;
         let call = release_call(
             &["history", name],

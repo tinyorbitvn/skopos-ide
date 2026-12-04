@@ -254,6 +254,23 @@ test.each<[string, () => Promise<unknown>, Record<string, unknown>]>([
     () => api.toolsDownloadCancel("helm"),
     { tool: "helm" },
   ],
+  ["tools_managed_versions", () => api.toolsManagedVersions(), {}],
+  [
+    "tools_download_version",
+    () => api.toolsDownloadVersion("kubectl", "v1.29.15"),
+    { tool: "kubectl", version: "v1.29.15" },
+  ],
+  [
+    "tools_download_version_cancel",
+    () => api.toolsDownloadVersionCancel("kubectl", "v1.29.15"),
+    { tool: "kubectl", version: "v1.29.15" },
+  ],
+  [
+    "tools_check_choice",
+    () =>
+      api.toolsCheckChoice("kubectl", { kind: "path", path: "/opt/kubectl" }),
+    { tool: "kubectl", choice: { kind: "path", path: "/opt/kubectl" } },
+  ],
   ["helm_version", () => api.helmVersion(), {}],
   ["helm_repo_list", () => api.helmRepoList(), {}],
   ["helm_repo_add", () => api.helmRepoAdd(ADD), { repo: ADD }],
@@ -382,6 +399,25 @@ test.each<[string, () => Promise<unknown>, Record<string, unknown>]>([
     "metrics_secret_saved",
     () => api.metricsSecretSaved("c1"),
     { clusterId: "c1" },
+  ],
+  [
+    "terminal_env_secrets_saved",
+    () => api.terminalEnvSecretsSaved("c1"),
+    { clusterId: "c1" },
+  ],
+  [
+    "terminal_env_secrets_set",
+    () =>
+      api.terminalEnvSecretsSet(
+        "c1",
+        [{ name: "TOKEN", value: "", secret: true }],
+        [{ name: "TOKEN", value: "x" }],
+      ),
+    {
+      clusterId: "c1",
+      env: [{ name: "TOKEN", value: "", secret: true }],
+      values: [{ name: "TOKEN", value: "x" }],
+    },
   ],
 ])("%s gets exactly its arguments", async (cmd, run, args) => {
   const backend = mockBackend({ [cmd]: () => null });

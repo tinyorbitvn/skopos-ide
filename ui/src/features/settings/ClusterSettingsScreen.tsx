@@ -38,6 +38,7 @@ import { useFetch } from "../helm/useFetch";
 import { TunnelDialog } from "../prefs/TunnelDialogs";
 import { AgentCard } from "./AgentCard";
 import styles from "./ClusterSettingsScreen.module.css";
+import { ClusterToolsSection } from "./ClusterToolsSection";
 import { dropDraft, keepDraft, restoredDraft } from "./drafts";
 import { IconField } from "./IconField";
 import { AGENT_CARD_ID, overviewPath } from "./paths";
@@ -59,6 +60,8 @@ import {
   statusText,
   validate,
 } from "./settingsForm";
+import { TerminalEnvSection } from "./TerminalEnvSection";
+import { envErrors, secretValuesToSave } from "./terminalEnvForm";
 
 /** The Select value that stands for no default namespace: the kubeconfig's. */
 const FROM_KUBECONFIG = "__kubeconfig__";
@@ -205,6 +208,8 @@ function SettingsForm(props: {
   contextName: string;
   /** The connected cluster's namespaces; empty when it is not connected. */
   namespaces: string[];
+  /** The connected cluster's version; null when it is not connected. */
+  clusterVersion: string | null;
   initial: ClusterSettings;
 }) {
   const { clusterId } = props;
@@ -238,6 +243,17 @@ function SettingsForm(props: {
     api.metricsSecretSaved(clusterId),
   );
 
+  // Secret variable values as typed, by row key: never in the draft.
+  const [typedEnv, setTypedEnv] = useState<Record<string, string>>({});
+  const envSaved = useFetch(clusterId, () =>
+    api.terminalEnvSecretsSaved(clusterId),
+  );
+  const envProblems = envErrors(
+    draft.terminalEnv,
+    typedEnv,
+    envSaved.value ?? [],
+  );
+
   const secretAuth = draftSecretAuth(draft);
   const typedSecret = secretAuth === null ? "" : secret;
   const keptSecret = keepsSecret(
@@ -250,12 +266,18 @@ function SettingsForm(props: {
     typed: typedSecret,
     kept: keptSecret || secretSaved.loading,
   });
-  const changed = !sameDraft(draft, draftFrom(saved)) || typedSecret !== "";
+  const typedEnvValues = secretValuesToSave(draft.terminalEnv, typedEnv);
+  const changed =
+    !sameDraft(draft, draftFrom(saved)) ||
+    typedSecret !== "" ||
+    typedEnvValues.length > 0;
   const canSave =
     changed &&
     Object.keys(errors).length === 0 &&
+    Object.keys(envProblems).length === 0 &&
     !saving &&
-    !secretSaved.loading;
+    !secretSaved.loading &&
+    !envSaved.loading;
 
   useEffect(() => {
     if (changed) keepDraft(clusterId, draft, draftFrom(saved));
@@ -307,6 +329,22 @@ function SettingsForm(props: {
         !(await saveSecret(typedSecret, next.metricsProvider))
       )
         return;
+      const envValues = secretValuesToSave(draft.terminalEnv, typedEnv);
+      if (envValues.length > 0) {
+        try {
+          await api.terminalEnvSecretsSet(
+            clusterId,
+            next.terminalEnv,
+            envValues,
+          );
+        } catch (error) {
+          toast.error(
+            `Could not save the secret variables for ${props.name}`,
+            failureMessage(error),
+          );
+          return;
+        }
+      }
       await api.clusterSettingsSet(clusterId, next);
       toast.success(
         `Saved the settings for ${next.displayName ?? props.contextName}`,
@@ -319,6 +357,8 @@ function SettingsForm(props: {
       setSaved(next);
       setDraft(draftFrom(next));
       setSecret("");
+      setTypedEnv({});
+      envSaved.retry();
       setJustSaved(true);
       // The keychain now holds what was typed.
       if (typedSecret !== "") secretSaved.retry();
@@ -450,6 +490,25 @@ function SettingsForm(props: {
           />
         </div>
       </section>
+
+      <ClusterToolsSection
+        tools={draft.tools}
+        onChange={(tools) => update({ tools })}
+        clusterVersion={props.clusterVersion}
+        errors={{ kubectl: errors.kubectlPath, helm: errors.helmPath }}
+      />
+
+      <TerminalEnvSection
+        rows={draft.terminalEnv}
+        onChange={(terminalEnv) => update({ terminalEnv })}
+        typed={typedEnv}
+        onTyped={(key, value) => {
+          setTypedEnv((t) => ({ ...t, [key]: value }));
+          setJustSaved(false);
+        }}
+        saved={envSaved.value ?? []}
+        errors={envProblems}
+      />
 
       <section className={styles.section}>
         <h2 className={styles.heading}>Network</h2>
@@ -757,6 +816,9 @@ export function ClusterSettingsScreen(props: { clusterId: string }) {
         name={name}
         contextName={cluster?.contextName ?? clusterId}
         namespaces={state.status === "connected" ? state.info.namespaces : []}
+        clusterVersion={
+          state.status === "connected" ? state.info.version : null
+        }
         initial={settings.value}
       />
     );

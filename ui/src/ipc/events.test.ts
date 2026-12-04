@@ -7,6 +7,7 @@ import type { WindowLayout } from "./generated/WindowLayout";
 
 const PROGRESS: ToolProgress = {
   tool: "helm",
+  version: "v4.3.1",
   phase: "downloading",
   receivedBytes: 1024,
   totalBytes: 4096,

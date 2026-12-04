@@ -1,7 +1,8 @@
 use skopos_core::blocking::blocking;
 use skopos_core::error::IpcError;
 use skopos_core::kubeconfig::ClusterId;
-use skopos_core::prefs::{ClusterSettings, Prefs};
+use skopos_core::prefs::{ClusterSettings, Prefs, TerminalEnvVar};
+use skopos_core::terminal_env::TerminalEnvSecret;
 use tauri::State;
 
 use crate::state::AppState;
@@ -22,6 +23,27 @@ pub async fn cluster_settings_set(
 ) -> Result<(), IpcError> {
     let core = state.core.clone();
     blocking(move || core.cluster_settings_set(&id, settings)).await
+}
+
+#[tauri::command]
+pub async fn terminal_env_secrets_saved(
+    state: State<'_, AppState>,
+    cluster_id: ClusterId,
+) -> Result<Vec<String>, IpcError> {
+    // The keychain can wait on its user, so it is not asked on an async thread.
+    let core = state.core.clone();
+    blocking(move || core.terminal_env_secrets_saved(&cluster_id)).await
+}
+
+#[tauri::command]
+pub async fn terminal_env_secrets_set(
+    state: State<'_, AppState>,
+    cluster_id: ClusterId,
+    env: Vec<TerminalEnvVar>,
+    values: Vec<TerminalEnvSecret>,
+) -> Result<(), IpcError> {
+    let core = state.core.clone();
+    blocking(move || core.terminal_env_secrets_set(&cluster_id, env, values)).await
 }
 
 #[tauri::command]

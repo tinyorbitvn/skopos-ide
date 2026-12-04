@@ -134,6 +134,8 @@ test("a draft shows the saved settings as text, and saving it gives them back", 
     agentTerminal: false,
     agentDefault: null,
     agentNotes: "",
+    tools: { kubectl: { kind: "default" }, helm: { kind: "default" } },
+    terminalEnv: [],
   });
   expect(settingsFrom(d)).toEqual(SAVED);
 });
@@ -211,6 +213,8 @@ test("Restore defaults is an empty draft with no icon, no namespaces and Detect"
     agentTerminal: false,
     agentDefault: null,
     agentNotes: "",
+    tools: { kubectl: { kind: "default" }, helm: { kind: "default" } },
+    terminalEnv: [],
   });
   expect(settingsFrom(emptyDraft())).toEqual(clusterSettings());
 });
@@ -595,6 +599,13 @@ test("drafts are the same only when every field is", () => {
     { agentTerminal: true },
     { agentDefault: "codex" },
     { agentNotes: "x" },
+    {
+      tools: {
+        kubectl: { kind: "path", path: "/opt/kubectl" },
+        helm: { kind: "default" },
+      },
+    },
+    { terminalEnv: [{ key: "k", name: "A", value: "1", secret: false }] },
   ];
   // One change per field.
   expect(changes).toHaveLength(Object.keys(emptyDraft()).length);
@@ -875,4 +886,15 @@ test("a file the save refuses names its field in the details", () => {
   expect(fileFieldOf(refused("url"))).toBeNull();
   expect(fileFieldOf(new IpcFailure("Internal", "boom", "caPath"))).toBeNull();
   expect(fileFieldOf(new Error("boom"))).toBeNull();
+});
+
+test("a custom tool path left blank is an error naming the tool", () => {
+  const draft = {
+    ...emptyDraft(),
+    tools: {
+      kubectl: { kind: "path" as const, path: "  " },
+      helm: { kind: "path" as const, path: "/opt/helm" },
+    },
+  };
+  expect(validate(draft)).toEqual({ kubectlPath: "Enter the path to kubectl" });
 });

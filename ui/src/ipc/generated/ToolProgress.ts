@@ -6,7 +6,11 @@ import type { ToolPhase } from "./ToolPhase";
 /**
  * The payload of `tools://progress`.
  */
-export type ToolProgress = { tool: ToolName, phase: ToolPhase, receivedBytes: number, totalBytes: number | null, 
+export type ToolProgress = { tool: ToolName, 
+/**
+ * The version being installed, such as `v1.29.15`.
+ */
+version: string, phase: ToolPhase, receivedBytes: number, totalBytes: number | null, 
 /**
  * Set when `phase` is `failed`.
  */

@@ -18,7 +18,7 @@ pub(crate) fn kept_in_memory(reason: &str) -> String {
 }
 
 /// The reason inside a `keychain_unavailable` message, or the whole message.
-fn keychain_reason(message: &str) -> String {
+pub(crate) fn keychain_reason(message: &str) -> String {
     message
         .split_once('(')
         .and_then(|(_, rest)| rest.split_once(')'))

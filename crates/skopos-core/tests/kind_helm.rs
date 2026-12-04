@@ -29,11 +29,12 @@ use skopos_core::helm::{
 };
 use skopos_core::kubeconfig::ClusterId;
 use skopos_core::paths::AppPaths;
+use skopos_core::prefs::{ClusterSettings, ClusterTools, ToolChoice};
 use skopos_core::process::{run, Output, ProcessSpec};
 use skopos_core::resources::ResourceRef;
 use skopos_core::sessions::{SessionEvent, SessionOutput};
 use skopos_core::tools::pinned::{ArchiveFormat, PinnedDownload, HELM_VERSION};
-use skopos_core::tools::{ToolName, ToolsConfig};
+use skopos_core::tools::{ToolName, ToolSource, ToolsConfig};
 use support::{connected_kind, connected_with, in_namespace, kubeconfig_with_token, viewer_token};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -719,4 +720,31 @@ async fn helm_4_stopping_a_waiting_install_leaves_no_helm_running() {
 #[ignore = "needs make test-kind, and the network on its first run"]
 async fn helm_3_stopping_a_waiting_install_leaves_no_helm_running() {
     stop_while_waiting(Version::Three).await;
+}
+
+#[tokio::test]
+#[ignore = "needs make test-kind, and the network on its first run"]
+async fn kind_a_cluster_set_to_its_own_helm_lists_releases() {
+    let helm = helm_path(Version::Four).await;
+    let (core, id, root) = connected_kind().await;
+    use_helm(&core, &helm, root.path());
+    let path = core.tool_resolve(ToolName::Helm).await.unwrap().path;
+    let settings = ClusterSettings {
+        tools: ClusterTools {
+            helm: ToolChoice::Path {
+                path: path.to_string_lossy().into_owned(),
+            },
+            ..ClusterTools::default()
+        },
+        ..core.cluster_settings_get(&id)
+    };
+    core.cluster_settings_set(&id, settings).unwrap();
+
+    core.helm_release_list(&id, None).await.unwrap();
+    let tool = core
+        .cluster_tool_resolve(&id, ToolName::Helm)
+        .await
+        .unwrap();
+    assert_eq!(tool.source, ToolSource::Cluster);
+    core.shutdown().await;
 }

@@ -20,9 +20,9 @@ use crate::agents::terminal::shell::shell_command;
 use crate::agents::terminal::{RunEnd, RunRequest, Stop};
 use crate::app_core::AppCore;
 use crate::cluster::ConnectionState;
+use crate::cluster_env::Audience;
 use crate::prefs::{AgentChanges, ClusterAgentSettings};
 use crate::sessions::{random_hex, resolve_shell};
-use crate::tools::append_to_path;
 
 pub(super) const RUN_IN_TERMINAL: &str = "run_in_terminal";
 const DEFAULT_SECONDS: u64 = 120;
@@ -77,6 +77,23 @@ fn with_output(head: &str, output: &str) -> String {
         head.to_owned()
     } else {
         format!("{head}\n\n{output}")
+    }
+}
+
+/// `outcome` with each note as a `Note: …` line before its text.
+fn with_notes(outcome: ChangeOutcome, notes: &[String]) -> ChangeOutcome {
+    if notes.is_empty() {
+        return outcome;
+    }
+    let head: Vec<String> = notes.iter().map(|note| format!("Note: {note}")).collect();
+    let head = head.join("\n");
+    match outcome {
+        ChangeOutcome::Applied { text } => ChangeOutcome::Applied {
+            text: with_output(&head, &text),
+        },
+        ChangeOutcome::Refused { text } => ChangeOutcome::Refused {
+            text: with_output(&head, &text),
+        },
     }
 }
 
@@ -151,17 +168,6 @@ impl ChatGate {
                 }
             }
         };
-        let request = match self.terminal_request(cluster, &card.id, command, timeout_seconds) {
-            Ok(request) => request,
-            Err(message) => {
-                let mut card = card;
-                card.state = ChangeState::Failed {
-                    message: message.clone(),
-                };
-                self.approvals.show(card).await;
-                return ChangeOutcome::Refused { text: message };
-            }
-        };
         let mut running = RunningCard {
             approvals: &self.approvals,
             card,
@@ -169,10 +175,28 @@ impl ChatGate {
         };
         running.card.state = ChangeState::Running;
         // The card shows Running at once, so that no answer button is left on an approved
-        // command. A command queued behind another can be stopped from it as well.
+        // command. A command queued behind another can be stopped from it as well. The guard is
+        // armed before the cluster's environment is read, since its tool checks can take
+        // seconds and the agent's call can go away meanwhile.
         self.approvals.show(running.card.clone()).await;
+        let request = match self
+            .terminal_request(cluster, &running.card.id, command, timeout_seconds)
+            .await
+        {
+            Ok(request) => request,
+            Err(message) => {
+                running.armed = false;
+                let mut card = running.card.clone();
+                card.state = ChangeState::Failed {
+                    message: message.clone(),
+                };
+                self.approvals.show(card).await;
+                return ChangeOutcome::Refused { text: message };
+            }
+        };
         let terminal = self.terminals.get(&cluster.id);
         let (lines, mut fresh_lines) = watch::channel(String::new());
+        let notes = request.notes.clone();
         let run = terminal.run(request, lines);
         tokio::pin!(run);
         let result = loop {
@@ -242,13 +266,13 @@ impl ChatGate {
         };
         card.state = state;
         self.approvals.show(card).await;
-        outcome
+        with_notes(outcome, &notes)
     }
 
     /// The process to start: the terminal shell, the cluster's kubeconfig (the local
-    /// terminal's, `cluster_kubeconfig_path`), the chat's work folder, the managed tools on
-    /// `PATH`.
-    fn terminal_request(
+    /// terminal's, `cluster_kubeconfig_path`), the chat's work folder, the cluster's tools first
+    /// and the managed tools last on `PATH`, its non-secret variables (cluster tools spec §7).
+    async fn terminal_request(
         &self,
         cluster: &ScopeCluster,
         card_id: &str,
@@ -267,6 +291,7 @@ impl ChatGate {
         let (recheck_cluster, recheck_command) = (cluster.clone(), command.to_owned());
         let shell = resolve_shell(self.core.prefs_get().terminal_shell.as_deref());
         let (program, args) = shell_command(&shell, command, cfg!(windows));
+        let env = self.core.cluster_env(&cluster.id, Audience::Agent).await;
         Ok(RunRequest {
             card_id: card_id.to_owned(),
             command: command.to_owned(),
@@ -274,10 +299,9 @@ impl ChatGate {
             args,
             kubeconfig,
             cwd: self.work_dir.clone(),
-            path: append_to_path(
-                std::env::var_os("PATH").as_deref(),
-                &self.core.tools().managed_dirs(),
-            ),
+            path: self.core.process_path(&env.front, &[]),
+            vars: env.vars,
+            notes: env.notes,
             timeout: Duration::from_secs(timeout_seconds),
             cluster: token,
             recheck: Box::new(move || {

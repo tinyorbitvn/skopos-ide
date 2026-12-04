@@ -19,7 +19,7 @@ const MISSING: Record<ToolStatus["tool"], string> = {
     "kubectl is not on PATH and no path is set. Terminals use it; the rest of SkoposIDE works without it.",
 };
 
-function inFlightText(
+export function inFlightText(
   tool: string,
   version: string,
   progress: ToolProgress | undefined,
@@ -80,6 +80,7 @@ export function toolView(
       return plain("ok", `${name} · found on PATH at ${status.path ?? ""}`);
     case "managed":
       return plain("ok", `${name} · managed copy, checksum verified`);
+    case "cluster":
     case "preferences":
       return status.problem
         ? plain("danger", status.problem)

@@ -145,6 +145,8 @@ export function clusterSettings(
       defaultAgent: null,
       notes: "",
     },
+    tools: { kubectl: { kind: "default" }, helm: { kind: "default" } },
+    terminalEnv: [],
     ...over,
   };
 }

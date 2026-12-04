@@ -16,6 +16,7 @@ use skopos_core::helm::{
 };
 use skopos_core::kubeconfig::ClusterId;
 use skopos_core::paths::AppPaths;
+use skopos_core::prefs::{ClusterSettings, ClusterTools, ToolChoice};
 use skopos_core::sessions::{SessionEvent, SessionOutput};
 use skopos_core::tools::{ToolSource, ToolsConfig};
 use skopos_fakekube::FakeKubeConfig;
@@ -495,6 +496,37 @@ fn kubeconfig_arg(core: &AppCore, id: &ClusterId) -> String {
 const LIST: &str = r#"[{"name":"web","namespace":"skopos-test-helm","revision":"2","updated":"2026-11-09 09:25:49.373528822 +0700 +07","status":"deployed","chart":"skopos-fixture-0.2.0","app_version":"1.1.0"},{"name":"api","namespace":"default","revision":"1","updated":"2026-11-09 09:20:00 +0700 +07","status":"failed","chart":"skopos-fixture-0.1.0","app_version":"1.0.0"}]"#;
 
 const FORBIDDEN: &str = r#"echo 'Error: list: failed to list: secrets is forbidden: User "viewer" cannot list resource "secrets" in API group ""' >&2; exit 1"#;
+
+#[tokio::test]
+async fn a_cluster_with_its_own_helm_lists_releases_with_it() {
+    let default_helm = FakeHelm::new("v4.3.1", "printf '[]'");
+    let own = FakeHelm::new("v3.18.6", &format!("printf '%s' '{LIST}'"));
+    let (core, _fake, id, _root) = connected_fake(FakeKubeConfig::default()).await;
+    default_helm.configure(&core);
+    let settings = ClusterSettings {
+        tools: ClusterTools {
+            helm: ToolChoice::Path {
+                path: own.path().join("bin/helm").to_string_lossy().into_owned(),
+            },
+            ..ClusterTools::default()
+        },
+        ..core.cluster_settings_get(&id)
+    };
+    core.cluster_settings_set(&id, settings).unwrap();
+
+    let list = core.helm_release_list(&id, None).await.unwrap();
+    core.helm_repo_list().await.unwrap();
+
+    assert_eq!(list.releases.len(), 2);
+    let own_calls = own.calls();
+    assert_eq!(own_calls.len(), 1, "{own_calls:?}");
+    assert_eq!(own_calls[0].first().map(String::as_str), Some("list"));
+    assert_eq!(
+        default_helm.calls(),
+        [strings(&["repo", "list", "--output=json"])]
+    );
+    core.shutdown().await;
+}
 
 #[tokio::test]
 async fn releases_are_listed_with_the_cluster_kubeconfig() {

@@ -13,6 +13,7 @@ const missing = toolStatus({
 function progress(over: Partial<ToolProgress>): ToolProgress {
   return {
     tool: "helm",
+    version: "v4.3.1",
     phase: "downloading",
     receivedBytes: 0,
     totalBytes: null,

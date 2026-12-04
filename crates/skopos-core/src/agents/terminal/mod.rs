@@ -85,6 +85,10 @@ pub(crate) struct RunRequest {
     pub(crate) kubeconfig: PathBuf,
     pub(crate) cwd: PathBuf,
     pub(crate) path: Option<OsString>,
+    /// The cluster's variables, never a secret one (cluster tools spec §7).
+    pub(crate) vars: Vec<(String, String)>,
+    /// Lines put before the result for the agent, such as a chosen tool that cannot be used.
+    pub(crate) notes: Vec<String>,
     pub(crate) timeout: Duration,
     /// The cluster's token: a disconnect stops the command.
     pub(crate) cluster: CancellationToken,
@@ -453,6 +457,7 @@ impl AgentTerminal {
             args: request.args.clone(),
             kubeconfig: request.kubeconfig.clone(),
             cwd: request.cwd.clone(),
+            vars: request.vars.clone(),
             path: request.path.clone(),
             size,
         };
@@ -638,6 +643,8 @@ mod tests {
             kubeconfig: folder.join("kubeconfig"),
             cwd: folder.to_path_buf(),
             path: None,
+            vars: Vec::new(),
+            notes: Vec::new(),
             timeout: Duration::from_secs(seconds),
             cluster: CancellationToken::new(),
             recheck: Box::new(|| Ok(())),

@@ -361,7 +361,7 @@ impl AppCore {
         query: &str,
         limit: Option<u32>,
     ) -> CoreResult<ChartSearch> {
-        let helm = self.helm_binary().await?;
+        let helm = self.helm_binary(None).await?;
         let dirs = self.helm_dirs(&helm).await?;
         let mut indexes = Vec::new();
         let mut repo_problems = Vec::new();
@@ -384,7 +384,7 @@ impl AppCore {
         chart: &str,
     ) -> CoreResult<Vec<ChartVersion>> {
         chart_name(repo, chart)?;
-        let helm = self.helm_binary().await?;
+        let helm = self.helm_binary(None).await?;
         let dirs = self.helm_dirs(&helm).await?;
         let index = self
             .repo_index(&dirs, repo)
@@ -441,7 +441,7 @@ impl AppCore {
     ) -> CoreResult<String> {
         let name = chart_name(repo, chart)?;
         check_version(version)?;
-        let helm = self.helm_binary().await?;
+        let helm = self.helm_binary(None).await?;
         let call: Vec<OsString> = vec![
             "show".into(),
             what.into(),

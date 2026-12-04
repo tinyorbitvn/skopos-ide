@@ -21,7 +21,9 @@ use skopos_core::paths::AppPaths;
 use skopos_core::prefs::Prefs;
 use skopos_core::tools::download::{DownloadLimits, CHECKSUM_MISMATCH};
 use skopos_core::tools::pinned::{current_platform, ArchiveFormat, PinnedDownload};
-use skopos_core::tools::{ToolName, ToolPhase, ToolProgress, ToolSource, ToolsConfig};
+use skopos_core::tools::{
+    ManagedVersion, ToolName, ToolPhase, ToolProgress, ToolSource, ToolsConfig,
+};
 use tempfile::TempDir;
 use tokio::sync::{broadcast, Semaphore};
 
@@ -147,10 +149,22 @@ struct Setup {
 
 impl Setup {
     async fn new(downloads: Vec<PinnedDownload>) -> Setup {
-        Setup::with_stall(downloads, STALL).await
+        Setup::configured(downloads, Vec::new(), STALL).await
+    }
+
+    async fn with_extras(downloads: Vec<PinnedDownload>, extras: Vec<PinnedDownload>) -> Setup {
+        Setup::configured(downloads, extras, STALL).await
     }
 
     async fn with_stall(downloads: Vec<PinnedDownload>, stall: Duration) -> Setup {
+        Setup::configured(downloads, Vec::new(), stall).await
+    }
+
+    async fn configured(
+        downloads: Vec<PinnedDownload>,
+        extras: Vec<PinnedDownload>,
+        stall: Duration,
+    ) -> Setup {
         let root = tempfile::tempdir().unwrap();
         let paths = AppPaths::under(&root.path().join("app"), &root.path().join("home"));
         let core = AppCore::start_with_kubeconfig_env(paths, None)
@@ -158,6 +172,7 @@ impl Setup {
             .unwrap();
         core.set_tools_config_for_test(ToolsConfig {
             downloads,
+            extra_downloads: extras,
             // An empty `PATH`, so the lookup finds the managed copy.
             search_path: Some(OsString::new()),
             limits: DownloadLimits {
@@ -534,5 +549,171 @@ async fn a_download_that_reports_another_version_is_not_put_in_place() {
     assert_eq!(error.code, ErrorCode::Internal);
     assert!(error.message.contains("reports v0.0.1"), "{error:?}");
     assert!(names(&setup.tool_dir(ToolName::Helm)).is_empty());
+    setup.core.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_extra_version_downloads_beside_the_main_one() {
+    let main = kubectl_script("v9.9.8");
+    let extra = kubectl_script("v8.8.8");
+    let router = Router::new()
+        .route("/main", file(main.clone(), Arc::default()))
+        .route("/extra", file(extra.clone(), Arc::default()));
+    let addr = serve(router).await;
+    let setup = Setup::with_extras(
+        vec![kubectl_entry(
+            format!("http://{addr}/main"),
+            &main,
+            "v9.9.8",
+        )],
+        vec![kubectl_entry(
+            format!("http://{addr}/extra"),
+            &extra,
+            "v8.8.8",
+        )],
+    )
+    .await;
+    let mut events = setup.core.subscribe();
+
+    let version: ManagedVersion = setup
+        .core
+        .tools_download_version(ToolName::Kubectl, "v8.8.8")
+        .await
+        .unwrap();
+
+    assert!(
+        version.installed && !version.main && !version.downloading,
+        "{version:?}"
+    );
+    let progress = progress_until_end(&mut events).await;
+    assert!(
+        progress.iter().all(|p| p.version == "v8.8.8"),
+        "{progress:?}"
+    );
+    setup.core.tools_download(ToolName::Kubectl).await.unwrap();
+    // The main install keeps the extra: both are pinned.
+    assert_eq!(
+        names(&setup.tool_dir(ToolName::Kubectl)),
+        ["v8.8.8", "v9.9.8"]
+    );
+    setup.core.shutdown().await;
+}
+
+// The extra's download is held open while the main version installs: the main install's sweep
+// must leave the extra's temp file alone.
+#[tokio::test]
+async fn two_versions_of_one_tool_download_at_once() {
+    let main = kubectl_script("v9.9.8");
+    let extra = kubectl_script("v8.8.8");
+    let requests = Arc::new(AtomicUsize::new(0));
+    let gate = Arc::new(Semaphore::new(0));
+    let (body, counter, held) = (extra.clone(), requests.clone(), gate.clone());
+    let held_route = get(move || {
+        let (body, counter, held) = (body.clone(), counter.clone(), held.clone());
+        async move {
+            counter.fetch_add(1, Ordering::SeqCst);
+            let _open = held.acquire().await.unwrap();
+            body
+        }
+    });
+    let router = Router::new()
+        .route("/main", file(main.clone(), Arc::default()))
+        .route("/extra", held_route);
+    let addr = serve(router).await;
+    let setup = Setup::configured(
+        vec![kubectl_entry(
+            format!("http://{addr}/main"),
+            &main,
+            "v9.9.8",
+        )],
+        vec![kubectl_entry(
+            format!("http://{addr}/extra"),
+            &extra,
+            "v8.8.8",
+        )],
+        LIMIT,
+    )
+    .await;
+
+    let core = setup.core.clone();
+    let extra_download = tokio::spawn(async move {
+        core.tools_download_version(ToolName::Kubectl, "v8.8.8")
+            .await
+    });
+    wait_until(|| requests.load(Ordering::SeqCst) == 1).await;
+    let main_status = setup.core.tools_download(ToolName::Kubectl).await.unwrap();
+    gate.add_permits(1);
+
+    assert_eq!(main_status.version.as_deref(), Some("v9.9.8"));
+    assert!(extra_download.await.unwrap().unwrap().installed);
+    assert_eq!(
+        names(&setup.tool_dir(ToolName::Kubectl)),
+        ["v8.8.8", "v9.9.8"]
+    );
+    setup.core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_version_that_is_not_pinned_is_invalid_input() {
+    let setup = Setup::new(Vec::new()).await;
+    let error = setup
+        .core
+        .tools_download_version(ToolName::Kubectl, "v1.0.0")
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    setup.core.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_install_keeps_pinned_extras_and_removes_the_rest() {
+    let main = kubectl_script("v9.9.8");
+    let router = Router::new().route("/main", file(main.clone(), Arc::default()));
+    let addr = serve(router).await;
+    let extra = kubectl_entry("http://127.0.0.1:9/never".into(), b"x", "v8.8.8");
+    let setup = Setup::with_extras(
+        vec![kubectl_entry(
+            format!("http://{addr}/main"),
+            &main,
+            "v9.9.8",
+        )],
+        vec![extra],
+    )
+    .await;
+    let dir = setup.tool_dir(ToolName::Kubectl);
+    write_script(&dir.join("v8.8.8/kubectl"), &kubectl_script("v8.8.8"));
+    write_script(&dir.join("v1.0.0/kubectl"), &kubectl_script("v1.0.0"));
+    std::fs::write(dir.join(".download-left-by-a-crash"), b"partial").unwrap();
+
+    setup.core.tools_download(ToolName::Kubectl).await.unwrap();
+
+    assert_eq!(names(&dir), ["v8.8.8", "v9.9.8"]);
+    setup.core.shutdown().await;
+}
+
+#[tokio::test]
+async fn managed_versions_list_the_main_one_first_then_the_newest() {
+    let entry = |version: &str| kubectl_entry("http://127.0.0.1:9/never".into(), b"x", version);
+    let setup = Setup::with_extras(
+        vec![entry("v1.37.2")],
+        vec![entry("v1.29.15"), entry("v1.36.7"), entry("v1.30.14")],
+    )
+    .await;
+
+    let kubectl: Vec<_> = setup
+        .core
+        .tools_managed_versions()
+        .into_iter()
+        .filter(|v| v.tool == ToolName::Kubectl)
+        .collect();
+
+    let versions: Vec<&str> = kubectl.iter().map(|v| v.version.as_str()).collect();
+    assert_eq!(versions, ["v1.37.2", "v1.36.7", "v1.30.14", "v1.29.15"]);
+    assert!(kubectl[0].main && !kubectl[1].main);
+    assert_eq!(
+        (kubectl[3].kube_min, kubectl[3].kube_max),
+        (Some(28), Some(30))
+    );
+    assert!(kubectl.iter().all(|v| !v.installed && !v.downloading));
     setup.core.shutdown().await;
 }

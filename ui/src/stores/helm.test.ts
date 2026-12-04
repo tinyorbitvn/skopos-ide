@@ -9,6 +9,7 @@ import {
   isToolMissing,
   resetHelmForTest,
   useHelm,
+  versionKey,
 } from "./helm";
 
 beforeEach(() => {
@@ -36,6 +37,7 @@ test("a progress event is kept per tool, and done or failed reads the status aga
   await helm().ensureTools();
   const progress = {
     tool: "helm",
+    version: "v4.3.1",
     phase: "downloading",
     receivedBytes: 10,
     totalBytes: 100,
@@ -100,6 +102,46 @@ test("a refused download is kept as failed with its error", async () => {
   const progress = helm().tools.progress.helm;
   expect(progress?.phase).toBe("failed");
   expect(isChecksumFailure(progress)).toBe(true);
+});
+
+test("downloads a pinned version and keeps its progress apart from the main one", async () => {
+  const backend = mockBackend({
+    tools_status: () => [toolStatus({ tool: "kubectl" })],
+    tools_download_version: () => ({
+      tool: "kubectl",
+      version: "v1.29.15",
+      main: false,
+      installed: true,
+      downloading: false,
+      kubeMin: 28,
+      kubeMax: 30,
+    }),
+    tools_managed_versions: () => [],
+  });
+  await helm().downloadVersion("kubectl", "v1.29.15");
+  const s = helm().tools;
+  expect(s.versionProgress[versionKey("kubectl", "v1.29.15")]?.phase).toBe(
+    "done",
+  );
+  expect(s.progress.kubectl).toBeUndefined();
+  expect(backend.callsTo("tools_managed_versions").length).toBeGreaterThan(0);
+});
+
+test("records a refused version download as failed", async () => {
+  mockBackend({
+    tools_download_version: () => {
+      throw {
+        code: "InvalidInput",
+        message: "kubectl v9 is not a managed version",
+        details: null,
+      };
+    },
+    tools_managed_versions: () => [],
+  });
+  await helm().downloadVersion("kubectl", "v9");
+  const p = helm().tools.versionProgress[versionKey("kubectl", "v9")];
+  expect(p?.phase).toBe("failed");
+  expect(p?.error?.message).toBe("kubectl v9 is not a managed version");
 });
 
 test("a failed cancel toasts", async () => {

@@ -36,6 +36,7 @@ use ts_rs::TS;
 
 use crate::app_core::AppCore;
 use crate::error::{CoreResult, ErrorCode, IpcError};
+use crate::kubeconfig::ClusterId;
 use crate::process::{self, Output, ProcessOutput, ProcessSpec};
 use crate::resources::invalid;
 use crate::tools::{FileStamp, ToolName, ToolSource};
@@ -364,9 +365,13 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl AppCore {
-    /// The helm to run, or `ToolMissing` with `details: "helm"`.
-    pub(crate) async fn helm_binary(&self) -> CoreResult<HelmBinary> {
-        let tool = self.tool_resolve(ToolName::Helm).await?;
+    /// The helm to run, or `ToolMissing` with `details: "helm"`: the cluster's own choice
+    /// when `cluster` is set (cluster tools spec section 5.5), else the app's.
+    pub(crate) async fn helm_binary(&self, cluster: Option<&ClusterId>) -> CoreResult<HelmBinary> {
+        let tool = match cluster {
+            Some(id) => self.cluster_tool_resolve(id, ToolName::Helm).await?,
+            None => self.tool_resolve(ToolName::Helm).await?,
+        };
         let major = helm_major(&tool.version)?;
         Ok(HelmBinary {
             path: tool.path,
@@ -377,7 +382,7 @@ impl AppCore {
     }
 
     pub async fn helm_version(&self) -> CoreResult<HelmInfo> {
-        let helm = self.helm_binary().await?;
+        let helm = self.helm_binary(None).await?;
         Ok(HelmInfo {
             path: helm.path.to_string_lossy().into_owned(),
             version: helm.version,

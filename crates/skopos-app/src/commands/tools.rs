@@ -1,5 +1,7 @@
 use skopos_core::error::IpcError;
-use skopos_core::tools::{ToolName, ToolStatus};
+use skopos_core::prefs::ToolChoice;
+use skopos_core::tools::cluster::ToolCheck;
+use skopos_core::tools::{ManagedVersion, ToolName, ToolStatus};
 use tauri::State;
 
 use crate::state::AppState;
@@ -24,4 +26,39 @@ pub async fn tools_download_cancel(
 ) -> Result<(), IpcError> {
     state.core.tools_download_cancel(tool);
     Ok(())
+}
+
+#[tauri::command]
+pub async fn tools_managed_versions(
+    state: State<'_, AppState>,
+) -> Result<Vec<ManagedVersion>, IpcError> {
+    Ok(state.core.tools_managed_versions())
+}
+
+#[tauri::command]
+pub async fn tools_download_version(
+    state: State<'_, AppState>,
+    tool: ToolName,
+    version: String,
+) -> Result<ManagedVersion, IpcError> {
+    state.core.tools_download_version(tool, &version).await
+}
+
+#[tauri::command]
+pub async fn tools_download_version_cancel(
+    state: State<'_, AppState>,
+    tool: ToolName,
+    version: String,
+) -> Result<(), IpcError> {
+    state.core.tools_download_version_cancel(tool, &version);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn tools_check_choice(
+    state: State<'_, AppState>,
+    tool: ToolName,
+    choice: ToolChoice,
+) -> Result<ToolCheck, IpcError> {
+    Ok(state.core.tools_check_choice(tool, &choice).await)
 }

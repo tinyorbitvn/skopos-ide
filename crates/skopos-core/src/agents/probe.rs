@@ -71,7 +71,13 @@ impl AppCore {
     async fn probe_agent(&self, agent: &AgentSpec) -> CoreResult<AgentState> {
         let agent_dir = self.data_dir().join("agents").join("probe").join(&agent.id);
         create_private_dir(&agent_dir)?;
-        let env = spawn::agent_env(spawn::app_env(), agent, &[]);
+        let env = spawn::agent_env(
+            spawn::app_env(),
+            agent,
+            None,
+            &self.tools().managed_dirs(),
+            &[],
+        );
         let command = spawn::agent_command(agent, &agent_dir, env);
         Ok(probe(command, &agent_dir, &agent.name).await)
     }

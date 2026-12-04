@@ -75,7 +75,7 @@ fn given(value: Option<String>) -> Option<String> {
 
 impl AppCore {
     pub async fn helm_repo_list(&self) -> CoreResult<Vec<HelmRepo>> {
-        let helm = self.helm_binary().await?;
+        let helm = self.helm_binary(None).await?;
         let call = args(&["repo", "list", "--output=json"]);
         let output = self
             .helm_output(&helm, call, READ_TIMEOUT, None, CancellationToken::new())
@@ -97,7 +97,7 @@ impl AppCore {
             (None, None) => None,
             _ => return Err(invalid("give both a username and a password, or neither")),
         };
-        let helm = self.helm_binary().await?;
+        let helm = self.helm_binary(None).await?;
         let output = self
             .helm_output(&helm, call, READ_TIMEOUT, stdin, CancellationToken::new())
             .await?;
@@ -113,7 +113,7 @@ impl AppCore {
 
     pub async fn helm_repo_remove(&self, name: &str) -> CoreResult<()> {
         check_name("repo", name)?;
-        let helm = self.helm_binary().await?;
+        let helm = self.helm_binary(None).await?;
         self.helm_read(&helm, args(&["repo", "remove", name]))
             .await?;
         Ok(())
@@ -132,7 +132,7 @@ impl AppCore {
                 call.push(OsString::from(name));
             }
         }
-        let helm = self.helm_binary().await?;
+        let helm = self.helm_binary(None).await?;
         let output = self
             .helm_output(&helm, call, UPDATE_TIMEOUT, None, CancellationToken::new())
             .await?;

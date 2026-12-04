@@ -19,7 +19,12 @@ use skopos_core::agents::mcp::{
 use skopos_core::agents::terminal::AgentTerminals;
 use skopos_core::app_core::AppCore;
 use skopos_core::kubeconfig::ClusterId;
-use skopos_core::prefs::{AgentChanges, ClusterAgentSettings, ClusterSettings, Prefs};
+use skopos_core::prefs::{
+    AgentChanges, ClusterAgentSettings, ClusterSettings, ClusterTools, Prefs, TerminalEnvVar,
+    ToolChoice,
+};
+use skopos_core::secrets::Secret;
+use skopos_core::terminal_env::TerminalEnvSecret;
 use skopos_fakekube::FakeKubeConfig;
 use support::connected_fake;
 use tempfile::TempDir;
@@ -389,6 +394,60 @@ async fn a_call_that_goes_away_ends_its_card_stopped() {
     assert_eq!(done.state, ChangeState::StoppedRunning);
 }
 
+/// The cluster's own kubectl answers `version` slowly, so reading the cluster's environment
+/// takes seconds after the approval. The card shows Running before that, and a call that goes
+/// away meanwhile leaves it stopped, not waiting with dead answer buttons.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_approved_card_runs_while_the_tools_are_checked() {
+    use std::os::unix::fs::PermissionsExt;
+    let (core, _fake, id, root) = connected_fake(FakeKubeConfig::default()).await;
+    set_agent(&core, &id, terminal_on(AgentChanges::Ask));
+    let slow = root.path().join("kubectl");
+    std::fs::write(&slow, "#!/bin/sh\nexec sleep 30\n").unwrap();
+    std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let settings = ClusterSettings {
+        tools: ClusterTools {
+            kubectl: ToolChoice::Path {
+                path: slow.to_string_lossy().into_owned(),
+            },
+            ..ClusterTools::default()
+        },
+        ..core.cluster_settings_get(&id)
+    };
+    core.cluster_settings_set(&id, settings).unwrap();
+    let mut chat = Chat::start(&core, &id, false).await;
+    let request = ChangeRequest {
+        cluster: ScopeCluster {
+            id: id.clone(),
+            name: CLUSTER.to_owned(),
+        },
+        tool: ChangeTool::Terminal {
+            command: "echo ran".to_owned(),
+            timeout_seconds: 60,
+        },
+        summary: String::new(),
+    };
+    let gate = chat.gate.clone();
+    let decided = tokio::spawn(async move { gate.decide(request).await });
+    let card = chat.next_card().await;
+    assert_eq!(card.state, ChangeState::Waiting);
+    chat.approvals
+        .answer(&card.id, ChangeAnswer::Approve)
+        .unwrap();
+    let running = tokio::time::timeout(Duration::from_secs(2), chat.cards.recv())
+        .await
+        .expect("the card did not show Running before the tools were checked")
+        .expect("the card stream closed");
+    assert_eq!(running.state, ChangeState::Running);
+    decided.abort();
+    let _ = decided.await;
+    let done = chat
+        .card_until(|state| !matches!(state, ChangeState::Running))
+        .await;
+    assert_eq!(done.state, ChangeState::StoppedRunning);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn the_agent_gets_the_last_64_kib_of_a_long_output() {
@@ -457,4 +516,74 @@ async fn a_command_queued_while_the_terminal_is_turned_off_does_not_run() {
         !marker.exists(),
         "the queued command ran with the terminal off"
     );
+}
+
+#[tokio::test]
+async fn an_agent_terminal_gets_the_plain_variables_and_no_secret() {
+    let (core, _fake, id, _root) = connected_fake(FakeKubeConfig::default()).await;
+    set_agent(&core, &id, terminal_on(AgentChanges::DontAsk));
+    let env = vec![
+        TerminalEnvVar {
+            name: "AWS_PROFILE".into(),
+            value: "prod".into(),
+            secret: false,
+        },
+        TerminalEnvVar {
+            name: "VAULT_TOKEN".into(),
+            value: String::new(),
+            secret: true,
+        },
+    ];
+    core.terminal_env_secrets_set(
+        &id,
+        env.clone(),
+        vec![TerminalEnvSecret {
+            name: "VAULT_TOKEN".into(),
+            value: Secret::new("s3cret"),
+        }],
+    )
+    .unwrap();
+    let settings = ClusterSettings {
+        terminal_env: env,
+        ..core.cluster_settings_get(&id)
+    };
+    core.cluster_settings_set(&id, settings).unwrap();
+    let chat = Chat::start(&core, &id, false).await;
+    let command = script(
+        "echo \"[$AWS_PROFILE|$VAULT_TOKEN]\"",
+        "echo [%AWS_PROFILE%^|%VAULT_TOKEN%]",
+    );
+    let (failed, text) = chat.call(json!({ "command": command })).await;
+    assert!(!failed, "{text}");
+    assert!(!text.contains("s3cret"), "{text}");
+    if cfg!(windows) {
+        // cmd prints an unset variable as its own name.
+        assert!(text.contains("[prod|%VAULT_TOKEN%]"), "{text}");
+    } else {
+        assert!(text.contains("[prod|]"), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn an_unusable_choice_is_a_note_at_the_top_of_the_result() {
+    let (core, _fake, id, _root) = connected_fake(FakeKubeConfig::default()).await;
+    set_agent(&core, &id, terminal_on(AgentChanges::DontAsk));
+    let settings = ClusterSettings {
+        tools: ClusterTools {
+            kubectl: ToolChoice::Managed {
+                version: "v1.29.15".into(),
+            },
+            ..ClusterTools::default()
+        },
+        ..core.cluster_settings_get(&id)
+    };
+    core.cluster_settings_set(&id, settings).unwrap();
+    let chat = Chat::start(&core, &id, false).await;
+    let (failed, text) = chat.call(json!({ "command": "echo ran" })).await;
+    assert!(!failed, "{text}");
+    assert!(
+        text.starts_with("Note: kubectl v1.29.15 is not downloaded. Download it in this cluster's settings. The default kubectl runs instead.\n\n"),
+        "{text}"
+    );
+    assert!(text.contains("ran"), "{text}");
 }

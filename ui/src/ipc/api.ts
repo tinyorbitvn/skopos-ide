@@ -52,6 +52,7 @@ import type { LogDownload } from "./generated/LogDownload";
 import type { LogEvent } from "./generated/LogEvent";
 import type { LogOptions } from "./generated/LogOptions";
 import type { LogTarget } from "./generated/LogTarget";
+import type { ManagedVersion } from "./generated/ManagedVersion";
 import type { MapFormat } from "./generated/MapFormat";
 import type { MetricsProvider } from "./generated/MetricsProvider";
 import type { MetricsProviderSetting } from "./generated/MetricsProviderSetting";
@@ -80,7 +81,10 @@ import type { SubjectRef } from "./generated/SubjectRef";
 import type { SubjectRemoval } from "./generated/SubjectRemoval";
 import type { SyncWarning } from "./generated/SyncWarning";
 import type { JsonValue } from "./generated/serde_json/JsonValue";
+import type { TerminalEnvVar } from "./generated/TerminalEnvVar";
 import type { TerminalSize } from "./generated/TerminalSize";
+import type { ToolCheck } from "./generated/ToolCheck";
+import type { ToolChoice } from "./generated/ToolChoice";
 import type { ToolName } from "./generated/ToolName";
 import type { ToolStatus } from "./generated/ToolStatus";
 import type { TopologyEvent } from "./generated/TopologyEvent";
@@ -141,6 +145,15 @@ export const api = {
     call<ClusterSettings>("cluster_settings_get", { id }),
   clusterSettingsSet: (id: string, settings: ClusterSettings) =>
     call<void>("cluster_settings_set", { id, settings }),
+  /** Names of the cluster's secret variables that have a saved value; values never come back. */
+  terminalEnvSecretsSaved: (clusterId: string) =>
+    call<string[]>("terminal_env_secrets_saved", { clusterId }),
+  /** Run before `clusterSettingsSet`, with the variables about to be saved. */
+  terminalEnvSecretsSet: (
+    clusterId: string,
+    env: TerminalEnvVar[],
+    values: { name: string; value: string }[],
+  ) => call<void>("terminal_env_secrets_set", { clusterId, env, values }),
   hotbarGet: () => call<string[]>("hotbar_get"),
   hotbarSet: (ids: string[]) => call<void>("hotbar_set", { ids }),
   prefsGet: () => call<Prefs>("prefs_get"),
@@ -653,6 +666,16 @@ export const api = {
     call<ToolStatus>("tools_download", { tool }),
   toolsDownloadCancel: (tool: ToolName) =>
     call<void>("tools_download_cancel", { tool }),
+  /** This OS's pinned versions of each tool, the main one first. Never touches the network. */
+  toolsManagedVersions: () => call<ManagedVersion[]>("tools_managed_versions"),
+  /** Any pinned version; resolves once installed, with progress as `tools://progress`. */
+  toolsDownloadVersion: (tool: ToolName, version: string) =>
+    call<ManagedVersion>("tools_download_version", { tool, version }),
+  toolsDownloadVersionCancel: (tool: ToolName, version: string) =>
+    call<void>("tools_download_version_cancel", { tool, version }),
+  /** What a cluster's tool choice runs now; a bad choice comes back as `problem`. */
+  toolsCheckChoice: (tool: ToolName, choice: ToolChoice) =>
+    call<ToolCheck>("tools_check_choice", { tool, choice }),
   helmVersion: () => call<HelmInfo>("helm_version"),
   helmRepoList: () => call<HelmRepo[]>("helm_repo_list"),
   helmRepoAdd: (repo: HelmRepoAdd) => call<void>("helm_repo_add", { repo }),

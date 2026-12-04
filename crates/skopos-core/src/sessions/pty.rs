@@ -16,9 +16,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::{FlowControl, SessionEvent, SessionOutput, TerminalControl, TerminalSize};
 use crate::app_core::AppCore;
+use crate::cluster_env::Audience;
 use crate::error::{CoreResult, ErrorCode, IpcError};
 use crate::kubeconfig::ClusterId;
-use crate::tools::append_to_path;
 
 const READ_CHUNK: usize = 16 * 1024;
 const INPUT_BACKLOG: usize = 64;
@@ -109,6 +109,8 @@ struct TerminalSpec {
     size: TerminalSize,
     /// Replaces the inherited `PATH` when set.
     path: Option<OsString>,
+    /// Set after `TERM`, before `KUBECONFIG` and `PATH`.
+    vars: Vec<(String, String)>,
 }
 
 struct OpenTerminal {
@@ -123,8 +125,11 @@ fn open_terminal(spec: &TerminalSpec) -> CoreResult<OpenTerminal> {
         .openpty(pty_size(spec.size))
         .map_err(pty_error)?;
     let mut command = CommandBuilder::new(&spec.shell);
-    command.env("KUBECONFIG", &spec.kubeconfig);
     command.env("TERM", "xterm-256color");
+    for (name, value) in &spec.vars {
+        command.env(name, value);
+    }
+    command.env("KUBECONFIG", &spec.kubeconfig);
     if let Some(path) = &spec.path {
         command.env("PATH", path);
     }
@@ -309,16 +314,16 @@ impl AppCore {
         let token = self.cluster_cancel_token(id)?;
         let settings = self.cluster_settings_get(id);
         let prefs = self.prefs_get();
+        let env = self.cluster_env(id, Audience::Person).await;
         let spec = TerminalSpec {
             shell: resolve_shell(prefs.terminal_shell.as_deref()),
             kubeconfig,
             cwd: working_directory(settings.terminal_cwd.as_deref(), self.home_dir()),
             size,
-            path: append_to_path(
-                std::env::var_os("PATH").as_deref(),
-                &self.tools().managed_dirs(),
-            ),
+            path: self.process_path(&env.front, &[]),
+            vars: env.vars,
         };
+        let notes = env.notes;
         let opened = tokio::task::spawn_blocking(move || open_terminal(&spec))
             .await
             .map_err(pty_error)??;
@@ -346,6 +351,11 @@ impl AppCore {
         let mut exit = spawn_waiter(child, token.clone());
 
         tokio::spawn(async move {
+            for note in notes {
+                let _ = output
+                    .send(SessionOutput::Event(SessionEvent::Status { message: note }))
+                    .await;
+            }
             // Before the reader starts, so that no output can overtake it.
             let _ = output
                 .send(SessionOutput::Event(SessionEvent::Started { tty: true }))

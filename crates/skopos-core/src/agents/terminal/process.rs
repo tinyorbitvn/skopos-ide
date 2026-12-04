@@ -20,6 +20,8 @@ pub(crate) struct CommandSpec {
     pub(crate) args: Vec<String>,
     pub(crate) kubeconfig: PathBuf,
     pub(crate) cwd: PathBuf,
+    /// The cluster's variables, never a secret one, set after `TERM`.
+    pub(crate) vars: Vec<(String, String)>,
     /// Replaces the inherited `PATH` when set.
     pub(crate) path: Option<OsString>,
     pub(crate) size: TerminalSize,
@@ -36,15 +38,19 @@ pub(crate) fn start_error(error: impl Display) -> String {
     format!("The command could not start: {error}")
 }
 
-/// Starts the command with the cluster's `KUBECONFIG` in `cwd`.
+/// Starts the command in `cwd` with `TERM`, the cluster's variables, its `KUBECONFIG`, then
+/// `PATH` (cluster tools spec §7).
 pub(crate) fn spawn(spec: &CommandSpec) -> Result<Spawned, String> {
     let pair = native_pty_system()
         .openpty(pty_size(spec.size))
         .map_err(start_error)?;
     let mut command = CommandBuilder::new(&spec.program);
     command.args(&spec.args);
-    command.env("KUBECONFIG", &spec.kubeconfig);
     command.env("TERM", "xterm-256color");
+    for (name, value) in &spec.vars {
+        command.env(name, value);
+    }
+    command.env("KUBECONFIG", &spec.kubeconfig);
     if let Some(path) = &spec.path {
         command.env("PATH", path);
     }

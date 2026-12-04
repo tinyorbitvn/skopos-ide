@@ -215,6 +215,7 @@ mod running {
     use crate::agents::terminal::AgentTerminals;
     use crate::agents::terminal::Stop;
     use crate::app_core::AppCore;
+    use crate::cluster_env::Audience;
     use crate::error::{CoreResult, ErrorCode, IpcError};
     use crate::kubeconfig::ClusterId;
     use crate::paths::create_private_dir;
@@ -356,7 +357,21 @@ mod running {
                 kubeconfig.to_string_lossy().into_owned(),
             ),
         ];
-        let env = spawn::agent_env(spawn::app_env(), &agent, &extra);
+        // A chat for one cluster gets that cluster's tools and plain variables (spec D8).
+        let cluster_env = match clusters.as_slice() {
+            [only] if !scope.global => Some(core.cluster_env(&only.id, Audience::Agent).await),
+            _ => None,
+        };
+        for note in cluster_env.iter().flat_map(|env| env.notes.iter()) {
+            tracing::info!("chat {id}: {note}");
+        }
+        let env = spawn::agent_env(
+            spawn::app_env(),
+            &agent,
+            cluster_env.as_ref(),
+            &core.tools().managed_dirs(),
+            &extra,
+        );
         let command = spawn::agent_command(&agent, &agent_dir, env);
         let mcp = McpEntry {
             command: app_binary,

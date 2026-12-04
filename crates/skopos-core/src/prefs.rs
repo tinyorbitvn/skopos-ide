@@ -8,6 +8,7 @@ use ts_rs::TS;
 use crate::error::{CoreResult, ErrorCode, IpcError};
 use crate::kubeconfig::SyncSource;
 use crate::metrics::MetricsProviderSetting;
+use crate::tools::ToolName;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -32,6 +33,90 @@ pub struct ClusterSettings {
     pub metrics_provider: MetricsProviderSetting,
     /// How agents work with this cluster (agents spec §3.6).
     pub agent: ClusterAgentSettings,
+    /// The kubectl and helm this cluster runs (cluster tools spec §5).
+    pub tools: ClusterTools,
+    /// Variables for this cluster's terminals (cluster tools spec §6).
+    pub terminal_env: Vec<TerminalEnvVar>,
+}
+
+/// One environment variable of a cluster's terminals (cluster tools spec §6.2). A secret's
+/// value lives in the keychain; `value` is then empty and never written.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct TerminalEnvVar {
+    pub name: String,
+    pub value: String,
+    pub secret: bool,
+}
+
+/// The kubectl or helm a cluster runs (cluster tools spec §5.2).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+#[ts(export)]
+pub enum ToolChoice {
+    /// The app's lookup: Preferences, then `PATH`, then the managed copy.
+    #[default]
+    Default,
+    /// A pinned version the app downloads, such as `v1.29.15`.
+    Managed { version: String },
+    /// The person's own binary, by absolute path.
+    Path { path: String },
+}
+
+/// A cluster's kubectl and helm, saved with its other settings.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct ClusterTools {
+    pub kubectl: ToolChoice,
+    pub helm: ToolChoice,
+}
+
+impl ClusterTools {
+    pub fn choice(&self, tool: ToolName) -> &ToolChoice {
+        match tool {
+            ToolName::Kubectl => &self.kubectl,
+            ToolName::Helm => &self.helm,
+        }
+    }
+
+    /// Blank paths become `Default` and paths are trimmed. A managed version must be one
+    /// `known` has, else `InvalidInput` with `details: "tools.<tool>"`.
+    pub(crate) fn normalized(
+        self,
+        known: impl Fn(ToolName, &str) -> bool,
+    ) -> CoreResult<ClusterTools> {
+        let one = |tool: ToolName, choice: ToolChoice| -> CoreResult<ToolChoice> {
+            Ok(match choice {
+                ToolChoice::Default => ToolChoice::Default,
+                ToolChoice::Path { path } if path.trim().is_empty() => ToolChoice::Default,
+                ToolChoice::Path { path } => ToolChoice::Path {
+                    path: path.trim().to_owned(),
+                },
+                ToolChoice::Managed { version } if known(tool, version.trim()) => {
+                    ToolChoice::Managed {
+                        version: version.trim().to_owned(),
+                    }
+                }
+                ToolChoice::Managed { version } => {
+                    return Err(IpcError::new(
+                        ErrorCode::InvalidInput,
+                        format!(
+                            "{} {} is not a managed version for this OS and architecture",
+                            tool.as_str(),
+                            version.trim()
+                        ),
+                    )
+                    .with_details(format!("tools.{}", tool.as_str())))
+                }
+            })
+        };
+        Ok(ClusterTools {
+            kubectl: one(ToolName::Kubectl, self.kubectl)?,
+            helm: one(ToolName::Helm, self.helm)?,
+        })
+    }
 }
 
 /// What an agent may change in a cluster (agents spec §3.5): `Ask every time` (each change
@@ -232,6 +317,78 @@ impl Prefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_settings_file_loads_with_default_tools() {
+        let settings: ClusterSettings =
+            serde_json::from_str(r#"{"displayName":"prod","terminalCwd":null}"#).unwrap();
+        assert_eq!(settings.tools, ClusterTools::default());
+        assert_eq!(settings.tools.kubectl, ToolChoice::Default);
+    }
+
+    #[test]
+    fn a_tool_choice_is_tagged_by_kind() {
+        let tools = ClusterTools {
+            kubectl: ToolChoice::Managed {
+                version: "v1.29.15".into(),
+            },
+            helm: ToolChoice::Path {
+                path: "/opt/helm3".into(),
+            },
+        };
+        let json = serde_json::to_value(&tools).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "kubectl": { "kind": "managed", "version": "v1.29.15" },
+                "helm": { "kind": "path", "path": "/opt/helm3" }
+            })
+        );
+    }
+
+    #[test]
+    fn normalizing_trims_paths_and_refuses_unknown_versions() {
+        let known = |_: ToolName, version: &str| version == "v1.29.15";
+        let tools = ClusterTools {
+            kubectl: ToolChoice::Managed {
+                version: " v1.29.15 ".into(),
+            },
+            helm: ToolChoice::Path { path: "  ".into() },
+        }
+        .normalized(known)
+        .unwrap();
+        assert_eq!(
+            tools.kubectl,
+            ToolChoice::Managed {
+                version: "v1.29.15".into()
+            }
+        );
+        assert_eq!(tools.helm, ToolChoice::Default);
+        let trimmed = ClusterTools {
+            helm: ToolChoice::Path {
+                path: " /opt/helm3 ".into(),
+            },
+            ..ClusterTools::default()
+        }
+        .normalized(known)
+        .unwrap();
+        assert_eq!(
+            trimmed.helm,
+            ToolChoice::Path {
+                path: "/opt/helm3".into()
+            }
+        );
+        let error = ClusterTools {
+            kubectl: ToolChoice::Managed {
+                version: "v0.0.1".into(),
+            },
+            ..ClusterTools::default()
+        }
+        .normalized(known)
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        assert_eq!(error.details.as_deref(), Some("tools.kubectl"));
+    }
 
     #[test]
     fn prefs_serialize_camel_case() {

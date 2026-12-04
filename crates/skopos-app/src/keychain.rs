@@ -10,6 +10,9 @@ use skopos_core::secrets::{keychain_unavailable, Secret, SecretStore};
 pub const SERVICE: &str = "SkoposIDE metrics";
 /// The keychain service of tunnel passwords; each entry's account is `<tunnel-id>:<slot>`.
 pub const TUNNELS_SERVICE: &str = "SkoposIDE tunnels";
+/// The keychain service of secret terminal variables; each entry's account is
+/// `<cluster-id>:<NAME>`.
+pub const TERMINAL_ENV_SERVICE: &str = "SkoposIDE terminal env";
 
 /// One keychain service, an entry per cluster.
 pub struct KeychainStore {

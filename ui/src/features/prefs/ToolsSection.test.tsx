@@ -71,6 +71,7 @@ test("a missing tool downloads with progress and Cancel, then reads its new stat
 
   await emitEvent("tools://progress", {
     tool: "helm",
+    version: "v4.3.1",
     phase: "downloading",
     receivedBytes: 3_000_000,
     totalBytes: 12_000_000,
@@ -84,6 +85,7 @@ test("a missing tool downloads with progress and Cancel, then reads its new stat
 
   await emitEvent("tools://progress", {
     tool: "helm",
+    version: "v4.3.1",
     phase: "verifying",
     receivedBytes: 12_000_000,
     totalBytes: 12_000_000,
