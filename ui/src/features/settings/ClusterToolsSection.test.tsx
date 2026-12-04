@@ -149,3 +149,37 @@ test("Custom path shows the path field", async () => {
     helm: { kind: "default" },
   });
 });
+
+test("a failed download shows its message and keeps the Download button", async () => {
+  backend();
+  show({ ...DEFAULTS, kubectl: { kind: "managed", version: "v1.29.15" } });
+  await settle();
+  act(() => {
+    useHelm.setState((s) => ({
+      tools: {
+        ...s.tools,
+        versionProgress: {
+          ...s.tools.versionProgress,
+          "kubectl@v1.29.15": {
+            tool: "kubectl",
+            version: "v1.29.15",
+            phase: "failed",
+            receivedBytes: 0,
+            totalBytes: null,
+            error: {
+              code: "Internal",
+              message: "connection refused",
+              details: null,
+            },
+          },
+        },
+      },
+    }));
+  });
+  await waitFor(() =>
+    expect(
+      screen.getByTestId("settings-tool-kubectl-failure").textContent,
+    ).toBe("Could not download kubectl: connection refused"),
+  );
+  expect(screen.getByTestId("settings-tool-kubectl-download")).toBeTruthy();
+});

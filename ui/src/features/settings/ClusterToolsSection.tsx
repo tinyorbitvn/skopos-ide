@@ -6,7 +6,7 @@ import type { ClusterTools } from "../../ipc/generated/ClusterTools";
 import type { ToolCheck } from "../../ipc/generated/ToolCheck";
 import type { ToolChoice } from "../../ipc/generated/ToolChoice";
 import type { ToolName } from "../../ipc/generated/ToolName";
-import { useHelm, versionKey } from "../../stores/helm";
+import { isChecksumFailure, useHelm, versionKey } from "../../stores/helm";
 import { inFlightText } from "../helm/toolView";
 import styles from "./ClusterSettingsScreen.module.css";
 import {
@@ -90,6 +90,12 @@ function ToolRow(props: {
     progress?.phase === "extracting";
   const notDownloaded =
     managed !== null && entry !== undefined && !entry.installed;
+  const failure =
+    progress?.phase === "failed" && progress.error?.code !== "Cancelled"
+      ? isChecksumFailure(progress)
+        ? "The checksum did not match, so the file was deleted. Try again."
+        : `Could not download ${tool}: ${progress.error?.message ?? ""}`
+      : null;
   let status: React.ReactNode = null;
   if (managed !== null && inFlight) {
     const { text, percent } = inFlightText(tool, managed, progress);
@@ -112,7 +118,16 @@ function ToolRow(props: {
   } else if (managed !== null && notDownloaded) {
     status = (
       <span className={styles.toolStatus}>
-        <span>Not downloaded</span>
+        {failure ? (
+          <span
+            className={styles.fieldError}
+            data-testid={`settings-tool-${tool}-failure`}
+          >
+            {failure}
+          </span>
+        ) : (
+          <span>Not downloaded</span>
+        )}
         <Button
           size="sm"
           variant="primary"
@@ -122,6 +137,15 @@ function ToolRow(props: {
           <Download size={14} aria-hidden="true" />
           {`Download ${managed}`}
         </Button>
+      </span>
+    );
+  } else if (failure) {
+    status = (
+      <span
+        className={styles.fieldError}
+        data-testid={`settings-tool-${tool}-failure`}
+      >
+        {failure}
       </span>
     );
   } else if (check?.problem) {
