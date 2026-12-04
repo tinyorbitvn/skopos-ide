@@ -394,6 +394,60 @@ async fn a_call_that_goes_away_ends_its_card_stopped() {
     assert_eq!(done.state, ChangeState::StoppedRunning);
 }
 
+/// The cluster's own kubectl answers `version` slowly, so reading the cluster's environment
+/// takes seconds after the approval. The card shows Running before that, and a call that goes
+/// away meanwhile leaves it stopped, not waiting with dead answer buttons.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_approved_card_runs_while_the_tools_are_checked() {
+    use std::os::unix::fs::PermissionsExt;
+    let (core, _fake, id, root) = connected_fake(FakeKubeConfig::default()).await;
+    set_agent(&core, &id, terminal_on(AgentChanges::Ask));
+    let slow = root.path().join("kubectl");
+    std::fs::write(&slow, "#!/bin/sh\nexec sleep 30\n").unwrap();
+    std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let settings = ClusterSettings {
+        tools: ClusterTools {
+            kubectl: ToolChoice::Path {
+                path: slow.to_string_lossy().into_owned(),
+            },
+            ..ClusterTools::default()
+        },
+        ..core.cluster_settings_get(&id)
+    };
+    core.cluster_settings_set(&id, settings).unwrap();
+    let mut chat = Chat::start(&core, &id, false).await;
+    let request = ChangeRequest {
+        cluster: ScopeCluster {
+            id: id.clone(),
+            name: CLUSTER.to_owned(),
+        },
+        tool: ChangeTool::Terminal {
+            command: "echo ran".to_owned(),
+            timeout_seconds: 60,
+        },
+        summary: String::new(),
+    };
+    let gate = chat.gate.clone();
+    let decided = tokio::spawn(async move { gate.decide(request).await });
+    let card = chat.next_card().await;
+    assert_eq!(card.state, ChangeState::Waiting);
+    chat.approvals
+        .answer(&card.id, ChangeAnswer::Approve)
+        .unwrap();
+    let running = tokio::time::timeout(Duration::from_secs(2), chat.cards.recv())
+        .await
+        .expect("the card did not show Running before the tools were checked")
+        .expect("the card stream closed");
+    assert_eq!(running.state, ChangeState::Running);
+    decided.abort();
+    let _ = decided.await;
+    let done = chat
+        .card_until(|state| !matches!(state, ChangeState::Running))
+        .await;
+    assert_eq!(done.state, ChangeState::StoppedRunning);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn the_agent_gets_the_last_64_kib_of_a_long_output() {

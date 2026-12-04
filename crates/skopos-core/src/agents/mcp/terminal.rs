@@ -168,20 +168,6 @@ impl ChatGate {
                 }
             }
         };
-        let request = match self
-            .terminal_request(cluster, &card.id, command, timeout_seconds)
-            .await
-        {
-            Ok(request) => request,
-            Err(message) => {
-                let mut card = card;
-                card.state = ChangeState::Failed {
-                    message: message.clone(),
-                };
-                self.approvals.show(card).await;
-                return ChangeOutcome::Refused { text: message };
-            }
-        };
         let mut running = RunningCard {
             approvals: &self.approvals,
             card,
@@ -189,8 +175,25 @@ impl ChatGate {
         };
         running.card.state = ChangeState::Running;
         // The card shows Running at once, so that no answer button is left on an approved
-        // command. A command queued behind another can be stopped from it as well.
+        // command. A command queued behind another can be stopped from it as well. The guard is
+        // armed before the cluster's environment is read, since its tool checks can take
+        // seconds and the agent's call can go away meanwhile.
         self.approvals.show(running.card.clone()).await;
+        let request = match self
+            .terminal_request(cluster, &running.card.id, command, timeout_seconds)
+            .await
+        {
+            Ok(request) => request,
+            Err(message) => {
+                running.armed = false;
+                let mut card = running.card.clone();
+                card.state = ChangeState::Failed {
+                    message: message.clone(),
+                };
+                self.approvals.show(card).await;
+                return ChangeOutcome::Refused { text: message };
+            }
+        };
         let terminal = self.terminals.get(&cluster.id);
         let (lines, mut fresh_lines) = watch::channel(String::new());
         let notes = request.notes.clone();
