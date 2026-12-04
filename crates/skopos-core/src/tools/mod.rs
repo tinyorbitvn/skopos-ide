@@ -3,6 +3,7 @@
 
 pub mod cluster;
 pub mod download;
+pub(crate) mod links;
 pub mod pinned;
 
 use std::collections::HashMap;

@@ -1,14 +1,16 @@
 //! The kubectl and helm a cluster runs (cluster tools spec §5.5): the choice in its settings,
 //! checked the way Preferences paths are.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 use ts_rs::TS;
 
+use super::links::{link_folder, link_key, remove_link_folders, LINKS};
 use super::{is_executable, locate, ResolvedTool, ToolName, ToolSource};
 use crate::app_core::AppCore;
+use crate::blocking::blocking;
 use crate::error::{CoreResult, ErrorCode, IpcError};
 use crate::helm::helm_major;
 use crate::kubeconfig::ClusterId;
@@ -181,5 +183,93 @@ impl AppCore {
             }
         }
         Checked::ready(source, binary, version)
+    }
+}
+
+impl AppCore {
+    /// The folder that puts the cluster's chosen `tool` first on `PATH` (spec §5.6): `Ok(None)`
+    /// for `Default`, `Err(note)` when the choice cannot be used.
+    pub(crate) async fn cluster_tool_dir(
+        &self,
+        id: &ClusterId,
+        tool: ToolName,
+    ) -> Result<Option<PathBuf>, String> {
+        let choice = self.cluster_settings_get(id).tools.choice(tool).clone();
+        if choice == ToolChoice::Default {
+            return Ok(None);
+        }
+        let name = tool.as_str();
+        let unusable =
+            |problem: &str| format!("{} The default {name} runs instead.", sentence(problem));
+        let checked = self.check_choice(tool, &choice).await;
+        let (Some(binary), None) = (checked.path, checked.problem.as_deref()) else {
+            return Err(unusable(
+                checked.problem.as_deref().unwrap_or("It was not found"),
+            ));
+        };
+        if matches!(choice, ToolChoice::Managed { .. }) {
+            return Ok(binary.parent().map(Path::to_path_buf));
+        }
+        let root = self.tools().root.join(LINKS);
+        let linked = blocking(move || Ok(link_folder(&root, tool, &binary)))
+            .await
+            .map_err(|error| unusable(&error.message))?;
+        linked.map(Some).map_err(|problem| unusable(&problem))
+    }
+
+    pub async fn cluster_tool_dir_for_test(
+        &self,
+        id: &ClusterId,
+        tool: ToolName,
+    ) -> Result<Option<PathBuf>, String> {
+        self.cluster_tool_dir(id, tool).await
+    }
+
+    /// Removes the extra managed versions and the link folders that no cluster chooses
+    /// (cluster tools spec D11). Runs at start, off the Tokio workers.
+    pub async fn tools_cleanup(&self) {
+        let root = self.tools().root.clone();
+        let mut versions: Vec<(ToolName, String)> = Vec::new();
+        let mut paths: Vec<(ToolName, PathBuf)> = Vec::new();
+        for settings in self.cluster_settings_all() {
+            for tool in ToolName::ALL {
+                match settings.tools.choice(tool) {
+                    ToolChoice::Managed { version } => versions.push((tool, version.clone())),
+                    ToolChoice::Path { path } => paths.push((tool, PathBuf::from(path))),
+                    ToolChoice::Default => {}
+                }
+            }
+        }
+        let extras: Vec<(ToolName, String)> = ToolName::ALL
+            .into_iter()
+            .flat_map(|tool| {
+                self.tools()
+                    .pinned_versions(tool)
+                    .into_iter()
+                    .filter(|(_, main)| !main)
+                    .map(move |(entry, _)| (tool, entry.version))
+            })
+            .collect();
+        let swept = blocking(move || {
+            for (tool, version) in extras {
+                let dir = root.join(tool.as_str()).join(&version);
+                if versions.contains(&(tool, version)) || !dir.exists() {
+                    continue;
+                }
+                if let Err(error) = std::fs::remove_dir_all(&dir) {
+                    tracing::warn!("cannot remove {}: {error}", dir.display());
+                }
+            }
+            let keep: Vec<String> = paths
+                .iter()
+                .filter_map(|(tool, path)| link_key(*tool, path))
+                .collect();
+            remove_link_folders(&root.join(LINKS), &keep);
+            Ok(())
+        })
+        .await;
+        if let Err(error) = swept {
+            tracing::warn!("the tools cleanup stopped: {}", error.message);
+        }
     }
 }

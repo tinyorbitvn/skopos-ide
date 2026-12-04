@@ -395,6 +395,8 @@ impl AppCore {
         let migrating = core.clone();
         let moved = crate::blocking::blocking(move || Ok(migrating.migrate_proxy_urls())).await?;
         lock(&core.inner.startup_warnings).extend(moved);
+        // Extra tool versions and link folders no cluster chooses (cluster tools spec D11).
+        core.tools_cleanup().await;
         Ok(core)
     }
 

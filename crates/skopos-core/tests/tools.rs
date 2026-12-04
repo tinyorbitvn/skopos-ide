@@ -320,3 +320,86 @@ async fn cluster_settings_refuse_a_version_that_is_not_pinned() {
     assert_eq!(error.details.as_deref(), Some("tools.kubectl"));
     core.shutdown().await;
 }
+
+#[tokio::test]
+async fn the_start_cleanup_removes_versions_and_links_no_cluster_chooses() {
+    let root = tempfile::tempdir().unwrap();
+    let core = start(&root, Path::new("")).await;
+    let tools = root.path().join("app/data/tools");
+    write_script(
+        &tools.join("kubectl/v1.29.15/kubectl"),
+        &kubectl_body("v1.29.15"),
+    );
+    write_script(
+        &tools.join("kubectl/v1.30.14/kubectl"),
+        &kubectl_body("v1.30.14"),
+    );
+    std::fs::create_dir_all(tools.join("links/stale")).unwrap();
+    choose(
+        &core,
+        "c1",
+        ToolChoice::Managed {
+            version: "v1.29.15".into(),
+        },
+    );
+
+    core.tools_cleanup().await;
+
+    assert!(tools.join("kubectl/v1.29.15/kubectl").exists());
+    assert!(!tools.join("kubectl/v1.30.14").exists());
+    assert!(!tools.join("links/stale").exists());
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_chosen_path_goes_on_path_through_a_link_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let core = start(&root, Path::new("")).await;
+    let custom = root.path().join("custom/kubectl-1.24");
+    write_script(&custom, &kubectl_body("v1.24.17"));
+    choose(
+        &core,
+        "c1",
+        ToolChoice::Path {
+            path: custom.to_string_lossy().into_owned(),
+        },
+    );
+
+    let folder = core
+        .cluster_tool_dir_for_test(&"c1".to_owned(), ToolName::Kubectl)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        folder.parent(),
+        Some(root.path().join("app/data/tools/links").as_path())
+    );
+    assert_eq!(std::fs::read_link(folder.join("kubectl")).unwrap(), custom);
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_unusable_choice_gives_a_note_and_no_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let core = start(&root, Path::new("")).await;
+    choose(
+        &core,
+        "c1",
+        ToolChoice::Managed {
+            version: "v1.29.15".into(),
+        },
+    );
+
+    let note = core
+        .cluster_tool_dir_for_test(&"c1".to_owned(), ToolName::Kubectl)
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        note,
+        "kubectl v1.29.15 is not downloaded. Download it in this cluster's settings. \
+         The default kubectl runs instead."
+    );
+    core.shutdown().await;
+}
