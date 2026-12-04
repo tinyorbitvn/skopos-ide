@@ -157,6 +157,7 @@ struct Inner {
     /// The passwords and tokens of metrics URLs (spec §10).
     secrets: Secrets,
     tunnel_secrets: crate::tunnels::secrets::TunnelSecrets,
+    env_secrets: crate::terminal_env::EnvSecrets,
     tunnel_runtime: crate::tunnels::runtime::TunnelRuntime,
     /// The API docs read from each cluster, until it disconnects (spec L5).
     api_docs: ApiDocs,
@@ -314,6 +315,25 @@ impl AppCore {
         secrets: Arc<dyn SecretStore>,
         tunnel_secrets: Arc<dyn SecretStore>,
     ) -> CoreResult<AppCore> {
+        Self::start_with_all_secret_stores(
+            paths,
+            kubeconfig_env,
+            secrets,
+            tunnel_secrets,
+            Arc::new(MemorySecretStore::default()),
+        )
+        .await
+    }
+
+    /// As `start_with_secret_stores`, with the keychain of secret terminal variables (cluster
+    /// tools spec §6.2).
+    pub async fn start_with_all_secret_stores(
+        paths: AppPaths,
+        kubeconfig_env: Option<OsString>,
+        secrets: Arc<dyn SecretStore>,
+        tunnel_secrets: Arc<dyn SecretStore>,
+        env_secrets: Arc<dyn SecretStore>,
+    ) -> CoreResult<AppCore> {
         paths.ensure_dirs()?;
         let (events, _) = broadcast::channel(EVENT_BACKLOG);
         let connections = Arc::new(ClusterManager::start(&paths.data, events.clone()));
@@ -377,6 +397,7 @@ impl AppCore {
                 metrics: Metrics::default(),
                 secrets: Secrets::new(secrets),
                 tunnel_secrets: crate::tunnels::secrets::TunnelSecrets::new(tunnel_secrets),
+                env_secrets: crate::terminal_env::EnvSecrets::new(env_secrets),
                 tunnel_runtime: crate::tunnels::runtime::TunnelRuntime::new(
                     tokio::runtime::Handle::current(),
                 ),
@@ -442,8 +463,13 @@ impl AppCore {
 
     /// Also deletes the secret of the cluster's metrics URL (spec I50).
     pub fn catalog_remove_pasted(&self, id: &ClusterId) -> CoreResult<()> {
+        let names = crate::terminal_env::secret_names(&self.cluster_settings_get(id).terminal_env);
         if self.inner.pasted.remove(id)? {
             self.inner.secrets.delete(id);
+            for name in &names {
+                self.env_secrets()
+                    .delete(&crate::terminal_env::account(id, name));
+            }
             self.catalog_folders_forget(id);
             // A consent left behind is harmless: it fits only the same file and context.
             let _ = self.inner.exec_consents.update(|all| {
@@ -539,11 +565,25 @@ impl AppCore {
             .tools
             .normalized(|tool, version| tools.pinned_version(tool, version).is_some())?;
         s.terminal_env = crate::terminal_env::normalized(s.terminal_env)?;
+        let accounts = |settings: &ClusterSettings| -> Vec<String> {
+            crate::terminal_env::secret_names(&settings.terminal_env)
+                .iter()
+                .map(|name| crate::terminal_env::account(id, name))
+                .collect()
+        };
+        let old_accounts = accounts(&self.cluster_settings_get(id));
         let metrics_changed = self.cluster_settings_get(id).metrics_provider != s.metrics_provider;
         let needs_secret = s.metrics_provider.needs_secret();
         self.inner.clusters.update(|all| {
             all.insert(id.clone(), s);
         })?;
+        let kept = accounts(&self.cluster_settings_get(id));
+        for account in old_accounts
+            .iter()
+            .filter(|account| !kept.contains(account))
+        {
+            self.env_secrets().delete(account);
+        }
         // A save reads a URL's certificate files again.
         self.metrics().forget_remote(id);
         if !needs_secret {
@@ -910,6 +950,10 @@ impl AppCore {
 
     pub(crate) fn tunnel_secrets(&self) -> &crate::tunnels::secrets::TunnelSecrets {
         &self.inner.tunnel_secrets
+    }
+
+    pub(crate) fn env_secrets(&self) -> &crate::terminal_env::EnvSecrets {
+        &self.inner.env_secrets
     }
 
     pub(crate) fn tunnel_runtime(&self) -> &crate::tunnels::runtime::TunnelRuntime {

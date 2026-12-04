@@ -80,11 +80,13 @@ pub fn run(shell_env_warning: Option<String>) {
         let secrets = Arc::new(KeychainStore::new(keychain::SERVICE));
         let kubeconfig_env = std::env::var_os("KUBECONFIG");
         let tunnel_secrets = Arc::new(KeychainStore::new(keychain::TUNNELS_SERVICE));
-        tauri::async_runtime::block_on(AppCore::start_with_secret_stores(
+        let env_secrets = Arc::new(KeychainStore::new(keychain::TERMINAL_ENV_SERVICE));
+        tauri::async_runtime::block_on(AppCore::start_with_all_secret_stores(
             paths,
             kubeconfig_env,
             secrets,
             tunnel_secrets,
+            env_secrets,
         ))
     });
     match started {
@@ -257,6 +259,8 @@ fn run_app(
             commands::resources::ui_state_set,
             commands::settings::cluster_settings_get,
             commands::settings::cluster_settings_set,
+            commands::settings::terminal_env_secrets_saved,
+            commands::settings::terminal_env_secrets_set,
             commands::settings::hotbar_get,
             commands::settings::hotbar_set,
             commands::settings::prefs_get,

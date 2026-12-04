@@ -400,6 +400,25 @@ test.each<[string, () => Promise<unknown>, Record<string, unknown>]>([
     () => api.metricsSecretSaved("c1"),
     { clusterId: "c1" },
   ],
+  [
+    "terminal_env_secrets_saved",
+    () => api.terminalEnvSecretsSaved("c1"),
+    { clusterId: "c1" },
+  ],
+  [
+    "terminal_env_secrets_set",
+    () =>
+      api.terminalEnvSecretsSet(
+        "c1",
+        [{ name: "TOKEN", value: "", secret: true }],
+        [{ name: "TOKEN", value: "x" }],
+      ),
+    {
+      clusterId: "c1",
+      env: [{ name: "TOKEN", value: "", secret: true }],
+      values: [{ name: "TOKEN", value: "x" }],
+    },
+  ],
 ])("%s gets exactly its arguments", async (cmd, run, args) => {
   const backend = mockBackend({ [cmd]: () => null });
   await run();

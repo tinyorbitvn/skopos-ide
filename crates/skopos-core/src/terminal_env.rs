@@ -2,8 +2,17 @@
 //! values, and the keychain accounts of the secret ones. No value is ever logged or put in an
 //! error.
 
+use std::sync::Arc;
+
+use dashmap::DashMap;
+use serde::Deserialize;
+
+use crate::app_core::AppCore;
 use crate::error::{CoreResult, ErrorCode, IpcError};
+use crate::kubeconfig::ClusterId;
 use crate::prefs::TerminalEnvVar;
+use crate::secrets::{Secret, SecretStore};
+use crate::tunnels::secrets::keychain_reason;
 
 pub const MAX_VARS: usize = 64;
 pub const MAX_NAME_BYTES: usize = 128;
@@ -113,6 +122,136 @@ pub fn secret_names(vars: &[TerminalEnvVar]) -> Vec<String> {
 /// is upper-cased: names are unique without case, and Windows compares targets without case.
 pub fn account(cluster: &str, name: &str) -> String {
     format!("{cluster}:{}", name.to_ascii_uppercase())
+}
+
+/// A typed secret value from the settings page. `value` never shows in `Debug`.
+#[derive(Debug, Deserialize)]
+pub struct TerminalEnvSecret {
+    pub name: String,
+    pub value: Secret,
+}
+
+/// The `SkoposIDE terminal env` keychain service and the values read from it this session.
+pub(crate) struct EnvSecrets {
+    store: Arc<dyn SecretStore>,
+    read: DashMap<String, Secret>,
+}
+
+fn env_keychain_error(error: &IpcError) -> IpcError {
+    IpcError::new(
+        error.code,
+        format!(
+            "The system keychain is not available ({}). Clear Secret to keep the value in the settings file instead.",
+            keychain_reason(&error.message)
+        ),
+    )
+}
+
+impl EnvSecrets {
+    pub(crate) fn new(store: Arc<dyn SecretStore>) -> EnvSecrets {
+        EnvSecrets {
+            store,
+            read: DashMap::new(),
+        }
+    }
+
+    /// Blocks.
+    pub(crate) fn get(&self, account: &str) -> CoreResult<Option<Secret>> {
+        if let Some(secret) = self.read.get(account) {
+            return Ok(Some(secret.clone()));
+        }
+        let secret = self
+            .store
+            .get(&account.to_owned())
+            .map_err(|e| env_keychain_error(&e))?;
+        if let Some(secret) = &secret {
+            self.read.insert(account.to_owned(), secret.clone());
+        }
+        Ok(secret)
+    }
+
+    /// Blocks.
+    pub(crate) fn set(&self, account: &str, secret: Secret) -> CoreResult<()> {
+        self.store
+            .set(&account.to_owned(), &secret)
+            .map_err(|e| env_keychain_error(&e))?;
+        self.read.insert(account.to_owned(), secret);
+        Ok(())
+    }
+
+    /// Forgets the value. A store that cannot delete it only logs the account, by name.
+    pub(crate) fn delete(&self, account: &str) {
+        self.read.remove(account);
+        if let Err(error) = self.store.delete(&account.to_owned()) {
+            tracing::warn!(
+                "the terminal variable {account} could not be deleted from the keychain: {}",
+                error.message
+            );
+        }
+    }
+}
+
+impl AppCore {
+    /// The secret variables of the cluster that have a value in the keychain. Names only.
+    /// Blocks.
+    pub fn terminal_env_secrets_saved(&self, id: &ClusterId) -> CoreResult<Vec<String>> {
+        let names = secret_names(&self.cluster_settings_get(id).terminal_env);
+        let mut saved = Vec::new();
+        for name in names {
+            if self.env_secrets().get(&account(id, &name))?.is_some() {
+                saved.push(name);
+            }
+        }
+        Ok(saved)
+    }
+
+    /// Saves typed secret values, before the settings that declare them are saved (spec
+    /// §6.2). `env` is the list about to be saved: each value must name a secret variable in
+    /// it. Blocks.
+    pub fn terminal_env_secrets_set(
+        &self,
+        id: &ClusterId,
+        env: Vec<TerminalEnvVar>,
+        values: Vec<TerminalEnvSecret>,
+    ) -> CoreResult<()> {
+        let env = normalized(env)?;
+        let secrets = secret_names(&env);
+        for value in &values {
+            if !secrets.contains(&value.name) {
+                return Err(IpcError::new(
+                    ErrorCode::InvalidInput,
+                    format!("{} is not a secret variable of this cluster", value.name),
+                ));
+            }
+            check_secret_value(value.value.expose())
+                .map_err(|message| IpcError::new(ErrorCode::InvalidInput, message))?;
+        }
+        for value in values {
+            self.env_secrets()
+                .set(&account(id, &value.name), value.value)?;
+        }
+        Ok(())
+    }
+
+    /// The values of the cluster's secret variables, for the person's own terminal, and a note
+    /// for each one that cannot be read. Blocks.
+    #[allow(dead_code)] // Read by the local terminal in Task 7.
+    pub(crate) fn terminal_env_secret_values(
+        &self,
+        id: &ClusterId,
+        vars: &[TerminalEnvVar],
+    ) -> (Vec<(String, String)>, Vec<String>) {
+        let mut values = Vec::new();
+        let mut notes = Vec::new();
+        for var in vars.iter().filter(|var| var.secret) {
+            match self.env_secrets().get(&account(id, &var.name)) {
+                Ok(Some(secret)) => values.push((var.name.clone(), secret.expose().to_owned())),
+                Ok(None) => notes.push(format!("{} is not set: no value is saved.", var.name)),
+                Err(error) => notes.push(format!("{} is not set: {}", var.name, error.message)),
+            }
+        }
+        (values, notes)
+    }
 }
 
 #[cfg(test)]

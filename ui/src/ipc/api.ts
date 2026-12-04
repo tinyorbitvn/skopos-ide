@@ -81,6 +81,7 @@ import type { SubjectRef } from "./generated/SubjectRef";
 import type { SubjectRemoval } from "./generated/SubjectRemoval";
 import type { SyncWarning } from "./generated/SyncWarning";
 import type { JsonValue } from "./generated/serde_json/JsonValue";
+import type { TerminalEnvVar } from "./generated/TerminalEnvVar";
 import type { TerminalSize } from "./generated/TerminalSize";
 import type { ToolCheck } from "./generated/ToolCheck";
 import type { ToolChoice } from "./generated/ToolChoice";
@@ -144,6 +145,15 @@ export const api = {
     call<ClusterSettings>("cluster_settings_get", { id }),
   clusterSettingsSet: (id: string, settings: ClusterSettings) =>
     call<void>("cluster_settings_set", { id, settings }),
+  /** Names of the cluster's secret variables that have a saved value; values never come back. */
+  terminalEnvSecretsSaved: (clusterId: string) =>
+    call<string[]>("terminal_env_secrets_saved", { clusterId }),
+  /** Run before `clusterSettingsSet`, with the variables about to be saved. */
+  terminalEnvSecretsSet: (
+    clusterId: string,
+    env: TerminalEnvVar[],
+    values: { name: string; value: string }[],
+  ) => call<void>("terminal_env_secrets_set", { clusterId, env, values }),
   hotbarGet: () => call<string[]>("hotbar_get"),
   hotbarSet: (ids: string[]) => call<void>("hotbar_set", { ids }),
   prefsGet: () => call<Prefs>("prefs_get"),
