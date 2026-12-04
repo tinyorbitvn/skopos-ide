@@ -1,0 +1,28 @@
+/* The Node drawer's Pods table scrolls sideways inside its part and never widens the drawer. */
+.scroll {
+  overflow-x: auto;
+}
+
+/* Name 180 + Status 104 + Ready 56 + Restarts 72 + three usage columns at 112 + GPU 128. */
+.scroll table {
+  min-width: 876px;
+}
+
+/* Name stays in view while the table scrolls, so no row's numbers are shown without it. */
+.scroll th:first-child,
+.scroll td:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--surface-card);
+}
+
+.scroll th:first-child {
+  z-index: 2;
+}
+
+.note {
+  margin: 0 0 var(--space-4);
+  color: var(--text-secondary);
+  font: var(--type-caption);
+}

@@ -16,6 +16,14 @@ const info = { resource: NODES } as unknown as ApiResourceInfo;
 test("shows capacity, taints, addresses, versions and only this node's pods", async () => {
   let send: (e: WatchEvent) => void = () => {};
   const backend = mockBackend({
+    metrics_node_pods_usage: () => ({
+      timestamp: "2026-12-04T10:00:00Z",
+      state: "ready",
+      summary: { kind: "ok" },
+      cpuMemoryFrom: { kind: "kubelet" },
+      gpuFrom: { kind: "noGpuPods" },
+      pods: [],
+    }),
     resources_subscribe: () => "list",
     resources_subscribe_node_pods: (a: {
       onEvent: { onmessage: (e: WatchEvent) => void };
@@ -82,4 +90,11 @@ test("shows capacity, taints, addresses, versions and only this node's pods", as
     { clusterId: "c", node: "n1" },
   ]);
   expect(backend.callsTo("resources_subscribe")).toHaveLength(0);
+  // The drawer reads the use of this node's Pods and shows it in place of the Node column.
+  expect(backend.callsTo("metrics_node_pods_usage")).toEqual([
+    { id: "c", node: "n1" },
+  ]);
+  const pods = within(screen.getByTestId("detail-pods"));
+  expect(pods.queryByRole("columnheader", { name: /^Node/ })).toBeNull();
+  expect(pods.getByRole("columnheader", { name: /^CPU/ })).toBeTruthy();
 });

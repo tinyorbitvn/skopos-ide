@@ -6,6 +6,9 @@ release notes (see `docs/releasing.md`).
 
 ## [Unreleased]
 
+- **Pod usage in the Node drawer:** a node's Pods table shows each Pod's CPU, memory, disk (ephemeral storage) and
+  GPU use, as bars against its limit or request. GPU use comes from dcgm-exporter in Prometheus, or shows the GPUs
+  allocated. The table no longer repeats the Node column.
 - **Resource map says what it leaves out:** a cluster with more than 1,500 resources opens on one namespace with
   a note that says how many namespaces are shown, until you dismiss it. Over the cap, the map shows Too many
   resources to draw with the namespaces that hold the most, a Hide button for each and Hide Pods and ReplicaSets;

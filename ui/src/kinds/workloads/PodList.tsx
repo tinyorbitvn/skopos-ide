@@ -7,9 +7,12 @@ import {
   ErrorNotice,
   Spinner,
 } from "../../design";
+import type { NodePodsView } from "../../features/metrics/useNodePodsUsage";
 import { useNodePods, useResourceList } from "../../stores/resources";
 import { useColumnWidths } from "../../stores/uiState";
 import { DrawerLinkContext } from "../detail/links";
+import { nodePodColumns, usageNotes } from "../nodes/podUsage";
+import usageStyles from "../nodes/podUsage.module.css";
 import type { KubeObject } from "../objects";
 import { PODS } from "../refs";
 import { podStatus, podSummary } from "./pod";
@@ -22,16 +25,22 @@ function podHref(clusterId: string, pod: KubeObject): string {
 
 /**
  * The pods of a cluster that `match` accepts, optionally within one namespace. With
- * `node`, only the Pods bound to that node are asked for, in every namespace.
+ * `node`, only the Pods bound to that node are asked for, in every namespace; with `node`
+ * and `usage` (the Node drawer), the Node column gives way to CPU, Memory, Disk and GPU, and
+ * notes above the table say when usage is missing and why.
  */
 export function PodList(props: {
   clusterId: string;
   match(pod: KubeObject): boolean;
   namespace?: string;
   node?: string;
+  usage?: NodePodsView;
 }) {
-  const podWidths = useColumnWidths("#detail-pods");
   const { clusterId, match, namespace, node } = props;
+  const usage = node === undefined ? undefined : props.usage;
+  const podWidths = useColumnWidths(
+    usage ? "#detail-node-pods" : "#detail-pods",
+  );
   const listed = useResourceList(
     clusterId,
     node === undefined ? PODS : null,
@@ -116,14 +125,29 @@ export function PodList(props: {
       render: (p) => p.spec?.nodeName ?? "-",
     },
   ];
-  return (
+  const table = (
     <DataTable
       {...podWidths}
       testId="detail-pods"
       rows={rows}
-      columns={columns}
+      columns={usage ? nodePodColumns(columns, usage) : columns}
       rowKey={(p) => `${p.metadata.namespace ?? ""}/${p.metadata.name}`}
       empty={<p className={styles.muted}>No pods.</p>}
     />
+  );
+  if (!usage) return table;
+  return (
+    <>
+      {usageNotes(usage, node ?? "").map((note) => (
+        <p
+          key={note}
+          className={usageStyles.note}
+          data-testid="detail-pods-usage-note"
+        >
+          {note}
+        </p>
+      ))}
+      <div className={usageStyles.scroll}>{table}</div>
+    </>
   );
 }

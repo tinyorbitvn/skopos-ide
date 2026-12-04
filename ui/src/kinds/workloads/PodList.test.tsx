@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { NodePodsView } from "../../features/metrics/useNodePodsUsage";
 import type { WatchEvent } from "../../ipc/generated/WatchEvent";
 import { resetResourcesForTest } from "../../stores/resources";
 import { expectKeptWidth, savedWidth } from "../../test/columnWidths";
@@ -183,4 +184,69 @@ test("keeps the widths its columns are given, between runs", async () => {
   await act(flush);
   await snapshot([{ metadata: { name: "a", namespace: "n" } }]);
   await expectKeptWidth(state, "#detail-pods", "name");
+});
+
+test("in the Node drawer it drops Node, adds the usage columns and keeps its own widths", async () => {
+  const state = savedWidth("#detail-node-pods", "name");
+  let send: (e: WatchEvent) => void = () => {};
+  mockBackend({
+    ...state.handlers,
+    resources_subscribe_node_pods: (a: {
+      onEvent: { onmessage: (e: WatchEvent) => void };
+    }) => {
+      send = a.onEvent.onmessage;
+      return "node";
+    },
+    resources_unsubscribe: () => null,
+  });
+  const usage: NodePodsView = {
+    latest: null,
+    pods: new Map(),
+    lastRead: null,
+    error: null,
+  };
+  render(
+    <MemoryRouter>
+      <PodList
+        clusterId="c"
+        node="worker-1"
+        usage={usage}
+        match={(p) => p.spec?.nodeName === "worker-1"}
+      />
+    </MemoryRouter>,
+  );
+  await act(flush);
+  await act(async () => {
+    send({
+      type: "snapshot",
+      items: [
+        {
+          metadata: { name: "a", namespace: "n", uid: "u1" },
+          spec: { nodeName: "worker-1" },
+          status: { phase: "Running" },
+        },
+      ],
+    } as WatchEvent);
+    await flush();
+  });
+  const table = screen.getByTestId("detail-pods");
+  expect(
+    within(table)
+      .getAllByRole("columnheader")
+      .map((th) => th.textContent),
+  ).toEqual([
+    "Name",
+    "Status",
+    "Ready",
+    "Restarts",
+    "CPU",
+    "Memory",
+    "Disk",
+    "GPU",
+  ]);
+  expect(screen.getByTestId("detail-pods-usage-note").textContent).toBe(
+    "Loading usage",
+  );
+  expect(within(table).getByTestId("usage-cpu").textContent).toBe("—");
+  await expectKeptWidth(state, "#detail-node-pods", "name");
 });

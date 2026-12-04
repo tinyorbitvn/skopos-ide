@@ -281,6 +281,44 @@ describe("the details drawer on a real cluster", () => {
     await closeDrawer();
   });
 
+  it("shows the use of the Node's Pods in its drawer", async () => {
+    const pod = await openPod(0);
+    const node = link("detail-relations", "/nodes//");
+    await node.waitForDisplayed({ timeout: 15000 });
+    await node.click();
+    await showing("Node", () => true, "the Node");
+    let seen = "nothing";
+    await browser
+      .waitUntil(
+        async () => {
+          // One script: cells scrolled out of view have no text for getText, and
+          // WebKitWebDriver mixes up several calls in a row.
+          const cells = await browser.execute((name: string) => {
+            const rows = [
+              ...document.querySelectorAll(
+                '[data-testid="detail-drawer"] [data-testid="detail-pods"] tbody tr',
+              ),
+            ];
+            const row = rows.find(
+              (r) => r.querySelector("td")?.textContent === name,
+            );
+            const text = (id: string) =>
+              row?.querySelector(`[data-testid="${id}"]`)?.textContent ?? "";
+            return [text("usage-cpu"), text("usage-memory"), text("usage-disk")];
+          }, pod);
+          seen = cells.join(" / ");
+          return cells.every((text) => /\d/.test(text));
+        },
+        { timeout: 45000, interval: 500 },
+      )
+      .catch(() => {
+        throw new Error(
+          `the Node's Pods table never showed ${pod}'s use; it showed ${seen}`,
+        );
+      });
+    await closeDrawer();
+  });
+
   it("a row click shows that Pod and forgets the linked objects", async () => {
     await openPod(0);
     const [, other] = await rowIds();

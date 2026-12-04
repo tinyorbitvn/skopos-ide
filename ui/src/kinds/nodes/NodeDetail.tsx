@@ -1,3 +1,4 @@
+import { useNodePodsUsage } from "../../features/metrics/useNodePodsUsage";
 import { Chips, Facts, Part, SimpleTable } from "../detail/parts";
 import type { DetailProps } from "../registry";
 import { PodList } from "../workloads/PodList";
@@ -22,6 +23,7 @@ export function NodeDetail({ clusterId, object }: DetailProps) {
     ? status.addresses
     : [];
   const name = object.metadata.name;
+  const usage = useNodePodsUsage(clusterId, name);
   return (
     <>
       <Part title="Resources">
@@ -57,6 +59,7 @@ export function NodeDetail({ clusterId, object }: DetailProps) {
         <PodList
           clusterId={clusterId}
           node={name}
+          usage={usage}
           match={(p) => p.spec?.nodeName === name}
         />
       </Part>
