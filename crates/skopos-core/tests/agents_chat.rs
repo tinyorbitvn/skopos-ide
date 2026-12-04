@@ -19,8 +19,14 @@ use skopos_core::agents::tabs::ProposalState;
 use skopos_core::app_core::AppCore;
 use skopos_core::error::{CoreResult, ErrorCode};
 use skopos_core::kubeconfig::ClusterId;
-use skopos_core::prefs::{AgentChanges, ClusterAgentSettings, ClusterSettings, Prefs};
+use skopos_core::prefs::{
+    AgentChanges, ClusterAgentSettings, ClusterSettings, Prefs, TerminalEnvVar,
+};
+use skopos_core::secrets::Secret;
 use skopos_core::sessions::{SessionOutput, TerminalSize};
+use skopos_core::terminal_env::TerminalEnvSecret;
+use skopos_core::tools::pinned::KUBECTL_VERSION;
+use skopos_core::tools::ToolName;
 use skopos_fakekube::{FakeKube, FakeKubeConfig};
 use support::connected_fake;
 use tempfile::TempDir;
@@ -2073,4 +2079,125 @@ async fn the_agent_s_own_model_change_moves_the_picker_but_is_not_saved() {
     bench.core.chat_close(&info.chat_id).await;
     let stored = bench.core.chat_get(&info.chat_id).unwrap();
     assert_eq!(stored.model.as_deref(), Some("deep"));
+}
+
+#[cfg(unix)]
+fn make_executable(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(not(unix))]
+fn make_executable(_path: &std::path::Path) {}
+
+/// The folders of `PATH` in the agent's environment, whatever the key's case.
+fn agent_path(env: &str) -> Vec<PathBuf> {
+    let value = env
+        .lines()
+        .find_map(|line| {
+            line.split_once('=')
+                .filter(|(key, _)| key.eq_ignore_ascii_case("PATH"))
+                .map(|(_, value)| value.to_owned())
+        })
+        .expect("PATH in the agent's environment");
+    std::env::split_paths(&value).collect()
+}
+
+/// Gives the bench's cluster `AWS_PROFILE=prod` and a secret `VAULT_TOKEN` with a saved value.
+fn with_variables(bench: &Bench) {
+    let env = vec![
+        TerminalEnvVar {
+            name: "AWS_PROFILE".into(),
+            value: "prod".into(),
+            secret: false,
+        },
+        TerminalEnvVar {
+            name: "VAULT_TOKEN".into(),
+            value: String::new(),
+            secret: true,
+        },
+    ];
+    bench
+        .core
+        .terminal_env_secrets_set(
+            &bench.cluster,
+            env.clone(),
+            vec![TerminalEnvSecret {
+                name: "VAULT_TOKEN".into(),
+                value: Secret::new("s3cret"),
+            }],
+        )
+        .unwrap();
+    let settings = ClusterSettings {
+        terminal_env: env,
+        ..bench.core.cluster_settings_get(&bench.cluster)
+    };
+    bench
+        .core
+        .cluster_settings_set(&bench.cluster, settings)
+        .unwrap();
+}
+
+// Cluster tools spec D1: on Windows the agent could not find the managed kubectl.
+#[tokio::test]
+async fn the_agent_finds_the_managed_tools_on_its_path() {
+    let bench = Bench::new(script(vec![turn(vec![say("Hi.")])])).await;
+    let folder = bench
+        .root
+        .path()
+        .join("app/data/tools/kubectl")
+        .join(KUBECTL_VERSION);
+    std::fs::create_dir_all(&folder).unwrap();
+    let binary = folder.join(ToolName::Kubectl.binary());
+    std::fs::write(&binary, "").unwrap();
+    make_executable(&binary);
+    let (info, _events) = bench.start(MAIN).await;
+    bench.ask(&info.chat_id, "Hello").await;
+    let path = agent_path(&bench.agent_env());
+    // The last three parts, so a temp folder reached through a symlink (macOS) still matches.
+    let tail: Vec<_> = folder.components().rev().take(3).collect();
+    assert!(
+        path.iter()
+            .any(|entry| entry.components().rev().take(3).eq(tail.iter().copied())),
+        "{path:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_chat_for_one_cluster_gets_its_plain_variables_and_no_secret() {
+    let bench = Bench::new(script(vec![turn(vec![say("Hi.")])])).await;
+    with_variables(&bench);
+    let (info, _events) = bench.start(MAIN).await;
+    bench.ask(&info.chat_id, "Hello").await;
+    let env = bench.agent_env();
+    assert!(env.lines().any(|line| line == "AWS_PROFILE=prod"), "{env}");
+    assert!(
+        !env.lines().any(|line| line.starts_with("VAULT_TOKEN=")),
+        "{env}"
+    );
+    assert!(!env.contains("s3cret"), "{env}");
+}
+
+// Cluster tools spec D8: a global chat's agent process gets no cluster's variables.
+#[tokio::test]
+async fn a_global_chat_gets_no_cluster_variables() {
+    let bench = Bench::new(script(vec![turn(vec![say("Hi.")])])).await;
+    with_variables(&bench);
+    let (sender, _events) = Events::new();
+    let start = ChatStart {
+        scope: ChatScope {
+            clusters: vec![bench.cluster.clone()],
+            global: true,
+        },
+        agent: Some(bench.agent.clone()),
+        continue_chat: None,
+    };
+    let info = bench.core.chat_start(start, sender, MAIN).await.unwrap();
+    bench.ask(&info.chat_id, "Hello").await;
+    let env = bench.agent_env();
+    assert!(
+        !env.lines().any(|line| line.starts_with("AWS_PROFILE=prod")),
+        "{env}"
+    );
+    assert!(!env.contains("s3cret"), "{env}");
 }

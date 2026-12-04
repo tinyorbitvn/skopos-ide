@@ -16,7 +16,6 @@ pub(crate) enum Audience {
     /// The person's local terminal: every variable.
     Person,
     /// An agent terminal or process: never a secret variable.
-    #[allow(dead_code)] // Used by the agent terminal in a later task.
     Agent,
 }
 
