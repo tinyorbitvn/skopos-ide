@@ -76,4 +76,15 @@ describe("smoke", () => {
       tab,
     ]);
   });
+
+  it("shows the cluster's Tools and Terminal environment sections", async () => {
+    await clickWhenShown("header-cluster-settings");
+    await shown("cluster-settings", 30_000);
+    await shown("settings-tools", 30_000);
+    await shown("settings-tool-kubectl");
+    await shown("settings-tool-helm");
+    await shown("settings-env");
+    await shown("settings-env-empty");
+    await shown("settings-env-add");
+  });
 });

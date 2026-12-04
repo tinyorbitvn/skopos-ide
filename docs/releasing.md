@@ -250,6 +250,9 @@ runs on a schedule.
   not allow and warns about the others, in the log and the job summary. An advisory the base
   already has does not count, so lifting a package with an accepted advisory passes. When the
   comparison fails three times, the job fails; re-run it.
+- **Tool versions:** the extra kubectl and helm versions in `crates/skopos-core/src/tools/pinned.rs` are
+  refreshed with `node scripts/pin-tool-versions.mjs --kubectl <from>-<to> --helm <versions>`.
+  Review its output in the commit.
 - **Locally:** `make audit` lists the open Dependabot alerts with `gh` and fails when one breaks
   the policy. It needs `gh auth login`.
 - **What Dependabot misses:** it reads only GitHub's advisory database, which gets RustSec

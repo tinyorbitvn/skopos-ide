@@ -72,6 +72,10 @@ Specs (Milestone A and one per later feature) are kept locally, not in git. Late
   defaults used, so a store never stops the app from starting. `SKOPOS_CONFIG_DIR` moves the root.
 - `helm` and `kubectl` run with an argument array, never a shell, with a timeout and a
   per-context kubeconfig file. Managed downloads are pinned with checksums in `tools/pinned.rs`.
+  A cluster may choose another pinned version or its own binary (`tools/cluster.rs`, link folders in
+  `tools/links.rs`). `cluster_env.rs` builds the `PATH` and variables of its terminals, agent terminals and
+  the agent process of a chat for that cluster alone. Secret terminal variables live in the keychain
+  service `SkoposIDE terminal env`.
 - The login shell's environment is loaded at startup (`shell_env.rs`) so exec auth plugins work
   from a GUI launch.
 - Argo CD actions write the Application through the Kubernetes API, not the Argo CD API server.

@@ -9,6 +9,9 @@ release notes (see `docs/releasing.md`).
 - **Pod usage in the Node drawer:** a node's Pods table shows each Pod's CPU, memory, disk (ephemeral storage) and
   GPU use, as bars against its limit or request. GPU use comes from dcgm-exporter in Prometheus, or shows the GPUs
   allocated. The table no longer repeats the Node column.
+- **kubectl and helm per cluster:** a cluster's settings can pick another managed kubectl or helm (from kubectl 1.27 and helm 3.15 on) or a binary you choose; that cluster's terminals, agent terminals and helm actions use it, and the settings say when a version does not support the cluster's Kubernetes version.
+- **Terminal variables per cluster:** a cluster's settings can set environment variables for its terminals; values marked secret stay in the system keychain and never reach agents.
+- **Agents find kubectl and helm:** agent chats now get the app's managed kubectl and helm on `PATH`, which fixes agents on Windows that could not find them.
 - **Resource map says what it leaves out:** a cluster with more than 1,500 resources opens on one namespace with
   a note that says how many namespaces are shown, until you dismiss it. Over the cap, the map shows Too many
   resources to draw with the namespaces that hold the most, a Hide button for each and Hide Pods and ReplicaSets;
