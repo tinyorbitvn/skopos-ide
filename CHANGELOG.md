@@ -6,6 +6,10 @@ release notes (see `docs/releasing.md`).
 
 ## [Unreleased]
 
+- **Namespace roles removed from settings and the map:** Cluster settings › Namespaces no longer has Platform
+  namespaces and Application namespaces, and namespace headers on the resource map no longer have the Namespace actions
+  menu. The map draws a namespace as platform when it is a built-in one (such as `kube-system`, `argocd` or
+  `monitoring`) or runs the controller of an ingress or gateway class. Lists saved by 0.18 are ignored.
 - **Grouped layout redrawn:** in the resource map's `Grouped` layout each application namespace is a dashed frame
   with owner boxes that show a row of Pods per ReplicaSet or Job. Cluster-wide objects (load balancers, classes,
   storage, cluster-wide access) sit in a row on top, platform namespaces at the bottom, and an Argo CD Application

@@ -22,7 +22,6 @@ import {
   tooManyText,
 } from "./MapStates";
 import { missingText, summaryText, tooMany } from "./model";
-import { useNamespaceRoles } from "./namespaceRoles";
 import { mapPath, objectMapPath } from "./paths";
 
 type ObjectLayout = "architecture" | "grouped" | "lanes" | "layered";
@@ -69,11 +68,6 @@ export function ObjectMapScreen({ focusId }: { focusId: string }) {
   );
   const { graph, model, ids, gone } = useFocusMap(clusterId, focusId, depth);
   const snapshot = graph.snapshot;
-  // Architecture's cards and their `Namespace actions` menu (map layouts spec §5.5).
-  const roles = useNamespaceRoles(
-    clusterId,
-    snapshot?.namespaces ?? NO_RECORDS,
-  );
   const focus = idParts(focusId);
   const canvasRef = useRef<HTMLDivElement>(null);
 
@@ -142,9 +136,8 @@ export function ObjectMapScreen({ focusId }: { focusId: string }) {
             resetSignal={resetSignal}
             centre={centre}
             canvasRef={canvasRef}
-            namespaces={roles.namespaces}
+            namespaces={snapshot?.namespaces ?? NO_RECORDS}
             missing={snapshot?.missing ?? NO_MISSING}
-            namespaceMenu={roles.menu}
           />
         }
         details={

@@ -1,4 +1,4 @@
-import { memo, type ReactNode } from "react";
+import { memo } from "react";
 import type { GraphStatus } from "../../ipc/generated/GraphStatus";
 import { KindIcon } from "./icons/KindIcon";
 import { FIT, fitText, textW } from "./layout/text";
@@ -688,8 +688,8 @@ export function argoApps(parts: SceneParts): Map<string, string[]> {
 }
 
 /**
- * The controls drawn in the scene that need an accessible name (fold chips, `+N more`, and the
- * namespace menus Task 10 passes as children), as buttons over the SVG under the same transform.
+ * The controls drawn in the scene that need an accessible name (fold chips and `+N more`), as
+ * buttons over the SVG under the same transform.
  * The SVG stays the only thing exported.
  */
 export function ArchOverlay(props: {
@@ -697,7 +697,6 @@ export function ArchOverlay(props: {
   tiles: readonly SceneTile[];
   view: { k: number; tx: number; ty: number };
   onToggle(key: string): void;
-  children?: ReactNode;
 }) {
   const place = (b: Box) => ({ left: b.x, top: b.y, width: b.w, height: b.h });
   return (
@@ -739,7 +738,6 @@ export function ArchOverlay(props: {
             />
           ) : null,
         )}
-        {props.children}
       </div>
     </div>
   );

@@ -6,15 +6,7 @@ export type ClusterSettings = { displayName: string | null,
 /**
  * A data URL.
  */
-icon: string | null, defaultNamespace: string | null, accessibleNamespaces: Array<string>, 
-/**
- * Namespaces the resource map draws as platform (map layouts spec §4.6).
- */
-platformNamespaces: Array<string>, 
-/**
- * Namespaces the resource map never draws as platform; wins over `platform_namespaces`.
- */
-applicationNamespaces: Array<string>, terminalCwd: string | null, 
+icon: string | null, defaultNamespace: string | null, accessibleNamespaces: Array<string>, terminalCwd: string | null, 
 /**
  * The id of the tunnel this cluster is reached through (tunnels spec §5.2). An id that
  * names no tunnel counts as none.

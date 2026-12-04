@@ -53,8 +53,6 @@ async function show(
       icon: null,
       defaultNamespace: null,
       accessibleNamespaces: [],
-      platformNamespaces: [],
-      applicationNamespaces: [],
       terminalCwd: null,
       nodeShellImage: null,
     }),

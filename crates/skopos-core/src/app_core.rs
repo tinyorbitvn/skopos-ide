@@ -531,8 +531,6 @@ impl AppCore {
         self.inner.clusters.update(|all| {
             all.insert(id.clone(), s);
         })?;
-        // The map's namespace roles read the lists.
-        self.graphs().settings_changed(id);
         // A save reads a URL's certificate files again.
         self.metrics().forget_remote(id);
         if !needs_secret {

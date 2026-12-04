@@ -309,7 +309,7 @@ export function layoutLanes(
         a,
         first
           ? { look: "label" }
-          : { key: `head:${ns}:${lane}`, look: "label", menu: false },
+          : { key: `head:${ns}:${lane}`, look: "label" },
       );
       cur += LABEL_H + 4;
       if (lane === "entry")

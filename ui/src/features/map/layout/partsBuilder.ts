@@ -65,7 +65,6 @@ const CONFIG_KINDS = [
   "CiliumNetworkPolicy",
 ];
 export const PLATFORM_BY: Readonly<Record<PlatformBy, string>> = {
-  setting: "Cluster setting",
   builtIn: "Built-in list",
   controller: "Class controller",
 };
@@ -228,7 +227,7 @@ export interface PartsBuilder {
     frame: string,
     box: Box,
     a: Analysis,
-    opts?: { key?: string; look?: HeaderLook; menu?: boolean },
+    opts?: { key?: string; look?: HeaderLook },
   ): SceneHeader;
   frameOf(
     key: string,
@@ -531,7 +530,7 @@ export function partsBuilder(input: PartsInput): PartsBuilder {
     frame: string,
     box: Box,
     a: Analysis,
-    opts: { key?: string; look?: HeaderLook; menu?: boolean } = {},
+    opts: { key?: string; look?: HeaderLook } = {},
   ): SceneHeader {
     const role = roleOf(ns);
     const { sub, badge } = says(ns);
@@ -559,7 +558,6 @@ export function partsBuilder(input: PartsInput): PartsBuilder {
       status: WORST.find((s) => statuses.has(s)) ?? "neutral",
       badge: look === "label" ? "" : line.badge,
       look,
-      menu: opts.menu ?? true,
     };
     parts.headers.push(h);
     containerOf[h.key] = frame;

@@ -193,8 +193,6 @@ export interface SceneHeader {
   badge: string;
   /** A label shows the status dot and the name only. */
   look: HeaderLook;
-  /** Whether the `Namespace actions` menu sits on it: one header per namespace has it. */
-  menu: boolean;
 }
 
 /**

@@ -425,24 +425,6 @@ function SettingsForm(props: {
             onChange={(e) => update({ accessibleNamespaces: e.target.value })}
             data-testid="settings-accessible-namespaces"
           />
-          <Input
-            label="Platform namespaces"
-            help="Comma separated. Drawn as platform on the resource map, beside the built-in ones"
-            className={styles.mono}
-            value={draft.platformNamespaces}
-            error={errors.platformNamespaces}
-            onChange={(e) => update({ platformNamespaces: e.target.value })}
-            data-testid="settings-platform-namespaces"
-          />
-          <Input
-            label="Application namespaces"
-            help="Comma separated. Never drawn as platform, even when built in"
-            className={styles.mono}
-            value={draft.applicationNamespaces}
-            error={errors.applicationNamespaces}
-            onChange={(e) => update({ applicationNamespaces: e.target.value })}
-            data-testid="settings-application-namespaces"
-          />
         </div>
       </section>
 

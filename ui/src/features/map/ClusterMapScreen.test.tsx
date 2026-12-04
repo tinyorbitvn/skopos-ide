@@ -58,8 +58,6 @@ async function show(
       accessibleNamespaces: [],
       terminalCwd: null,
       nodeShellImage: null,
-      platformNamespaces: [],
-      applicationNamespaces: [],
     }),
   });
   const context = {
@@ -603,29 +601,4 @@ describe("ClusterMapScreen Export", () => {
     );
     expect(exportButton().disabled).toBe(false);
   });
-});
-
-it("saves a namespace's role from the Architecture map", async () => {
-  await show({ "map.layout.c1": "architecture" }, null, {
-    cluster_settings_set: () => null,
-  });
-  await load();
-  const menu = screen
-    .getAllByTestId("map-namespace-menu")
-    .find((b) => b.getAttribute("data-namespace") === "shop") as HTMLElement;
-  fireEvent.keyDown(menu, { key: "Enter" });
-  fireEvent.click(await screen.findByTestId("menu-item-treat-platform"));
-  await act(flush);
-  expect(g.backend.callsTo("cluster_settings_set")).toMatchObject([
-    {
-      id: "c1",
-      settings: { platformNamespaces: ["shop"], applicationNamespaces: [] },
-    },
-  ]);
-  expect(
-    screen
-      .getAllByTestId("map-namespace")
-      .find((c) => c.getAttribute("data-namespace") === "shop")
-      ?.getAttribute("data-role"),
-  ).toBe("platform");
 });

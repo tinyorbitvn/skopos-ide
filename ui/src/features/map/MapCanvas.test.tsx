@@ -1203,22 +1203,6 @@ describe("MapCanvas in Grouped", () => {
     ).toBeNull();
   });
 
-  it("offers the namespace actions on each namespace tab, but not in the drawer", () => {
-    const namespaceMenu = {
-      lists: { platform: [], application: [] },
-      act: vi.fn(),
-    };
-    const first = drawGrouped(defaultCluster(), { namespaceMenu });
-    expect(
-      screen
-        .getAllByTestId("map-namespace-menu")
-        .map((m) => m.getAttribute("data-namespace")),
-    ).toEqual(expect.arrayContaining(["shop", "argocd", "ingress-nginx"]));
-    first.unmount();
-    drawGrouped(defaultCluster(), { namespaceMenu, compact: true });
-    expect(screen.queryByTestId("map-namespace-menu")).toBeNull();
-  });
-
   it("folds a big row's Pods into a chip that opens and closes, in the drawer too", () => {
     for (const compact of [false, true]) {
       const view = drawGrouped(bigOwner(120, 3), { compact });
@@ -1513,35 +1497,7 @@ describe("MapCanvas in Architecture", () => {
     ).toBe(false);
   });
 
-  it("offers the namespace actions on each header", async () => {
-    const choose = vi.fn();
-    drawArch(defaultCluster(), {
-      namespaceMenu: {
-        lists: { platform: [], application: ["shop"] },
-        act: choose,
-      },
-    });
-    const menu = (n: string) =>
-      screen
-        .getAllByTestId("map-namespace-menu")
-        .find((b) => b.getAttribute("data-namespace") === n) as HTMLElement;
-    expect(menu("shop").getAttribute("aria-label")).toBe("Namespace actions");
-    fireEvent.keyDown(menu("shop"), { key: "Enter" });
-    await screen.findByTestId("menu-item-treat-platform");
-    expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual([
-      "Treat as platform",
-      "Treat as application",
-      "Use the default rule",
-    ]);
-    fireEvent.click(screen.getByTestId("menu-item-treat-platform"));
-    expect(choose).toHaveBeenCalledWith("shop", "platform");
-    // A namespace no list holds has no default rule to return to.
-    fireEvent.keyDown(menu("ingress-nginx"), { key: "Enter" });
-    await screen.findByTestId("menu-item-treat-application");
-    expect(screen.queryByTestId("menu-item-default-rule")).toBeNull();
-  });
-
-  it("draws no namespace menu without its actions", () => {
+  it("has no namespace actions menu", () => {
     drawArch(defaultCluster());
     expect(screen.queryByTestId("map-namespace-menu")).toBeNull();
   });
@@ -1731,20 +1687,5 @@ describe("MapCanvas in Lanes", () => {
       legend.queryByText("Entry served by a platform namespace"),
     ).toBeNull();
     expect(legend.getByText("Box holds what it owns")).toBeTruthy();
-  });
-
-  it("puts the namespace menu on a band's header and on each platform namespace's first label", () => {
-    const f = defaultCluster();
-    drawLanes(f, {
-      namespaceMenu: {
-        lists: { platform: [], application: [] },
-        act: vi.fn(),
-      },
-    });
-    expect(
-      screen
-        .getAllByTestId("map-namespace-menu")
-        .map((b) => b.getAttribute("data-namespace")),
-    ).toEqual(["shop", "ingress-nginx", "argocd"]);
   });
 });

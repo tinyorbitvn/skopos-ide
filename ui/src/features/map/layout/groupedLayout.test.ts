@@ -179,7 +179,7 @@ describe("the Grouped layout", () => {
       role: "application",
     });
     const head = l.parts.headers.find((h) => h.key === "head:shop");
-    expect(head).toMatchObject({ look: "tab", frame: "ns:shop", menu: true });
+    expect(head).toMatchObject({ look: "tab", frame: "ns:shop" });
     expect(head?.box.x).toBe(shop.x);
     expect(head?.box.y).toBe(shop.y);
     expect(head?.sub).toBe("21 objects");
