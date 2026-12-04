@@ -105,6 +105,7 @@ async function show(
     cluster_settings_get: () => options.saved ?? clusterSettings(),
     cluster_settings_set: () => null,
     tunnel_list: () => [tunnel()],
+    terminal_env_secrets_saved: () => [],
     agents_status: () => [
       agentRow({ isDefault: true }),
       agentRow({ id: "codex", name: "Codex" }),
@@ -243,6 +244,7 @@ test("the head names the cluster and its kubeconfig, and the fields show the sav
     "Namespaces",
     "Terminal and node shell",
     "Tools",
+    "Terminal environment",
     "Network",
     "Metrics",
     "Agent",
@@ -1358,4 +1360,47 @@ test("Only these namespaces needs a namespace before Save", async () => {
   );
   expect(within(card).getByText("Pick at least one namespace.")).toBeTruthy();
   expect(button("settings-save").hasAttribute("disabled")).toBe(true);
+});
+
+test("Save writes the typed variable secrets before the settings, and stops when they fail", async () => {
+  const backend = await show({
+    saved: FULL,
+    handlers: { terminal_env_secrets_set: () => null },
+  });
+  fireEvent.click(screen.getByTestId("settings-env-add"));
+  type("settings-env-0-name", "TOKEN");
+  fireEvent.click(
+    within(screen.getByTestId("settings-env-0-secret")).getByRole("switch"),
+  );
+  type("settings-env-0-value", "s3cret");
+  await save();
+  expect(backend.callsTo("terminal_env_secrets_set")).toHaveLength(1);
+  expect(backend.callsTo("terminal_env_secrets_set")[0]?.values).toEqual([
+    { name: "TOKEN", value: "s3cret" },
+  ]);
+  const order = backend.calls.map((c) => c.cmd);
+  expect(order.indexOf("terminal_env_secrets_set")).toBeLessThan(
+    order.indexOf("cluster_settings_set"),
+  );
+});
+
+test("A refused variable secret leaves the settings unsaved", async () => {
+  const backend = await show({
+    saved: FULL,
+    handlers: {
+      terminal_env_secrets_set: () => {
+        throw new Error("keychain locked");
+      },
+    },
+  });
+  vi.spyOn(toast, "error").mockImplementation(() => "");
+  fireEvent.click(screen.getByTestId("settings-env-add"));
+  type("settings-env-0-name", "TOKEN");
+  fireEvent.click(
+    within(screen.getByTestId("settings-env-0-secret")).getByRole("switch"),
+  );
+  type("settings-env-0-value", "s3cret");
+  await save();
+  expect(backend.callsTo("terminal_env_secrets_set")).toHaveLength(1);
+  expect(backend.callsTo("cluster_settings_set")).toEqual([]);
 });
