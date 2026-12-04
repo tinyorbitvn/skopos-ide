@@ -52,6 +52,7 @@ import type { LogDownload } from "./generated/LogDownload";
 import type { LogEvent } from "./generated/LogEvent";
 import type { LogOptions } from "./generated/LogOptions";
 import type { LogTarget } from "./generated/LogTarget";
+import type { ManagedVersion } from "./generated/ManagedVersion";
 import type { MapFormat } from "./generated/MapFormat";
 import type { MetricsProvider } from "./generated/MetricsProvider";
 import type { MetricsProviderSetting } from "./generated/MetricsProviderSetting";
@@ -653,6 +654,13 @@ export const api = {
     call<ToolStatus>("tools_download", { tool }),
   toolsDownloadCancel: (tool: ToolName) =>
     call<void>("tools_download_cancel", { tool }),
+  /** This OS's pinned versions of each tool, the main one first. Never touches the network. */
+  toolsManagedVersions: () => call<ManagedVersion[]>("tools_managed_versions"),
+  /** Any pinned version; resolves once installed, with progress as `tools://progress`. */
+  toolsDownloadVersion: (tool: ToolName, version: string) =>
+    call<ManagedVersion>("tools_download_version", { tool, version }),
+  toolsDownloadVersionCancel: (tool: ToolName, version: string) =>
+    call<void>("tools_download_version_cancel", { tool, version }),
   helmVersion: () => call<HelmInfo>("helm_version"),
   helmRepoList: () => call<HelmRepo[]>("helm_repo_list"),
   helmRepoAdd: (repo: HelmRepoAdd) => call<void>("helm_repo_add", { repo }),

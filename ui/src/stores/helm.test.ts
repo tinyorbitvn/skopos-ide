@@ -36,6 +36,7 @@ test("a progress event is kept per tool, and done or failed reads the status aga
   await helm().ensureTools();
   const progress = {
     tool: "helm",
+    version: "v4.3.1",
     phase: "downloading",
     receivedBytes: 10,
     totalBytes: 100,

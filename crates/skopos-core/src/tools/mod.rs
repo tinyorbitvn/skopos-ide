@@ -19,7 +19,7 @@ use crate::app_core::{AppCore, CoreEvent};
 use crate::error::{sanitize_text, CoreResult, ErrorCode, IpcError};
 use crate::process::{self, Output, ProcessSpec};
 use download::{DownloadLimits, ProgressGate};
-use pinned::{current_platform, pinned_downloads, PinnedDownload};
+use pinned::{current_platform, extra_downloads, pinned_downloads, PinnedDownload};
 
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 const VERSION_OUTPUT_LIMIT: usize = 64 * 1024;
@@ -98,6 +98,8 @@ pub enum ToolPhase {
 #[ts(export)]
 pub struct ToolProgress {
     pub tool: ToolName,
+    /// The version being installed, such as `v1.29.15`.
+    pub version: String,
     pub phase: ToolPhase,
     #[ts(type = "number")]
     pub received_bytes: u64,
@@ -105,6 +107,22 @@ pub struct ToolProgress {
     pub total_bytes: Option<u64>,
     /// Set when `phase` is `failed`.
     pub error: Option<IpcError>,
+}
+
+/// A pinned version of a tool for this OS and architecture (cluster tools spec §5.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ManagedVersion {
+    pub tool: ToolName,
+    pub version: String,
+    /// The version Preferences › Tools downloads.
+    pub main: bool,
+    pub installed: bool,
+    pub downloading: bool,
+    /// The oldest and newest Kubernetes minor (`1.<n>`) it supports, when known.
+    pub kube_min: Option<u32>,
+    pub kube_max: Option<u32>,
 }
 
 /// A tool ready to run.
@@ -378,6 +396,8 @@ fn first_line(bytes: &[u8]) -> String {
 #[derive(Debug, Clone)]
 pub struct ToolsConfig {
     pub downloads: Vec<PinnedDownload>,
+    /// The versions a cluster may choose besides `downloads`.
+    pub extra_downloads: Vec<PinnedDownload>,
     /// `None` reads `PATH` from the environment each time.
     pub search_path: Option<OsString>,
     /// Where agents are looked for after `search_path`. `None` is `agents::known_folders`.
@@ -391,6 +411,7 @@ impl Default for ToolsConfig {
     fn default() -> Self {
         ToolsConfig {
             downloads: pinned_downloads(),
+            extra_downloads: extra_downloads(),
             search_path: None,
             agent_folders: None,
             limits: DownloadLimits::default(),
@@ -417,7 +438,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-type DownloadResult = Shared<BoxFuture<'static, CoreResult<ToolStatus>>>;
+type DownloadResult = Shared<BoxFuture<'static, CoreResult<()>>>;
 
 struct RunningDownload {
     cancel: CancellationToken,
@@ -431,7 +452,7 @@ pub(crate) struct Tools {
     config: Mutex<ToolsConfig>,
     /// Versions read, by path, valid while the file keeps its size and modification time.
     versions: Mutex<HashMap<PathBuf, (FileStamp, String)>>,
-    downloads: Mutex<HashMap<ToolName, RunningDownload>>,
+    downloads: Mutex<HashMap<(ToolName, String), RunningDownload>>,
 }
 
 impl Tools {
@@ -449,8 +470,42 @@ impl Tools {
         lock(&self.config).clone()
     }
 
-    pub(crate) fn is_downloading(&self, tool: ToolName) -> bool {
-        lock(&self.downloads).contains_key(&tool)
+    pub(crate) fn is_downloading(&self, tool: ToolName, version: &str) -> bool {
+        lock(&self.downloads).contains_key(&(tool, version.to_owned()))
+    }
+
+    /// Every pinned version of `tool` for this OS and architecture: the main one first (`true`),
+    /// then the extras, newest first.
+    pub(crate) fn pinned_versions(&self, tool: ToolName) -> Vec<(PinnedDownload, bool)> {
+        let Some((os, arch)) = current_platform() else {
+            return Vec::new();
+        };
+        let config = lock(&self.config);
+        let here =
+            |entry: &&PinnedDownload| entry.tool == tool && entry.os == os && entry.arch == arch;
+        let main = config.downloads.iter().find(here).cloned();
+        let mut extras: Vec<PinnedDownload> = config
+            .extra_downloads
+            .iter()
+            .filter(here)
+            .filter(|entry| {
+                main.as_ref()
+                    .is_none_or(|main| main.version != entry.version)
+            })
+            .cloned()
+            .collect();
+        extras.sort_by(|a, b| newest_first(&a.version, &b.version));
+        main.into_iter()
+            .map(|entry| (entry, true))
+            .chain(extras.into_iter().map(|entry| (entry, false)))
+            .collect()
+    }
+
+    pub(crate) fn pinned_version(&self, tool: ToolName, version: &str) -> Option<PinnedDownload> {
+        self.pinned_versions(tool)
+            .into_iter()
+            .map(|(entry, _)| entry)
+            .find(|entry| entry.version == version)
     }
 
     pub(crate) fn search_path(&self) -> Option<OsString> {
@@ -516,10 +571,18 @@ impl Tools {
     }
 }
 
+/// Newer versions first; a version that cannot be read goes last.
+fn newest_first(a: &str, b: &str) -> std::cmp::Ordering {
+    let key =
+        |version: &str| crate::helm::LooseVersion::parse(version).map(|parsed| parsed.numbers);
+    key(b).cmp(&key(a))
+}
+
 /// Sends `tools://progress` for one download.
 struct Progress {
     core: AppCore,
     tool: ToolName,
+    version: String,
     received: u64,
     total: Option<u64>,
     gate: ProgressGate,
@@ -530,6 +593,7 @@ impl Progress {
         self.core.emit(CoreEvent::ToolProgress {
             progress: ToolProgress {
                 tool: self.tool,
+                version: self.version.clone(),
                 phase,
                 received_bytes: self.received,
                 total_bytes: self.total,
@@ -547,14 +611,14 @@ impl Progress {
     }
 }
 
-/// Removes everything in the tool's folder but `keep`: older versions, and the temp files
-/// and staging folders a crash left.
-fn remove_other_entries(dir: &Path, keep: &str) {
+/// Removes everything in the tool's folder but the versions still pinned: the versions no
+/// longer pinned, and the temp files and staging folders a crash left.
+fn remove_other_entries(dir: &Path, keep: &[String]) {
     let Ok(read) = std::fs::read_dir(dir) else {
         return;
     };
     for item in read.flatten() {
-        if item.file_name() == keep {
+        if keep.iter().any(|k| item.file_name() == k.as_str()) {
             continue;
         }
         let path = item.path();
@@ -596,9 +660,11 @@ impl AppCore {
             path: found.path.map(|path| path.to_string_lossy().into_owned()),
             version: found.version,
             problem: found.problem,
-            managed_version: pinned.map(|entry| entry.version),
             managed_installed: managed.as_deref().is_some_and(is_executable),
-            downloading: tools.is_downloading(tool),
+            downloading: pinned
+                .as_ref()
+                .is_some_and(|entry| tools.is_downloading(tool, &entry.version)),
+            managed_version: pinned.map(|entry| entry.version),
         }
     }
 
@@ -670,18 +736,87 @@ impl AppCore {
         }
     }
 
-    /// Installs the pinned managed copy, then resolves with the tool's status. A call while a
-    /// download of the same tool runs waits for it and gets its result.
+    /// Installs the pinned main version, then resolves with the tool's status. A call while a
+    /// download of the same version runs waits for it and gets its result.
     pub async fn tools_download(&self, tool: ToolName) -> CoreResult<ToolStatus> {
+        let entry = self.tools().pinned(tool).ok_or_else(|| no_download(tool))?;
+        self.download_entry(entry).await?;
+        Ok(self.tool_status(tool).await)
+    }
+
+    /// Installs any pinned version (cluster tools spec §5.4).
+    pub async fn tools_download_version(
+        &self,
+        tool: ToolName,
+        version: &str,
+    ) -> CoreResult<ManagedVersion> {
+        let entry = self
+            .tools()
+            .pinned_version(tool, version)
+            .ok_or_else(|| not_pinned(tool, version))?;
+        self.download_entry(entry).await?;
+        self.managed_version(tool, version)
+            .ok_or_else(|| not_pinned(tool, version))
+    }
+
+    /// Stops the main version's download, if one runs; it then rejects with `Cancelled`.
+    pub fn tools_download_cancel(&self, tool: ToolName) {
+        if let Some(entry) = self.tools().pinned(tool) {
+            self.tools_download_version_cancel(tool, &entry.version);
+        }
+    }
+
+    pub fn tools_download_version_cancel(&self, tool: ToolName, version: &str) {
+        if let Some(running) = lock(&self.tools().downloads).get(&(tool, version.to_owned())) {
+            running.cancel.cancel();
+        }
+    }
+
+    /// Every pinned version of each tool for this platform. Never touches the network.
+    pub fn tools_managed_versions(&self) -> Vec<ManagedVersion> {
+        ToolName::ALL
+            .into_iter()
+            .flat_map(|tool| self.managed_versions_of(tool))
+            .collect()
+    }
+
+    pub fn managed_version(&self, tool: ToolName, version: &str) -> Option<ManagedVersion> {
+        self.managed_versions_of(tool)
+            .into_iter()
+            .find(|managed| managed.version == version)
+    }
+
+    fn managed_versions_of(&self, tool: ToolName) -> Vec<ManagedVersion> {
+        let tools = self.tools();
+        tools
+            .pinned_versions(tool)
+            .into_iter()
+            .map(|(entry, main)| {
+                let (kube_min, kube_max) = pinned::supported_minors(tool, &entry.version).unzip();
+                ManagedVersion {
+                    tool,
+                    installed: is_executable(&tools.managed_path(&entry)),
+                    downloading: tools.is_downloading(tool, &entry.version),
+                    main,
+                    kube_min,
+                    kube_max,
+                    version: entry.version,
+                }
+            })
+            .collect()
+    }
+
+    async fn download_entry(&self, entry: PinnedDownload) -> CoreResult<()> {
+        let key = (entry.tool, entry.version.clone());
         let result = {
             let mut downloads = lock(&self.tools().downloads);
-            match downloads.get(&tool) {
+            match downloads.get(&key) {
                 Some(running) => running.result.clone(),
                 None => {
                     let cancel = CancellationToken::new();
                     let core = self.clone();
                     let token = cancel.clone();
-                    let task = tokio::spawn(async move { core.run_download(tool, token).await });
+                    let task = tokio::spawn(async move { core.run_download(entry, token).await });
                     let result = async move {
                         task.await.unwrap_or_else(|error| {
                             Err(IpcError::new(
@@ -692,11 +827,13 @@ impl AppCore {
                     }
                     .boxed()
                     .shared();
-                    let running = RunningDownload {
-                        cancel,
-                        result: result.clone(),
-                    };
-                    downloads.insert(tool, running);
+                    downloads.insert(
+                        key,
+                        RunningDownload {
+                            cancel,
+                            result: result.clone(),
+                        },
+                    );
                     result
                 }
             }
@@ -704,32 +841,26 @@ impl AppCore {
         result.await
     }
 
-    /// Stops the tool's download, if one runs; it then rejects with `Cancelled`.
-    pub fn tools_download_cancel(&self, tool: ToolName) {
-        if let Some(running) = lock(&self.tools().downloads).get(&tool) {
-            running.cancel.cancel();
-        }
-    }
-
     async fn run_download(
         &self,
-        tool: ToolName,
+        entry: PinnedDownload,
         cancel: CancellationToken,
-    ) -> CoreResult<ToolStatus> {
+    ) -> CoreResult<()> {
         let mut progress = Progress {
             core: self.clone(),
-            tool,
+            tool: entry.tool,
+            version: entry.version.clone(),
             received: 0,
             total: None,
             gate: ProgressGate::new(PROGRESS_EVERY),
         };
-        let installed = self.install_tool(tool, &cancel, &mut progress).await;
+        let installed = self.install_tool(&entry, &cancel, &mut progress).await;
         // Off the list before anyone hears the end, so a status read then is current.
-        lock(&self.tools().downloads).remove(&tool);
+        lock(&self.tools().downloads).remove(&(entry.tool, entry.version.clone()));
         match installed {
             Ok(()) => {
                 progress.send(ToolPhase::Done, None);
-                Ok(self.tool_status(tool).await)
+                Ok(())
             }
             Err(error) => {
                 progress.send(ToolPhase::Failed, Some(error.clone()));
@@ -740,21 +871,15 @@ impl AppCore {
 
     async fn install_tool(
         &self,
-        tool: ToolName,
+        entry: &PinnedDownload,
         cancel: &CancellationToken,
         progress: &mut Progress,
     ) -> CoreResult<()> {
         let tools = self.tools();
         let config = tools.config();
+        let tool = entry.tool;
         let name = tool.as_str();
-        let entry = tools.pinned(tool).ok_or_else(|| {
-            let (os, arch) = current_platform().unwrap_or(("this OS", "this architecture"));
-            IpcError::new(
-                ErrorCode::InvalidInput,
-                format!("there is no managed download of {name} for {os} {arch}"),
-            )
-        })?;
-        let binary = tools.managed_path(&entry);
+        let binary = tools.managed_path(entry);
         // A copy already in place is kept while it runs and reports the pinned version.
         if is_executable(&binary)
             && tools
@@ -770,7 +895,7 @@ impl AppCore {
         let client = download::client(proxy.as_deref(), &config.limits, config.https_only)?;
         let fetched = download::fetch(
             &client,
-            &entry,
+            entry,
             &dir,
             &config.limits,
             cancel,
@@ -839,9 +964,46 @@ impl AppCore {
             return Err(error.into());
         }
         tools.remember_version(&binary, version);
-        remove_other_entries(&dir, &entry.version);
+        let mut keep: Vec<String> = tools
+            .pinned_versions(tool)
+            .into_iter()
+            .map(|(pinned, _)| pinned.version)
+            .collect();
+        keep.push(entry.version.clone());
+        // Another version of this tool may be downloading into this folder: its temp file and
+        // staging folder look like leftovers. Decided and swept under the lock that
+        // `download_entry` inserts under, so no download can start in between.
+        let downloads = lock(&tools.downloads);
+        let others = downloads
+            .keys()
+            .any(|(other, version)| *other == tool && *version != entry.version);
+        if !others {
+            remove_other_entries(&dir, &keep);
+        }
+        drop(downloads);
         Ok(())
     }
+}
+
+fn no_download(tool: ToolName) -> IpcError {
+    let (os, arch) = current_platform().unwrap_or(("this OS", "this architecture"));
+    IpcError::new(
+        ErrorCode::InvalidInput,
+        format!(
+            "there is no managed download of {} for {os} {arch}",
+            tool.as_str()
+        ),
+    )
+}
+
+fn not_pinned(tool: ToolName, version: &str) -> IpcError {
+    IpcError::new(
+        ErrorCode::InvalidInput,
+        format!(
+            "{} {version} is not a managed version for this OS and architecture",
+            tool.as_str()
+        ),
+    )
 }
 
 #[cfg(test)]

@@ -236,8 +236,11 @@ export const useHelm = create<HelmState>((set, get) => {
     async downloadTool(tool) {
       if (downloading.has(tool)) return;
       downloading.add(tool);
+      const version =
+        get().tools.status?.find((t) => t.tool === tool)?.managedVersion ?? "";
       setProgress({
         tool,
+        version,
         phase: "downloading",
         receivedBytes: 0,
         totalBytes: null,
@@ -259,6 +262,7 @@ export const useHelm = create<HelmState>((set, get) => {
         const last = get().tools.progress[tool];
         setProgress({
           tool,
+          version,
           phase: "failed",
           receivedBytes: last?.receivedBytes ?? 0,
           totalBytes: last?.totalBytes ?? null,

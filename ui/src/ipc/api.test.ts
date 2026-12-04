@@ -254,6 +254,17 @@ test.each<[string, () => Promise<unknown>, Record<string, unknown>]>([
     () => api.toolsDownloadCancel("helm"),
     { tool: "helm" },
   ],
+  ["tools_managed_versions", () => api.toolsManagedVersions(), {}],
+  [
+    "tools_download_version",
+    () => api.toolsDownloadVersion("kubectl", "v1.29.15"),
+    { tool: "kubectl", version: "v1.29.15" },
+  ],
+  [
+    "tools_download_version_cancel",
+    () => api.toolsDownloadVersionCancel("kubectl", "v1.29.15"),
+    { tool: "kubectl", version: "v1.29.15" },
+  ],
   ["helm_version", () => api.helmVersion(), {}],
   ["helm_repo_list", () => api.helmRepoList(), {}],
   ["helm_repo_add", () => api.helmRepoAdd(ADD), { repo: ADD }],
