@@ -3,9 +3,15 @@
   overflow-x: auto;
 }
 
-/* Name 180 + Status 104 + Ready 56 + Restarts 72 + three usage columns at 112 + GPU 128. */
+/*
+ * Name 180 + Status 104 + Ready 56 + Restarts 72 + three usage columns at 112 + GPU 128.
+ * A fixed layout keeps those starting widths, so a long name ends in an ellipsis instead of
+ * widening Name past the part and hiding the columns under it. Dragged widths set their own
+ * layout inline.
+ */
 .scroll table {
-  min-width: 876px;
+  table-layout: fixed;
+  width: max(100%, 876px);
 }
 
 /* Name stays in view while the table scrolls, so no row's numbers are shown without it. */
