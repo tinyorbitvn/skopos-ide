@@ -25,6 +25,7 @@ import {
   listLabel,
   MAX_NODES,
   missingText,
+  namespaceShares,
   namespaceView,
   statusLine,
   subscribedNamespaces,
@@ -426,5 +427,31 @@ describe("the namespace view of policies and Argo CD", () => {
     ]) {
       expect(levelOf(kind), kind).toBe(levelOf("Service"));
     }
+  });
+});
+
+describe("namespaceShares", () => {
+  it("counts the ids per namespace, most first, then by name, without cluster scope", () => {
+    const nodes = [
+      gnode("Pod/shop/a"),
+      gnode("Pod/edge/b"),
+      gnode("Pod/shop/c"),
+      gnode("Pod/jobs/d"),
+      gnode("Node//n1"),
+      gnode("Node//n2"),
+      gnode("Node//n3"),
+    ];
+    const model = buildModel(nodes, []);
+    expect(
+      namespaceShares(
+        model,
+        nodes.map((n) => n.id),
+      ),
+    ).toEqual([
+      { namespace: "shop", count: 2 },
+      { namespace: "edge", count: 1 },
+      { namespace: "jobs", count: 1 },
+    ]);
+    expect(namespaceShares(model, [])).toEqual([]);
   });
 });

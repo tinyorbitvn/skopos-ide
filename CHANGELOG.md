@@ -6,6 +6,11 @@ release notes (see `docs/releasing.md`).
 
 ## [Unreleased]
 
+- **Resource map says what it leaves out:** a cluster with more than 1,500 resources opens on one namespace with
+  a note that says how many namespaces are shown, until you dismiss it. Over the cap, the map shows Too many
+  resources to draw with the namespaces that hold the most, a Hide button for each and Hide Pods and ReplicaSets;
+  the object map offers Show 1 hop, or Open the cluster map when 1 hop is still too many. When a saved Force layout falls back to Architecture a note says why, and the
+  summary adds Force needs 400 or fewer. Pod and Application fold chips name what they hide in their tooltip.
 - **Namespace roles removed from settings and the map:** Cluster settings › Namespaces no longer has Platform
   namespaces and Application namespaces, and namespace headers on the resource map no longer have the Namespace actions
   menu. The map draws a namespace as platform when it is a built-in one (such as `kube-system`, `argocd` or

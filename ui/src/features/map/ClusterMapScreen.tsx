@@ -33,12 +33,16 @@ import { MapPanes } from "./MapPanes";
 import {
   ALL_HIDDEN,
   ALL_KINDS_HIDDEN,
+  limitNoteText,
   MapEmpty,
   MapError,
+  MapLimitNote,
   MapLoading,
   MapNote,
+  MapTooMany,
   NO_NODES,
   noMatchText,
+  TooManyChoices,
   tooManyDrawnText,
 } from "./MapStates";
 import {
@@ -49,11 +53,15 @@ import {
   FORCE_MAX_NODES,
   graphFilter,
   levelSort,
+  MAX_NODES,
+  type MapModel,
   missingText,
+  namespaceShares,
   namespaceView,
   summaryText,
   summaryTitle,
   tooMany,
+  totalNodes,
 } from "./model";
 import { objectMapPath } from "./paths";
 import type { LayoutName } from "./scene";
@@ -63,6 +71,23 @@ const NO_MISSING: string[] = [];
 
 export const FORCE_HINT =
   "Force works up to 400 resources. Hide some namespaces or kinds to use it.";
+
+/** Why a saved Force layout shows Architecture instead. */
+export const FORCE_NOTE =
+  "Force works up to 400 resources, so the map shows Architecture. Hide some namespaces or kinds to use Force.";
+
+/** The kinds the over-cap panel offers to hide: the ones a cluster has most of. */
+const BULK_KINDS = ["Pod", "ReplicaSet"] as const;
+const BULK_PLURAL: Readonly<Record<string, string>> = {
+  Pod: "Pods",
+  ReplicaSet: "ReplicaSets",
+};
+
+/** The bulk kinds among `ids`, in `BULK_KINDS` order. */
+function bulkKinds(model: MapModel, ids: readonly string[]): string[] {
+  const present = new Set(ids.map((id) => model.byId.get(id)?.kind));
+  return BULK_KINDS.filter((k) => present.has(k));
+}
 
 const LAYOUTS: { value: LayoutName; label: string }[] = [
   { value: "architecture", label: "Architecture" },
@@ -112,6 +137,10 @@ export function ClusterMapScreen() {
   // The last counts seen: the filters row stays while a new filter loads.
   const [counts, setCounts] = useState<GraphNamespace[] | null>(null);
   const namespaces = useMemo(() => chipNamespaces(counts ?? []), [counts]);
+  const [limitDismissed, setLimitDismissed, limitLoaded] = useUiState<boolean>(
+    `map.limitNoteDismissed.${clusterId}`,
+    false,
+  );
   // A map starts with the counts alone, unless its saved choice hides nothing.
   const waiting = countsFirst(savedHidden, counts);
   const filter = useMemo(
@@ -230,6 +259,17 @@ export function ClusterMapScreen() {
   const allHidden =
     namespaces.length > 0 && namespaces.every((ns) => hidden.has(ns));
   const allKindsHidden = viewIds.length > 0 && shownIds.length === 0;
+  const shownNamespaces = namespaces.filter((ns) => !hidden.has(ns)).length;
+  // A cluster too large to draw whole says so while namespaces are hidden (spec E §9.2): over
+  // the cap by the counts, as `autoHidden` decides, and with the summary's total once drawn.
+  const namespacedTotal = counts ? totalNodes(counts) : 0;
+  const limitNote =
+    counts !== null &&
+    namespacedTotal > MAX_NODES &&
+    shownNamespaces > 0 &&
+    shownNamespaces < namespaces.length &&
+    limitLoaded &&
+    !limitDismissed;
 
   let body: React.ReactNode;
   if (graph.error !== null) {
@@ -241,7 +281,33 @@ export function ClusterMapScreen() {
   } else if (allKindsHidden) {
     body = <MapEmpty text={ALL_KINDS_HIDDEN} />;
   } else if (tooMany(shownIds)) {
-    body = <MapNote text={tooManyDrawnText(shownIds.length)} />;
+    const bulk = bulkKinds(drawn, shownIds);
+    body = (
+      <MapTooMany text={tooManyDrawnText(shownIds.length)}>
+        <TooManyChoices
+          shares={namespaceShares(drawn, shownIds)
+            .filter((s) => !hidden.has(s.namespace))
+            .slice(0, 5)}
+          onHideNamespace={
+            shownNamespaces > 1
+              ? (ns) => setSavedHidden([...(savedHidden ?? []), ns])
+              : null
+          }
+          kinds={
+            bulk.length > 0
+              ? {
+                  label: `Hide ${bulk.map((k) => BULK_PLURAL[k]).join(" and ")}`,
+                  onHide: () =>
+                    setSavedKinds([
+                      ...savedKinds,
+                      ...bulk.filter((k) => !hiddenKinds.has(k)),
+                    ]),
+                }
+              : null
+          }
+        />
+      </MapTooMany>
+    );
   } else if (shownIds.length === 0) {
     body = <MapEmpty text={NO_NODES} />;
   } else {
@@ -336,11 +402,28 @@ export function ClusterMapScreen() {
           onHiddenKindsChange={setSavedKinds}
           summary={
             drawn && !waiting
-              ? summaryText(drawn, shownIds, { total, filtering })
+              ? summaryText(drawn, shownIds, { total, filtering }) +
+                (forceAllowed ? "" : " · Force needs 400 or fewer")
               : null
           }
           summaryTitle={summaryTitle(filtering)}
         />
+      ) : null}
+      {limitNote ? (
+        <MapLimitNote
+          text={limitNoteText(
+            Math.max(namespacedTotal, total),
+            shownNamespaces,
+            namespaces.length,
+          )}
+          onDismiss={() => setLimitDismissed(true)}
+        />
+      ) : null}
+      {drawing &&
+      layout === "force" &&
+      drawnLayout !== "force" &&
+      exportable ? (
+        <MapNote text={FORCE_NOTE} testId="map-force-note" />
       ) : null}
       {drawing && snapshot && snapshot.missing.length > 0 ? (
         <MapNote text={missingText(snapshot.missing)} />

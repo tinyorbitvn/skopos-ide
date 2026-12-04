@@ -207,7 +207,7 @@ export function subscribedNamespaces(
 }
 
 /** How many nodes the whole graph holds, by its counts. */
-function totalNodes(counts: GraphNamespace[]): number {
+export function totalNodes(counts: GraphNamespace[]): number {
   return counts.reduce((sum, c) => sum + c.nodes, 0);
 }
 
@@ -257,6 +257,32 @@ export function autoHidden(
       ? defaultNamespace
       : names[0];
   return names.filter((ns) => ns !== keep);
+}
+
+/** A namespace and how many of the ids are in it. */
+export interface NamespaceShare {
+  namespace: string;
+  count: number;
+}
+
+/**
+ * The namespaces of `ids` by how many of them each holds, most first, then by name; nodes
+ * with no namespace are left out. What the over-cap panel offers to hide.
+ */
+export function namespaceShares(
+  model: MapModel,
+  ids: readonly string[],
+): NamespaceShare[] {
+  const counts = new Map<string, number>();
+  for (const id of ids) {
+    const ns = nodeOf(model, id).namespace;
+    if (ns !== "") counts.set(ns, (counts.get(ns) ?? 0) + 1);
+  }
+  return [...counts]
+    .map(([namespace, count]) => ({ namespace, count }))
+    .sort(
+      (a, b) => b.count - a.count || a.namespace.localeCompare(b.namespace),
+    );
 }
 
 /** True when the drawn set is over the cap and nothing is drawn. */

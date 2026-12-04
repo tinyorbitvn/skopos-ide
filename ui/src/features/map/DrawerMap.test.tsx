@@ -6,7 +6,10 @@ import {
   DEMO,
   demoSnapshot,
   type GraphBackend,
+  gedge,
+  gnode,
   graphBackend,
+  snapshotOf,
 } from "../../test/graph";
 import { flush } from "../../test/ipc";
 import { mockElementSize } from "../../test/size";
@@ -122,6 +125,29 @@ describe("DrawerMap", () => {
     );
     fireEvent.click(screen.getByTestId("map-to-cluster"));
     expect(screen.getByTestId("where").textContent).toBe("/cluster/c1/map");
+  });
+
+  it("draws nothing over the cap and says how far it reaches", async () => {
+    const pods = Array.from({ length: 1600 }, (_, i) =>
+      gnode(`Pod/shop/web-1-${i}`),
+    );
+    const owner = gnode("Deployment/shop/web");
+    const rs = gnode("ReplicaSet/shop/web-1");
+    await show("Deployment", "shop", "web");
+    await g.send(
+      snapshotOf(
+        [owner, rs, ...pods],
+        [
+          gedge(owner.id, "owns", rs.id),
+          ...pods.map((p) => gedge(rs.id, "owns", p.id)),
+        ],
+      ),
+    );
+    expect(screen.queryByTestId("map-canvas")).toBeNull();
+    expect(screen.getByTestId("map-too-many").textContent).toBe(
+      "Too many resources to draw1,602 resources within 2 hops of this Deployment. The map draws up to 1,500 at once.",
+    );
+    expect(screen.getByTestId("drawer-map-open")).toBeTruthy();
   });
 
   it("shows a failure with Retry", async () => {

@@ -13,7 +13,8 @@ import {
   MapError,
   MapLoading,
   MapNote,
-  tooManyText,
+  MapTooMany,
+  tooManyFocusText,
 } from "./MapStates";
 import { missingText, nodeOf, statusLine, tooMany } from "./model";
 import { mapPath, objectMapPath } from "./paths";
@@ -32,6 +33,9 @@ const MAP_KINDS: Readonly<Record<string, string>> = {
   Gateway: "gateway.networking.k8s.io",
   HTTPRoute: "gateway.networking.k8s.io",
 };
+
+/** How far the drawer's map reaches from its object. */
+const DRAWER_DEPTH = 2;
 
 /** True when the drawer of this kind has a Resource map tab. */
 export function hasDrawerMap(resource: { kind: string; group: string }) {
@@ -55,7 +59,11 @@ export function DrawerMap({
 }) {
   const navigate = useNavigate();
   const focusId = `${kind}/${namespace}/${name}`;
-  const { graph, model, ids, gone } = useFocusMap(clusterId, focusId, 2);
+  const { graph, model, ids, gone } = useFocusMap(
+    clusterId,
+    focusId,
+    DRAWER_DEPTH,
+  );
   const [selected, setSelected] = useState<string | null>(null);
   const shown = selected !== null && ids.includes(selected) ? selected : null;
   const snapshot = graph.snapshot;
@@ -78,7 +86,9 @@ export function DrawerMap({
       </MapEmpty>
     );
   } else if (tooMany(ids)) {
-    body = <MapNote text={tooManyText(ids.length)} />;
+    body = (
+      <MapTooMany text={tooManyFocusText(ids.length, DRAWER_DEPTH, kind)} />
+    );
   } else {
     const node = shown === null ? null : nodeOf(model, shown);
     body = (

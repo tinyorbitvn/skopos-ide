@@ -19,7 +19,8 @@ import {
   MapError,
   MapLoading,
   MapNote,
-  tooManyText,
+  MapTooMany,
+  tooManyFocusText,
 } from "./MapStates";
 import { missingText, summaryText, tooMany } from "./model";
 import { mapPath, objectMapPath } from "./paths";
@@ -119,7 +120,28 @@ export function ObjectMapScreen({ focusId }: { focusId: string }) {
       </MapEmpty>
     );
   } else if (tooMany(ids)) {
-    body = <MapNote text={tooManyText(ids.length)} />;
+    body = (
+      <MapTooMany text={tooManyFocusText(ids.length, depth, focus.kind)}>
+        {depth !== 1 ? (
+          <Button
+            size="sm"
+            data-testid="map-too-many-depth"
+            onClick={() => setDepth(1)}
+          >
+            Show 1 hop
+          </Button>
+        ) : (
+          // 1 hop over the cap: only the cluster map's filters draw less.
+          <Button
+            size="sm"
+            data-testid="map-to-cluster"
+            onClick={() => navigate(mapPath(clusterId))}
+          >
+            Open the cluster map
+          </Button>
+        )}
+      </MapTooMany>
+    );
   } else {
     body = (
       <MapPanes

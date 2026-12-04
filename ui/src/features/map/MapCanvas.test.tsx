@@ -11,6 +11,7 @@ import {
   rbacGraph,
 } from "../../test/graph";
 import { mockElementSize } from "../../test/size";
+import { foldLabel, foldTitle } from "./ArchitectureParts";
 import {
   type ArchFixture,
   argoTwo,
@@ -1214,7 +1215,12 @@ describe("MapCanvas in Grouped", () => {
       expect(folded).toBeLessThan(120);
       const chip = screen.getByTestId("map-pod-fold");
       expect(chip.getAttribute("data-owner")).toBe("ReplicaSet/load/api-6c");
-      expect(chip.getAttribute("aria-label")).toBe(`Show ${120 - folded} more`);
+      expect(chip.getAttribute("aria-label")).toBe(
+        `Show ${120 - folded} more Pods`,
+      );
+      expect(chip.getAttribute("title")).toBe(
+        `${120 - folded} Pods not drawn. Click to show them.`,
+      );
       fireEvent.click(chip);
       expect(squares()).toHaveLength(120);
       fireEvent.click(screen.getByTestId("map-pod-fold"));
@@ -1347,12 +1353,15 @@ describe("MapCanvas in Architecture", () => {
     const chip = screen.getByTestId("map-pod-fold");
     expect(chip.getAttribute("data-owner")).toBe("Deployment/load/api");
     expect(chip.getAttribute("data-count")).toBe("90");
-    expect(chip.getAttribute("aria-label")).toBe("Show 90 more");
+    expect(chip.getAttribute("aria-label")).toBe("Show 90 more Pods");
+    expect(chip.getAttribute("title")).toBe(
+      "90 Pods not drawn. Click to show them.",
+    );
     expect(screen.getByTestId("map-canvas").textContent).toContain("+90");
     fireEvent.click(chip);
     expect(squares()).toHaveLength(120);
     expect(screen.getByTestId("map-pod-fold").getAttribute("aria-label")).toBe(
-      "Show fewer",
+      "Show fewer Pods",
     );
     expect(screen.getByTestId("map-canvas").textContent).toContain("Less");
     fireEvent.click(screen.getByTestId("map-pod-fold"));
@@ -1687,5 +1696,36 @@ describe("MapCanvas in Lanes", () => {
       legend.queryByText("Entry served by a platform namespace"),
     ).toBeNull();
     expect(legend.getByText("Box holds what it owns")).toBeTruthy();
+  });
+});
+
+describe("fold chips", () => {
+  const chip = (owner: string, hidden: number, open = false) => ({
+    owner,
+    box: { x: 0, y: 0, w: 34, h: 16 },
+    hidden,
+    open,
+  });
+
+  it("name the Pods or the Argo CD Applications they hide", () => {
+    expect(foldLabel(chip("Deployment/shop/web", 1204))).toBe(
+      "Show 1,204 more Pods",
+    );
+    expect(foldTitle(chip("Deployment/shop/web", 1204))).toBe(
+      "1,204 Pods not drawn. Click to show them.",
+    );
+    expect(foldLabel(chip("pods:shop", 1))).toBe("Show 1 more Pod");
+    expect(foldTitle(chip("pods:shop", 1))).toBe(
+      "1 Pod not drawn. Click to show it.",
+    );
+    expect(foldLabel(chip("argo:Application/argocd/shop", 4))).toBe(
+      "Show 4 more Applications",
+    );
+    expect(foldLabel(chip("argo:Application/argocd/shop", 4, true))).toBe(
+      "Show fewer Applications",
+    );
+    expect(foldTitle(chip("ReplicaSet/shop/web-6c", 4, true))).toBe(
+      "Show fewer Pods",
+    );
   });
 });

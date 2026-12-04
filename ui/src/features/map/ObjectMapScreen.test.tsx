@@ -14,8 +14,11 @@ import {
   DEMO,
   demoSnapshot,
   type GraphBackend,
+  gedge,
+  gnode,
   graphBackend,
   servedResource,
+  snapshotOf,
 } from "../../test/graph";
 import { flush } from "../../test/ipc";
 import { exportButton, MAP_IMAGE, pickExport } from "../../test/mapExport";
@@ -170,6 +173,64 @@ describe("ObjectMapScreen", () => {
     expect(summary()).toBe("15 resources");
     // The depth is one subscription: the graph is cut, not read again.
     expect(subscribed()).toEqual([["shop"]]);
+  });
+
+  it("draws nothing over the cap, says how far it reaches and offers 1 hop", async () => {
+    // The Service of the Deployment's Pod selects 1,600 other Pods: 2 hops out.
+    const others = Array.from({ length: 1600 }, (_, i) =>
+      gnode(`Pod/shop/other-${i}`),
+    );
+    const owner = gnode("Deployment/shop/web");
+    const rs = gnode("ReplicaSet/shop/web-1");
+    const pod = gnode("Pod/shop/web-1-a");
+    const svc = gnode("Service/shop/wide");
+    await show(objectMapPath("c1", owner.id));
+    await g.send(
+      snapshotOf(
+        [owner, rs, pod, svc, ...others],
+        [
+          gedge(owner.id, "owns", rs.id),
+          gedge(rs.id, "owns", pod.id),
+          gedge(svc.id, "selects", pod.id),
+          ...others.map((p) => gedge(svc.id, "selects", p.id)),
+        ],
+      ),
+    );
+    expect(screen.queryByTestId("map-canvas")).toBeNull();
+    expect(screen.getByTestId("map-too-many").textContent).toBe(
+      "Too many resources to draw1,604 resources within 2 hops of this Deployment. The map draws up to 1,500 at once.Show 1 hop",
+    );
+    fireEvent.click(screen.getByTestId("map-too-many-depth"));
+    expect(where()).toBe(
+      "/cluster/c1/map?focus=Deployment%2Fshop%2Fweb&depth=1",
+    );
+    expect(screen.getByTestId("map-canvas")).toBeTruthy();
+    expect(summary()).toBe("4 resources");
+  });
+
+  it("offers the cluster map when 1 hop is over the cap too", async () => {
+    const pods = Array.from({ length: 1600 }, (_, i) =>
+      gnode(`Pod/shop/web-1-${i}`),
+    );
+    const owner = gnode("Deployment/shop/web");
+    const rs = gnode("ReplicaSet/shop/web-1");
+    await show(`${objectMapPath("c1", owner.id)}&depth=1`);
+    await g.send(
+      snapshotOf(
+        [owner, rs, ...pods],
+        [
+          gedge(owner.id, "owns", rs.id),
+          ...pods.map((p) => gedge(rs.id, "owns", p.id)),
+        ],
+      ),
+    );
+    expect(screen.getByTestId("map-too-many").textContent).toContain(
+      "1,602 resources within 1 hop of this Deployment.",
+    );
+    expect(screen.queryByTestId("map-too-many-depth")).toBeNull();
+    // Only the cluster map's filters draw less.
+    fireEvent.click(screen.getByTestId("map-to-cluster"));
+    expect(where()).toBe("/cluster/c1/map");
   });
 
   it("reads the depth from the query", async () => {
