@@ -4,6 +4,7 @@ pub mod app_info;
 pub mod blocking;
 pub mod catalog;
 pub mod cluster;
+pub(crate) mod cluster_env;
 pub mod error;
 pub mod external_url;
 pub mod graph;
