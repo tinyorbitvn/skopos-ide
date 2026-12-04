@@ -28,43 +28,11 @@ const BUILT_IN: [&str; 16] = [
     "velero",
 ];
 
-/// The cluster's own lists (§4.6). A name in `application` wins over the same name in
-/// `platform`; a name that matches no namespace changes nothing.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct NamespaceOverrides {
-    pub platform: BTreeSet<String>,
-    pub application: BTreeSet<String>,
-}
-
-impl NamespaceOverrides {
-    /// The two lists of the cluster's settings, without blank entries.
-    pub(crate) fn from_settings(settings: &crate::prefs::ClusterSettings) -> Self {
-        let clean = |names: &[String]| {
-            names
-                .iter()
-                .map(|n| n.trim().to_owned())
-                .filter(|n| !n.is_empty())
-                .collect()
-        };
-        Self {
-            platform: clean(&settings.platform_namespaces),
-            application: clean(&settings.application_namespaces),
-        }
-    }
-}
-
 /// The first rule of §4.5 that applies, else application.
 pub(super) fn role_of(
     namespace: &str,
-    overrides: &NamespaceOverrides,
     controller_namespaces: &BTreeSet<String>,
 ) -> (NamespaceRole, Option<PlatformBy>) {
-    if overrides.application.contains(namespace) {
-        return (NamespaceRole::Application, None);
-    }
-    if overrides.platform.contains(namespace) {
-        return (NamespaceRole::Platform, Some(PlatformBy::Setting));
-    }
     if namespace.starts_with("kube-") || BUILT_IN.contains(&namespace) {
         return (NamespaceRole::Platform, Some(PlatformBy::BuiltIn));
     }
@@ -79,7 +47,6 @@ pub(super) fn namespace_records(
     store: &Store,
     nodes: &BTreeMap<String, GraphNode>,
     controllers: &[ClassController],
-    overrides: &NamespaceOverrides,
 ) -> Vec<GraphNamespace> {
     // A controller next to an Ingress or Gateway of its own class leaves its namespace alone.
     let controller_namespaces: BTreeSet<String> = controllers
@@ -101,7 +68,7 @@ pub(super) fn namespace_records(
     counts
         .into_iter()
         .map(|(namespace, count)| {
-            let (role, platform_by) = role_of(namespace, overrides, &controller_namespaces);
+            let (role, platform_by) = role_of(namespace, &controller_namespaces);
             let mut deployed_by = deployed.remove(namespace).unwrap_or_default();
             deployed_by.sort();
             GraphNamespace {
@@ -127,35 +94,13 @@ mod tests {
     }
 
     #[test]
-    fn overrides_come_from_the_cluster_settings() {
-        let settings = crate::prefs::ClusterSettings {
-            platform_namespaces: vec!["tools".into(), " ".into()],
-            application_namespaces: vec!["kube-flannel".into()],
-            ..Default::default()
-        };
-        let overrides = NamespaceOverrides::from_settings(&settings);
-        assert_eq!(overrides.platform, set(&["tools"]));
-        assert_eq!(overrides.application, set(&["kube-flannel"]));
-    }
-
-    #[test]
-    fn the_platform_rule_takes_settings_then_built_ins_then_controllers() {
-        let overrides = NamespaceOverrides {
-            platform: set(&["tools", "both", "nowhere"]),
-            application: set(&["kube-flannel", "both"]),
-        };
+    fn the_platform_rule_takes_built_ins_then_controllers() {
         let controllers = set(&["edge"]);
-        let role = |name: &str| role_of(name, &overrides, &controllers);
+        let role = |name: &str| role_of(name, &controllers);
         assert_eq!(
-            role("tools"),
-            (NamespaceRole::Platform, Some(PlatformBy::Setting))
+            role("kube-flannel"),
+            (NamespaceRole::Platform, Some(PlatformBy::BuiltIn))
         );
-        assert_eq!(
-            role("both"),
-            (NamespaceRole::Application, None),
-            "application wins"
-        );
-        assert_eq!(role("kube-flannel"), (NamespaceRole::Application, None));
         assert_eq!(
             role("kube-system"),
             (NamespaceRole::Platform, Some(PlatformBy::BuiltIn))

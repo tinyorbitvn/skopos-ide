@@ -1,8 +1,9 @@
-import { memo, type ReactNode } from "react";
+import { memo } from "react";
 import type { GraphStatus } from "../../ipc/generated/GraphStatus";
 import { KindIcon } from "./icons/KindIcon";
 import { FIT, fitText, textW } from "./layout/text";
 import styles from "./MapCanvas.module.css";
+import { countText } from "./model";
 import {
   type Box,
   CIRCLE_R,
@@ -687,9 +688,30 @@ export function argoApps(parts: SceneParts): Map<string, string[]> {
   return out;
 }
 
+/** What a fold chip hides: an Argo CD frame's Applications, else Pods. */
+function foldNoun(chip: SceneChip): [string, string] {
+  return chip.owner.startsWith("argo:")
+    ? ["Application", "Applications"]
+    : ["Pod", "Pods"];
+}
+
+/** A fold chip's accessible name: "Show 90 more Pods", "Show fewer Pods". */
+export function foldLabel(chip: SceneChip): string {
+  const [one, many] = foldNoun(chip);
+  if (chip.open) return `Show fewer ${many}`;
+  return `Show ${chip.hidden.toLocaleString("en-US")} more ${chip.hidden === 1 ? one : many}`;
+}
+
+/** A folded chip's tooltip: "90 Pods not drawn. Click to show them." */
+export function foldTitle(chip: SceneChip): string {
+  if (chip.open) return foldLabel(chip);
+  const [one, many] = foldNoun(chip);
+  return `${countText(chip.hidden, one, many)} not drawn. Click to show ${chip.hidden === 1 ? "it" : "them"}.`;
+}
+
 /**
- * The controls drawn in the scene that need an accessible name (fold chips, `+N more`, and the
- * namespace menus Task 10 passes as children), as buttons over the SVG under the same transform.
+ * The controls drawn in the scene that need an accessible name (fold chips and `+N more`), as
+ * buttons over the SVG under the same transform.
  * The SVG stays the only thing exported.
  */
 export function ArchOverlay(props: {
@@ -697,7 +719,6 @@ export function ArchOverlay(props: {
   tiles: readonly SceneTile[];
   view: { k: number; tx: number; ty: number };
   onToggle(key: string): void;
-  children?: ReactNode;
 }) {
   const place = (b: Box) => ({ left: b.x, top: b.y, width: b.w, height: b.h });
   return (
@@ -716,7 +737,8 @@ export function ArchOverlay(props: {
             data-testid="map-pod-fold"
             data-owner={c.owner}
             data-count={c.hidden}
-            aria-label={c.open ? "Show fewer" : `Show ${c.hidden} more`}
+            aria-label={foldLabel(c)}
+            title={foldTitle(c)}
             aria-expanded={c.open}
             style={place(c.box)}
             onClick={() => props.onToggle(c.owner)}
@@ -739,7 +761,6 @@ export function ArchOverlay(props: {
             />
           ) : null,
         )}
-        {props.children}
       </div>
     </div>
   );

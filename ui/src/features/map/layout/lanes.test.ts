@@ -66,11 +66,10 @@ describe("the Lanes layout", () => {
       expect(lane.box.x).toBe(0);
       expect(lane.box.w).toBeGreaterThanOrEqual(box("strip").w);
     }
-    // The band's header carries the namespace's name, status and menu.
+    // The band's header carries the namespace's name and status.
     expect(l.parts.headers.find((h) => h.key === "head:shop")).toMatchObject({
       frame: "band:shop",
       look: "card",
-      menu: true,
       badge: "Argo CD · shop",
       status: "critical",
     });
@@ -168,17 +167,17 @@ describe("the Lanes layout", () => {
     expect(head?.title.startsWith(LONG)).toBe(true);
   });
 
-  it("groups the platform band by namespace in each lane, under labels; the first label has the menu", () => {
+  it("groups the platform band by namespace in each lane, under labels; the first label draws its config", () => {
     const f = defaultCluster();
     f.nodes.push(gnode("ConfigMap/ingress-nginx/controller"));
     const l = lay(f);
     const labels = l.parts.headers
       .filter((h) => h.look === "label")
-      .map((h) => [h.key, h.frame, h.menu]);
+      .map((h) => [h.key, h.frame]);
     expect(labels).toEqual([
-      ["head:ingress-nginx", "platform", true],
-      ["head:argocd", "platform", true],
-      ["head:ingress-nginx:workloads", "platform", false],
+      ["head:ingress-nginx", "platform"],
+      ["head:argocd", "platform"],
+      ["head:ingress-nginx:workloads", "platform"],
     ]);
     // Rows: the controller Service in Entry; Deployments and the Application in Workloads.
     const row = (id: string) => l.parts.items.find((i) => i.key === id);
@@ -207,7 +206,7 @@ describe("the Lanes layout", () => {
     const l = lay(f);
     const head = l.parts.headers.find((h) => h.key === "head:kube-public");
     const config = l.parts.frames.find((x) => x.key === "lane:config");
-    expect(head?.menu).toBe(true);
+    expect(head).toBeDefined();
     expect(head && config && within(head.box, config.box)).toBe(true);
     expect(l.parts.alias["ConfigMap/kube-public/cluster-info"]).toBe(
       "head:kube-public",

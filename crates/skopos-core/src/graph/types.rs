@@ -79,13 +79,11 @@ pub enum NamespaceRole {
     Platform,
 }
 
-/// Why a namespace is platform: the cluster's settings, the built-in list, or a class
-/// controller it runs.
+/// Why a namespace is platform: the built-in list, or a class controller it runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
 #[ts(export)]
 #[serde(rename_all = "camelCase")]
 pub enum PlatformBy {
-    Setting,
     BuiltIn,
     Controller,
 }

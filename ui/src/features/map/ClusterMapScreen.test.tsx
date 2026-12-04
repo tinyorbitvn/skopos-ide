@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { MemoryRouter, Outlet, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,7 +26,7 @@ import {
 import { clusterEntry, flush } from "../../test/ipc";
 import { exportButton, MAP_IMAGE, pickExport } from "../../test/mapExport";
 import { mockElementSize } from "../../test/size";
-import { ClusterMapScreen, FORCE_HINT } from "./ClusterMapScreen";
+import { ClusterMapScreen, FORCE_HINT, FORCE_NOTE } from "./ClusterMapScreen";
 import { type MapScope, renderMapPng } from "./exportMap";
 import { resetMovedForTest } from "./MapCanvas";
 
@@ -58,8 +59,6 @@ async function show(
       accessibleNamespaces: [],
       terminalCwd: null,
       nodeShellImage: null,
-      platformNamespaces: [],
-      applicationNamespaces: [],
     }),
   });
   const context = {
@@ -222,6 +221,30 @@ describe("ClusterMapScreen", () => {
     await waitFor(() =>
       expect(store["map.hidden.c1"]).toEqual(["edge", "shop"]),
     );
+    expect(screen.getByTestId("map-limit-note").textContent).toBe(
+      "1,601 resources in this cluster, more than the map draws at once (1,500), so 1 of 3 namespaces is shown. Pick more in the namespace filter.",
+    );
+  });
+
+  it("keeps the limit note away once dismissed", async () => {
+    await show({
+      "map.hidden.c1": ["edge", "shop"],
+      "map.limitNoteDismissed.c1": true,
+    });
+    await load(
+      demoSnapshot({
+        namespaces: [ns("edge", 1), ns("jobs", 600), ns("shop", 1000)],
+      }),
+    );
+    expect(screen.getByTestId("map-filters")).toBeTruthy();
+    expect(screen.queryByTestId("map-limit-note")).toBeNull();
+  });
+
+  it("shows no limit note on a cluster the map can draw whole", async () => {
+    await show({ "map.hidden.c1": ["edge"] });
+    await load(demoSnapshot());
+    expect(screen.getByTestId("map-filters")).toBeTruthy();
+    expect(screen.queryByTestId("map-limit-note")).toBeNull();
   });
 
   it("keeps the first namespace by name when the default one has no nodes", async () => {
@@ -326,36 +349,105 @@ describe("ClusterMapScreen", () => {
     await load(snapshotOf(pods(400), []));
     expect(radio("force").checked).toBe(true);
     expect(radio("force").disabled).toBe(false);
+    expect(screen.queryByTestId("map-force-note")).toBeNull();
+    expect(screen.getByTestId("map-summary").textContent).toBe(
+      "400 resources · 1 namespace · 1 kind",
+    );
     await g.send(snapshotOf(pods(401), []));
     expect(radio("force").disabled).toBe(true);
     expect(screen.getByTestId("map-layout-force").getAttribute("title")).toBe(
       FORCE_HINT,
     );
     expect(radio("architecture").checked).toBe(true);
+    // The saved Force stays saved, and the map says why it draws Architecture.
+    expect(store["map.layout.c1"]).toBe("force");
+    expect(screen.getByTestId("map-force-note").textContent).toBe(FORCE_NOTE);
+    expect(screen.getByTestId("map-summary").textContent).toBe(
+      "401 resources · 1 namespace · 1 kind · Force needs 400 or fewer",
+    );
   });
 
-  it("names kinds in the Force hint", () => {
+  it("names kinds in the Force hint and note", () => {
     expect(FORCE_HINT).toBe(
       "Force works up to 400 resources. Hide some namespaces or kinds to use it.",
     );
+    expect(FORCE_NOTE).toBe(
+      "Force works up to 400 resources, so the map shows Architecture. Hide some namespaces or kinds to use Force.",
+    );
   });
 
-  it("draws nothing above 1,500 nodes and says so", async () => {
+  it("shows no Force note while another layout is picked", async () => {
+    await show();
+    await load(snapshotOf(pods(401), []));
+    expect(radio("architecture").checked).toBe(true);
+    expect(screen.queryByTestId("map-force-note")).toBeNull();
+    expect(screen.getByTestId("map-summary").textContent).toBe(
+      "401 resources · 1 namespace · 1 kind · Force needs 400 or fewer",
+    );
+  });
+
+  it("draws nothing above 1,500 nodes and says why, with ways to draw fewer", async () => {
     await show();
     await load(snapshotOf(pods(1501), []));
     expect(screen.queryByTestId("map-canvas")).toBeNull();
-    const note = screen.getByTestId("map-note");
+    expect(screen.queryByTestId("map-note")).toBeNull();
+    const panel = screen.getByTestId("map-too-many");
+    expect(within(panel).getByRole("heading").textContent).toBe(
+      "Too many resources to draw",
+    );
+    expect(panel.textContent).toContain(
+      "1,501 resources in the selected namespaces and kinds. The map draws up to 1,500 at once.",
+    );
+    // Hiding the one namespace shown would leave nothing to draw, so it has no Hide.
+    expect(screen.getByTestId("map-too-many-namespaces").textContent).toBe(
+      "big1,501 resources",
+    );
+    expect(screen.queryByRole("button", { name: "Hide big" })).toBeNull();
+    expect(screen.getByTestId("map-too-many-hint").textContent).toBe(
+      "Hide some kinds in the kind filter to draw the map.",
+    );
+    const kinds = screen.getByTestId("map-too-many-kinds");
+    expect(kinds.textContent).toBe("Hide Pods");
+    fireEvent.click(kinds);
+    await waitFor(() => expect(store["map.hiddenKinds.c1"]).toEqual(["Pod"]));
+    expect(screen.getByTestId("map-empty").textContent).toBe(
+      "All kinds are hidden. Pick one in Kinds to draw the map.",
+    );
+  });
+
+  it("hides a namespace from the over-cap panel, then says how much is shown", async () => {
+    const big = Array.from({ length: 1100 }, (_, i) => gnode(`Pod/big/p-${i}`));
+    const shop = Array.from({ length: 450 }, (_, i) =>
+      gnode(`Pod/shop/q-${i}`),
+    );
+    const counts = [ns("big", 1100), ns("shop", 450)];
+    await show({ "map.hidden.c1": [] });
+    await load(snapshotOf([...big, ...shop], []));
+    expect(screen.queryByTestId("map-limit-note")).toBeNull();
+    const list = screen.getByTestId("map-too-many-namespaces");
+    expect(
+      [...list.querySelectorAll("li")].map((li) => li.textContent),
+    ).toEqual(["big1,100 resourcesHide", "shop450 resourcesHide"]);
+    fireEvent.click(screen.getByRole("button", { name: "Hide big" }));
+    await waitFor(() => expect(store["map.hidden.c1"]).toEqual(["big"]));
+    expect(subscribed().at(-1)).toEqual(["shop"]);
+    await g.send(snapshotOf(shop, [], { namespaces: counts }));
+    expect(screen.getByTestId("map-canvas")).toBeTruthy();
+    const note = screen.getByTestId("map-limit-note");
     expect(note.getAttribute("role")).toBe("note");
     expect(note.textContent).toBe(
-      "1,501 resources in the selected namespaces and kinds. Hide some namespaces or kinds to draw the map.",
+      "1,550 resources in this cluster, more than the map draws at once (1,500), so 1 of 2 namespaces is shown. Pick more in the namespace filter.",
     );
+    fireEvent.click(within(note).getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByTestId("map-limit-note")).toBeNull();
+    await waitFor(() => expect(store["map.limitNoteDismissed.c1"]).toBe(true));
   });
 
   it("counts the drawn nodes for both caps, after the Kinds filter", async () => {
     await show({ "map.layout.c1": "force", "map.hiddenKinds.c1": ["Secret"] });
     await load(snapshotOf([...pods(1501), ...secrets(10)], []));
-    expect(screen.getByTestId("map-note").textContent).toBe(
-      "1,501 resources in the selected namespaces and kinds. Hide some namespaces or kinds to draw the map.",
+    expect(screen.getByTestId("map-too-many").textContent).toContain(
+      "1,501 resources in the selected namespaces and kinds.",
     );
     await g.send(snapshotOf([...pods(400), ...secrets(10)], []));
     expect(screen.getByTestId("map-canvas")).toBeTruthy();
@@ -603,29 +695,4 @@ describe("ClusterMapScreen Export", () => {
     );
     expect(exportButton().disabled).toBe(false);
   });
-});
-
-it("saves a namespace's role from the Architecture map", async () => {
-  await show({ "map.layout.c1": "architecture" }, null, {
-    cluster_settings_set: () => null,
-  });
-  await load();
-  const menu = screen
-    .getAllByTestId("map-namespace-menu")
-    .find((b) => b.getAttribute("data-namespace") === "shop") as HTMLElement;
-  fireEvent.keyDown(menu, { key: "Enter" });
-  fireEvent.click(await screen.findByTestId("menu-item-treat-platform"));
-  await act(flush);
-  expect(g.backend.callsTo("cluster_settings_set")).toMatchObject([
-    {
-      id: "c1",
-      settings: { platformNamespaces: ["shop"], applicationNamespaces: [] },
-    },
-  ]);
-  expect(
-    screen
-      .getAllByTestId("map-namespace")
-      .find((c) => c.getAttribute("data-namespace") === "shop")
-      ?.getAttribute("data-role"),
-  ).toBe("platform");
 });

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use super::classes::class_controllers;
 use super::extract::{extract, node_id, Item, Netpol, Target};
 use super::kinds::Kind;
-use super::namespaces::{namespace_records, NamespaceOverrides};
+use super::namespaces::namespace_records;
 use super::types::{GraphEdge, GraphEvent, GraphNamespace, GraphNode, GraphRel, GraphStatus};
 use crate::netpol::{Index, PolicySource};
 use crate::resources::{WatchEvent, WatchStatus};
@@ -386,7 +386,7 @@ fn follow<'a>(
 
 /// The whole graph (spec E §4.4 to §4.6, O §4.3), with the policies' `selects` edges and an
 /// Application's `manages` and `project` edges (network policies spec §3.3).
-pub(crate) fn build(store: &Store, overrides: &NamespaceOverrides) -> Built {
+pub(crate) fn build(store: &Store) -> Built {
     let mut pods_by_namespace: HashMap<&str, Vec<&Item>> = HashMap::new();
     let mut pod_owners = HashSet::new();
     for pod in store.items(Kind::Pod) {
@@ -536,7 +536,7 @@ pub(crate) fn build(store: &Store, overrides: &NamespaceOverrides) -> Built {
         }
     }
 
-    let namespaces = namespace_records(store, &nodes, &controllers, overrides);
+    let namespaces = namespace_records(store, &nodes, &controllers);
     Built {
         nodes: nodes.into_values().collect(),
         edges: edges.into_iter().collect(),
@@ -704,8 +704,6 @@ mod tests {
 
     use serde_json::{json, Value};
 
-    use std::collections::BTreeSet;
-
     use super::*;
     use crate::graph::types::{GraphNamespace, NamespaceRole, PlatformBy};
     use crate::resources::{ObjectKey, Row};
@@ -747,10 +745,7 @@ mod tests {
     }
 
     fn built(objects: &[(Kind, Value)]) -> Built {
-        build(
-            &store_of(&Kind::ALL, &[], objects),
-            &NamespaceOverrides::default(),
-        )
+        build(&store_of(&Kind::ALL, &[], objects))
     }
 
     fn ids(built: &Built) -> Vec<&str> {
@@ -835,7 +830,7 @@ mod tests {
                 }],
             },
         );
-        let graph = build(&store, &NamespaceOverrides::default());
+        let graph = build(&store);
         assert!(ids(&graph).contains(&"Pod/a/p2"));
         assert!(!ids(&graph).contains(&"Pod/a/p1"));
         assert_eq!(graph.missing, ["secrets"]);
@@ -848,7 +843,7 @@ mod tests {
                 message: None,
             },
         );
-        let graph = build(&store, &NamespaceOverrides::default());
+        let graph = build(&store);
         assert!(graph.nodes.is_empty());
         assert_eq!(graph.missing, ["pods", "secrets"]);
     }
@@ -1036,17 +1031,14 @@ mod tests {
 
     #[test]
     fn a_service_is_not_blamed_when_pods_cannot_be_listed() {
-        let graph = build(
-            &store_of(
-                &Kind::ALL,
-                &[Kind::Pod],
-                &[(
-                    Kind::Service,
-                    json!({ "metadata": meta("a", "web"), "spec": { "selector": { "app": "web" } } }),
-                )],
-            ),
-            &NamespaceOverrides::default(),
-        );
+        let graph = build(&store_of(
+            &Kind::ALL,
+            &[Kind::Pod],
+            &[(
+                Kind::Service,
+                json!({ "metadata": meta("a", "web"), "spec": { "selector": { "app": "web" } } }),
+            )],
+        ));
         assert_eq!(node(&graph, "Service/a/web").status, GraphStatus::Nominal);
     }
 
@@ -1056,36 +1048,33 @@ mod tests {
             .into_iter()
             .filter(|k| *k != Kind::PersistentVolumeClaim)
             .collect();
-        let graph = build(
-            &store_of(
-                &kinds,
-                &[Kind::Secret],
-                &[
-                    (
-                        Kind::ConfigMap,
-                        json!({ "metadata": meta("a", "present"), "data": { "k": "v" } }),
-                    ),
-                    (Kind::ConfigMap, json!({ "metadata": meta("a", "lonely") })),
-                    (
-                        Kind::Pod,
-                        json!({
-                            "metadata": meta("a", "p"),
-                            "spec": {
-                                "serviceAccountName": "web",
-                                "volumes": [
-                                    { "configMap": { "name": "present" } },
-                                    { "configMap": { "name": "absent" } },
-                                    { "secret": { "secretName": "s" } },
-                                    { "persistentVolumeClaim": { "claimName": "data" } },
-                                ],
-                                "containers": [{ "name": "app" }],
-                            },
-                        }),
-                    ),
-                ],
-            ),
-            &NamespaceOverrides::default(),
-        );
+        let graph = build(&store_of(
+            &kinds,
+            &[Kind::Secret],
+            &[
+                (
+                    Kind::ConfigMap,
+                    json!({ "metadata": meta("a", "present"), "data": { "k": "v" } }),
+                ),
+                (Kind::ConfigMap, json!({ "metadata": meta("a", "lonely") })),
+                (
+                    Kind::Pod,
+                    json!({
+                        "metadata": meta("a", "p"),
+                        "spec": {
+                            "serviceAccountName": "web",
+                            "volumes": [
+                                { "configMap": { "name": "present" } },
+                                { "configMap": { "name": "absent" } },
+                                { "secret": { "secretName": "s" } },
+                                { "persistentVolumeClaim": { "claimName": "data" } },
+                            ],
+                            "containers": [{ "name": "app" }],
+                        },
+                    }),
+                ),
+            ],
+        ));
 
         let present = node(&graph, "ConfigMap/a/present");
         assert_eq!(
@@ -1336,20 +1325,6 @@ mod tests {
             .namespaces
             .windows(2)
             .all(|w| w[0].namespace < w[1].namespace));
-    }
-
-    #[test]
-    fn settings_override_the_role_in_a_build() {
-        let objects = [(Kind::Deployment, json!({ "metadata": meta("tools", "ci") }))];
-        let overrides = NamespaceOverrides {
-            platform: ["tools".to_owned()].into(),
-            application: BTreeSet::new(),
-        };
-        let graph = build(&store_of(&Kind::ALL, &[], &objects), &overrides);
-        assert_eq!(
-            record(&graph, "tools").platform_by,
-            Some(PlatformBy::Setting)
-        );
     }
 
     fn shared_gateway() -> Built {
@@ -1663,31 +1638,28 @@ mod tests {
 
     #[test]
     fn a_granted_role_that_does_not_exist_is_marked_as_any_absent_object() {
-        let graph = build(
-            &store_of(
-                &Kind::ALL,
-                &[Kind::ClusterRole],
-                &[
-                    runs_as_web("a", "p"),
-                    account("a", "web"),
-                    binding(
-                        Kind::RoleBinding,
-                        "a",
-                        "gone",
-                        ("Role", "gone"),
-                        &[("a", "web")],
-                    ),
-                    binding(
-                        Kind::ClusterRoleBinding,
-                        "",
-                        "edit",
-                        ("ClusterRole", "edit"),
-                        &[("a", "web")],
-                    ),
-                ],
-            ),
-            &NamespaceOverrides::default(),
-        );
+        let graph = build(&store_of(
+            &Kind::ALL,
+            &[Kind::ClusterRole],
+            &[
+                runs_as_web("a", "p"),
+                account("a", "web"),
+                binding(
+                    Kind::RoleBinding,
+                    "a",
+                    "gone",
+                    ("Role", "gone"),
+                    &[("a", "web")],
+                ),
+                binding(
+                    Kind::ClusterRoleBinding,
+                    "",
+                    "edit",
+                    ("ClusterRole", "edit"),
+                    &[("a", "web")],
+                ),
+            ],
+        ));
         let gone = node(&graph, "Role/a/gone");
         assert_eq!(
             (gone.status, gone.status_text.as_deref()),
@@ -1764,10 +1736,7 @@ mod tests {
             ),
             role(Kind::ClusterRole, "", "view"),
         ];
-        let listed = build(
-            &store_of(&Kind::ALL, &[], &objects),
-            &NamespaceOverrides::default(),
-        );
+        let listed = build(&store_of(&Kind::ALL, &[], &objects));
         let mut arrived = Store::new(&Kind::ALL);
         for kind in Kind::ALL.iter().rev() {
             arrived.apply(*kind, WatchEvent::Snapshot { items: vec![] });
@@ -1777,7 +1746,7 @@ mod tests {
             let deletes = vec![];
             arrived.apply(*kind, WatchEvent::Batch { upserts, deletes });
         }
-        assert_eq!(build(&arrived, &NamespaceOverrides::default()), listed);
+        assert_eq!(build(&arrived), listed);
         assert_eq!(
             ids(&listed),
             [
@@ -1921,7 +1890,7 @@ mod tests {
         }
         let store = store_of(&Kind::ALL, &[], &objects);
         let started = Instant::now();
-        let graph = build(&store, &NamespaceOverrides::default());
+        let graph = build(&store);
         let took = started.elapsed();
         assert_eq!(
             graph
@@ -2134,10 +2103,7 @@ mod tests {
             );
         }
 
-        let unknown = build(
-            &store_of(&Kind::ALL, &[Kind::Pod], &objects),
-            &NamespaceOverrides::default(),
-        );
+        let unknown = build(&store_of(&Kind::ALL, &[Kind::Pod], &objects));
         for id in ["NetworkPolicy/a/nothing", "NetworkPolicy/b/empty-namespace"] {
             assert_eq!(
                 status_of(&unknown, id),
@@ -2311,10 +2277,7 @@ mod tests {
             .into_iter()
             .filter(|kind| !kind.is_gateway_api())
             .collect();
-        let built = build(
-            &store_of(&kinds, &[], &objects),
-            &NamespaceOverrides::default(),
-        );
+        let built = build(&store_of(&kinds, &[], &objects));
 
         assert_eq!(
             ids(&built),
@@ -2596,14 +2559,11 @@ mod tests {
             ),
         ];
         // Forbidden: the volume is a node without "Not found", and the claim keeps its fact.
-        let forbidden = build(
-            &store_of(
-                &Kind::ALL,
-                &[Kind::PersistentVolume, Kind::StorageClass],
-                &objects,
-            ),
-            &NamespaceOverrides::default(),
-        );
+        let forbidden = build(&store_of(
+            &Kind::ALL,
+            &[Kind::PersistentVolume, Kind::StorageClass],
+            &objects,
+        ));
         let pv = node(&forbidden, "PersistentVolume//pv-1");
         assert_eq!(
             (pv.status, pv.status_text.as_deref()),
@@ -2615,10 +2575,11 @@ mod tests {
         assert!(forbidden.missing.contains(&"persistentvolumes".to_owned()));
         assert!(!ids(&forbidden).contains(&"StorageClass//fast"));
         // Not served (a fake or a trimmed discovery): no node and no edge for the volume.
-        let unserved = build(
-            &store_of(&[Kind::Pod, Kind::PersistentVolumeClaim], &[], &objects),
-            &NamespaceOverrides::default(),
-        );
+        let unserved = build(&store_of(
+            &[Kind::Pod, Kind::PersistentVolumeClaim],
+            &[],
+            &objects,
+        ));
         assert!(!ids(&unserved).contains(&"PersistentVolume//pv-1"));
         assert!(unserved.edges.iter().all(|e| e.rel != GraphRel::Volume));
     }

@@ -41,8 +41,6 @@ const SAVED: ClusterSettings = clusterSettings({
   icon: "data:image/png;base64,AAAA",
   defaultNamespace: "shop",
   accessibleNamespaces: ["shop", "default"],
-  platformNamespaces: [],
-  applicationNamespaces: [],
   terminalCwd: "/srv/work",
   tunnel: "t1",
   nodeShellImage: "alpine:3.22",
@@ -107,8 +105,6 @@ test("a draft shows the saved settings as text, and saving it gives them back", 
     icon: "data:image/png;base64,AAAA",
     defaultNamespace: "shop",
     accessibleNamespaces: "shop, default",
-    platformNamespaces: "",
-    applicationNamespaces: "",
     terminalCwd: "/srv/work",
     nodeShellImage: "alpine:3.22",
     tunnel: "t1",
@@ -186,8 +182,6 @@ test("Restore defaults is an empty draft with no icon, no namespaces and Detect"
     icon: null,
     defaultNamespace: null,
     accessibleNamespaces: "",
-    platformNamespaces: "",
-    applicationNamespaces: "",
     terminalCwd: "",
     nodeShellImage: "",
     tunnel: null,
@@ -565,29 +559,6 @@ test("an icon is a PNG or an SVG of at most 256 KB, by type or by name", () => {
   expect(ICON_ERROR).toBe("Pick a PNG or SVG image up to 256 KB");
 });
 
-test("platform and application namespaces are lists of names that may not overlap", () => {
-  expect(
-    draftFrom({ ...SAVED, platformNamespaces: ["tools", "ci"] })
-      .platformNamespaces,
-  ).toBe("tools, ci");
-  expect(
-    settingsFrom(draft({ platformNamespaces: "tools ci, tools" }))
-      .platformNamespaces,
-  ).toEqual(["tools", "ci"]);
-  expect(
-    validate(draft({ platformNamespaces: "Bad_Name" })).platformNamespaces,
-  ).toBe("Not a namespace name: Bad_Name");
-  expect(
-    validate(draft({ platformNamespaces: "a, b", applicationNamespaces: "b" }))
-      .applicationNamespaces,
-  ).toBe("b is in both lists");
-  expect(
-    validate(
-      draft({ platformNamespaces: "a, b", applicationNamespaces: "a, b" }),
-    ).applicationNamespaces,
-  ).toBe("a, b are in both lists");
-});
-
 test("drafts are the same only when every field is", () => {
   expect(sameDraft(draftFrom(SAVED), draftFrom(SAVED))).toBe(true);
   const changes: Partial<SettingsDraft>[] = [
@@ -595,8 +566,6 @@ test("drafts are the same only when every field is", () => {
     { icon: "x" },
     { defaultNamespace: "x" },
     { accessibleNamespaces: "x" },
-    { platformNamespaces: "x" },
-    { applicationNamespaces: "x" },
     { terminalCwd: "x" },
     { nodeShellImage: "x" },
     { tunnel: "t2" },

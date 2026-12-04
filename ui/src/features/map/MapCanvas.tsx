@@ -40,8 +40,6 @@ import { lanesScene } from "./layout/lanesEdges";
 import { settle } from "./layout/partsEdges";
 import styles from "./MapCanvas.module.css";
 import { levelSort, type MapModel, nodeOf, statusLine } from "./model";
-import { NamespaceMenu } from "./NamespaceMenu";
-import type { NamespaceMenuActions } from "./namespaceRoles";
 import { edgeOnPath, lineOnPath, pathOf } from "./path";
 import {
   arrange,
@@ -105,12 +103,10 @@ export interface MapCanvasProps {
   compact?: boolean;
   /** Pointed at the `map-canvas` element, for the page's Export (spec O §6.2). */
   canvasRef?: RefObject<HTMLDivElement | null>;
-  /** Parts layouts: the snapshot's namespace records (map layouts spec §4.4), roles as the menu saved them. */
+  /** Parts layouts: the snapshot's namespace records (map layouts spec §4.4), with their roles. */
   namespaces?: readonly GraphNamespace[];
   /** Parts layouts: the plurals of the kinds the account cannot list. */
   missing?: readonly string[];
-  /** Parts layouts: the `Namespace actions` menu on each namespace's header (map layouts spec §5.5). */
-  namespaceMenu?: NamespaceMenuActions;
 }
 
 const LEGEND_STATUS = [
@@ -381,7 +377,6 @@ export function MapCanvas({
   canvasRef,
   namespaces = NO_NAMESPACES,
   missing = NO_MISSING,
-  namespaceMenu,
 }: MapCanvasProps) {
   const options = useMemo(
     () => ({ layout, page, flow, focusId }),
@@ -1248,38 +1243,7 @@ export function MapCanvas({
           tiles={scene.parts.tiles}
           view={view}
           onToggle={toggle}
-        >
-          {/* The drawer opens fold chips but has no namespace menus. */}
-          {namespaceMenu && !compact
-            ? scene.parts.headers
-                .filter((h) => h.menu)
-                .map((h) => (
-                  <NamespaceMenu
-                    key={h.key}
-                    namespace={h.namespace}
-                    listed={
-                      namespaceMenu.lists !== null &&
-                      (namespaceMenu.lists.platform.includes(h.namespace) ||
-                        namespaceMenu.lists.application.includes(h.namespace))
-                    }
-                    // Right of the name, which `fitText` keeps 54 px (50 on a label) short of the
-                    // header's edge, and above a card header's Argo CD badge line; in the middle
-                    // of a tab's 26 px, after its badge.
-                    box={{
-                      x: h.box.x + h.box.w - 26,
-                      y:
-                        h.box.y +
-                        (h.look === "label" ? 1 : h.look === "tab" ? 3 : 4),
-                      w: 22,
-                      h: 20,
-                    }}
-                    onAction={(n, a) => {
-                      void namespaceMenu.act(n, a);
-                    }}
-                  />
-                ))
-            : null}
-        </ArchOverlay>
+        />
       ) : null}
       {compact ? null : (
         <>

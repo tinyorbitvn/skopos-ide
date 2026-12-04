@@ -11,6 +11,7 @@ import {
   rbacGraph,
 } from "../../test/graph";
 import { mockElementSize } from "../../test/size";
+import { foldLabel, foldTitle } from "./ArchitectureParts";
 import {
   type ArchFixture,
   argoTwo,
@@ -1203,22 +1204,6 @@ describe("MapCanvas in Grouped", () => {
     ).toBeNull();
   });
 
-  it("offers the namespace actions on each namespace tab, but not in the drawer", () => {
-    const namespaceMenu = {
-      lists: { platform: [], application: [] },
-      act: vi.fn(),
-    };
-    const first = drawGrouped(defaultCluster(), { namespaceMenu });
-    expect(
-      screen
-        .getAllByTestId("map-namespace-menu")
-        .map((m) => m.getAttribute("data-namespace")),
-    ).toEqual(expect.arrayContaining(["shop", "argocd", "ingress-nginx"]));
-    first.unmount();
-    drawGrouped(defaultCluster(), { namespaceMenu, compact: true });
-    expect(screen.queryByTestId("map-namespace-menu")).toBeNull();
-  });
-
   it("folds a big row's Pods into a chip that opens and closes, in the drawer too", () => {
     for (const compact of [false, true]) {
       const view = drawGrouped(bigOwner(120, 3), { compact });
@@ -1230,7 +1215,12 @@ describe("MapCanvas in Grouped", () => {
       expect(folded).toBeLessThan(120);
       const chip = screen.getByTestId("map-pod-fold");
       expect(chip.getAttribute("data-owner")).toBe("ReplicaSet/load/api-6c");
-      expect(chip.getAttribute("aria-label")).toBe(`Show ${120 - folded} more`);
+      expect(chip.getAttribute("aria-label")).toBe(
+        `Show ${120 - folded} more Pods`,
+      );
+      expect(chip.getAttribute("title")).toBe(
+        `${120 - folded} Pods not drawn. Click to show them.`,
+      );
       fireEvent.click(chip);
       expect(squares()).toHaveLength(120);
       fireEvent.click(screen.getByTestId("map-pod-fold"));
@@ -1363,12 +1353,15 @@ describe("MapCanvas in Architecture", () => {
     const chip = screen.getByTestId("map-pod-fold");
     expect(chip.getAttribute("data-owner")).toBe("Deployment/load/api");
     expect(chip.getAttribute("data-count")).toBe("90");
-    expect(chip.getAttribute("aria-label")).toBe("Show 90 more");
+    expect(chip.getAttribute("aria-label")).toBe("Show 90 more Pods");
+    expect(chip.getAttribute("title")).toBe(
+      "90 Pods not drawn. Click to show them.",
+    );
     expect(screen.getByTestId("map-canvas").textContent).toContain("+90");
     fireEvent.click(chip);
     expect(squares()).toHaveLength(120);
     expect(screen.getByTestId("map-pod-fold").getAttribute("aria-label")).toBe(
-      "Show fewer",
+      "Show fewer Pods",
     );
     expect(screen.getByTestId("map-canvas").textContent).toContain("Less");
     fireEvent.click(screen.getByTestId("map-pod-fold"));
@@ -1513,35 +1506,7 @@ describe("MapCanvas in Architecture", () => {
     ).toBe(false);
   });
 
-  it("offers the namespace actions on each header", async () => {
-    const choose = vi.fn();
-    drawArch(defaultCluster(), {
-      namespaceMenu: {
-        lists: { platform: [], application: ["shop"] },
-        act: choose,
-      },
-    });
-    const menu = (n: string) =>
-      screen
-        .getAllByTestId("map-namespace-menu")
-        .find((b) => b.getAttribute("data-namespace") === n) as HTMLElement;
-    expect(menu("shop").getAttribute("aria-label")).toBe("Namespace actions");
-    fireEvent.keyDown(menu("shop"), { key: "Enter" });
-    await screen.findByTestId("menu-item-treat-platform");
-    expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual([
-      "Treat as platform",
-      "Treat as application",
-      "Use the default rule",
-    ]);
-    fireEvent.click(screen.getByTestId("menu-item-treat-platform"));
-    expect(choose).toHaveBeenCalledWith("shop", "platform");
-    // A namespace no list holds has no default rule to return to.
-    fireEvent.keyDown(menu("ingress-nginx"), { key: "Enter" });
-    await screen.findByTestId("menu-item-treat-application");
-    expect(screen.queryByTestId("menu-item-default-rule")).toBeNull();
-  });
-
-  it("draws no namespace menu without its actions", () => {
+  it("has no namespace actions menu", () => {
     drawArch(defaultCluster());
     expect(screen.queryByTestId("map-namespace-menu")).toBeNull();
   });
@@ -1732,19 +1697,35 @@ describe("MapCanvas in Lanes", () => {
     ).toBeNull();
     expect(legend.getByText("Box holds what it owns")).toBeTruthy();
   });
+});
 
-  it("puts the namespace menu on a band's header and on each platform namespace's first label", () => {
-    const f = defaultCluster();
-    drawLanes(f, {
-      namespaceMenu: {
-        lists: { platform: [], application: [] },
-        act: vi.fn(),
-      },
-    });
-    expect(
-      screen
-        .getAllByTestId("map-namespace-menu")
-        .map((b) => b.getAttribute("data-namespace")),
-    ).toEqual(["shop", "ingress-nginx", "argocd"]);
+describe("fold chips", () => {
+  const chip = (owner: string, hidden: number, open = false) => ({
+    owner,
+    box: { x: 0, y: 0, w: 34, h: 16 },
+    hidden,
+    open,
+  });
+
+  it("name the Pods or the Argo CD Applications they hide", () => {
+    expect(foldLabel(chip("Deployment/shop/web", 1204))).toBe(
+      "Show 1,204 more Pods",
+    );
+    expect(foldTitle(chip("Deployment/shop/web", 1204))).toBe(
+      "1,204 Pods not drawn. Click to show them.",
+    );
+    expect(foldLabel(chip("pods:shop", 1))).toBe("Show 1 more Pod");
+    expect(foldTitle(chip("pods:shop", 1))).toBe(
+      "1 Pod not drawn. Click to show it.",
+    );
+    expect(foldLabel(chip("argo:Application/argocd/shop", 4))).toBe(
+      "Show 4 more Applications",
+    );
+    expect(foldLabel(chip("argo:Application/argocd/shop", 4, true))).toBe(
+      "Show fewer Applications",
+    );
+    expect(foldTitle(chip("ReplicaSet/shop/web-6c", 4, true))).toBe(
+      "Show fewer Pods",
+    );
   });
 });

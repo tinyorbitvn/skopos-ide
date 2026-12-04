@@ -687,7 +687,7 @@ describe("resource map", () => {
     }
   });
 
-  it("draws Architecture's strip and card, and saves a namespace's role from its menu", async () => {
+  it("draws Architecture's strip and card", async () => {
     await chooseLayout("architecture");
     await shown("map-strip", 30000);
     const card = () => $(`[data-testid="map-namespace"][data-namespace="${NS}"]`);
@@ -702,27 +702,6 @@ describe("resource map", () => {
       expect.arrayContaining(["entry", "workloads", "config", "storage"]),
     );
     expect(await attrs('[data-testid="map-tile"]', "data-tile")).toContain("classes");
-
-    // The menu saves the cluster's lists; the graph rebuilds and the card becomes a platform block.
-    const menu = async (item: string) => {
-      const trigger = await $(`[data-testid="map-namespace-menu"][data-namespace="${NS}"]`);
-      await trigger.waitForDisplayed({ timeout: 15000 });
-      // Radix menus open on pointer events, which the driver's element click does not send.
-      await pointerClick(trigger);
-      await clickWhenShown(`menu-item-${item}`);
-      await gone(`menu-item-${item}`);
-    };
-    await menu("treat-platform");
-    await until(
-      async () => (await card().getAttribute("data-role")) === "platform",
-      `${NS} never became a platform namespace`,
-    );
-    // Back to the default rule, so the tests after this one see the namespace as before.
-    await menu("default-rule");
-    await until(
-      async () => (await card().getAttribute("data-role")) === "application",
-      `${NS} never returned to the default rule`,
-    );
   });
 
   it("draws Lanes: three lanes across the fixture's band, each with its name", async () => {

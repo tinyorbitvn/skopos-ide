@@ -132,8 +132,6 @@ export function clusterSettings(
     icon: null,
     defaultNamespace: null,
     accessibleNamespaces: [],
-    platformNamespaces: [],
-    applicationNamespaces: [],
     terminalCwd: null,
     tunnel: null,
     nodeShellImage: null,
