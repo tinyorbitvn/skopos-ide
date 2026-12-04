@@ -242,6 +242,7 @@ test("the head names the cluster and its kubeconfig, and the fields show the sav
     "General",
     "Namespaces",
     "Terminal and node shell",
+    "Tools",
     "Network",
     "Metrics",
     "Agent",

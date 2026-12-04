@@ -38,6 +38,7 @@ import { useFetch } from "../helm/useFetch";
 import { TunnelDialog } from "../prefs/TunnelDialogs";
 import { AgentCard } from "./AgentCard";
 import styles from "./ClusterSettingsScreen.module.css";
+import { ClusterToolsSection } from "./ClusterToolsSection";
 import { dropDraft, keepDraft, restoredDraft } from "./drafts";
 import { IconField } from "./IconField";
 import { AGENT_CARD_ID, overviewPath } from "./paths";
@@ -205,6 +206,8 @@ function SettingsForm(props: {
   contextName: string;
   /** The connected cluster's namespaces; empty when it is not connected. */
   namespaces: string[];
+  /** The connected cluster's version; null when it is not connected. */
+  clusterVersion: string | null;
   initial: ClusterSettings;
 }) {
   const { clusterId } = props;
@@ -450,6 +453,13 @@ function SettingsForm(props: {
           />
         </div>
       </section>
+
+      <ClusterToolsSection
+        tools={draft.tools}
+        onChange={(tools) => update({ tools })}
+        clusterVersion={props.clusterVersion}
+        errors={{ kubectl: errors.kubectlPath, helm: errors.helmPath }}
+      />
 
       <section className={styles.section}>
         <h2 className={styles.heading}>Network</h2>
@@ -757,6 +767,9 @@ export function ClusterSettingsScreen(props: { clusterId: string }) {
         name={name}
         contextName={cluster?.contextName ?? clusterId}
         namespaces={state.status === "connected" ? state.info.namespaces : []}
+        clusterVersion={
+          state.status === "connected" ? state.info.version : null
+        }
         initial={settings.value}
       />
     );

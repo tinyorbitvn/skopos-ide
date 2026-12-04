@@ -887,3 +887,14 @@ test("a file the save refuses names its field in the details", () => {
   expect(fileFieldOf(new IpcFailure("Internal", "boom", "caPath"))).toBeNull();
   expect(fileFieldOf(new Error("boom"))).toBeNull();
 });
+
+test("a custom tool path left blank is an error naming the tool", () => {
+  const draft = {
+    ...emptyDraft(),
+    tools: {
+      kubectl: { kind: "path" as const, path: "  " },
+      helm: { kind: "path" as const, path: "/opt/helm" },
+    },
+  };
+  expect(validate(draft)).toEqual({ kubectlPath: "Enter the path to kubectl" });
+});

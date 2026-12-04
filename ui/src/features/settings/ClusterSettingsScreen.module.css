@@ -298,3 +298,9 @@
   outline: none;
   box-shadow: var(--focus-ring);
 }
+
+.toolStatus {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}

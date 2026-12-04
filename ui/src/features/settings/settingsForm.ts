@@ -99,7 +99,9 @@ export type DraftField =
   | "remoteLabelValue"
   | "remoteUsername"
   | "remoteSecret"
-  | "agentNamespaces";
+  | "agentNamespaces"
+  | "kubectlPath"
+  | "helmPath";
 
 export type DraftErrors = Partial<Record<DraftField, string>>;
 
@@ -439,6 +441,12 @@ export function validate(
   }
   if (/\s/.test(draft.nodeShellImage.trim())) {
     errors.nodeShellImage = "An image reference, such as alpine:3.22";
+  }
+  for (const tool of ["kubectl", "helm"] as const) {
+    const choice = draft.tools[tool];
+    if (choice.kind === "path" && choice.path.trim() === "") {
+      errors[`${tool}Path`] = `Enter the path to ${tool}`;
+    }
   }
   if (draft.provider === "prometheus") {
     if (!isDnsLabel(draft.promNamespace.trim())) {

@@ -19,7 +19,7 @@ const MISSING: Record<ToolStatus["tool"], string> = {
     "kubectl is not on PATH and no path is set. Terminals use it; the rest of SkoposIDE works without it.",
 };
 
-function inFlightText(
+export function inFlightText(
   tool: string,
   version: string,
   progress: ToolProgress | undefined,
