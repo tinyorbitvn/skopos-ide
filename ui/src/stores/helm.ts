@@ -11,6 +11,7 @@ import type { HelmReleasesEvent } from "../ipc/generated/HelmReleasesEvent";
 import type { HelmRepo } from "../ipc/generated/HelmRepo";
 import type { HelmRepoAdd } from "../ipc/generated/HelmRepoAdd";
 import type { HelmUpgradeRequest } from "../ipc/generated/HelmUpgradeRequest";
+import type { ManagedVersion } from "../ipc/generated/ManagedVersion";
 import type { SessionEvent } from "../ipc/generated/SessionEvent";
 import type { ToolName } from "../ipc/generated/ToolName";
 import type { ToolProgress } from "../ipc/generated/ToolProgress";
@@ -49,6 +50,15 @@ export interface ToolsSlice {
   error: IpcFailure | null;
   /** The last progress of each tool's download. A refused download is recorded as `failed`. */
   progress: Partial<Record<ToolName, ToolProgress>>;
+  /** The pinned versions of every tool, or null until read. */
+  versions: ManagedVersion[] | null;
+  versionsError: IpcFailure | null;
+  /** The last progress of each pinned version's download, by `versionKey`. */
+  versionProgress: Record<string, ToolProgress>;
+}
+
+export function versionKey(tool: ToolName, version: string): string {
+  return `${tool}@${version}`;
 }
 
 export interface ReposSlice {
@@ -76,6 +86,10 @@ export interface HelmState {
   /** Downloads the managed copy; toasts when it is ready. Never rejects. */
   downloadTool(tool: ToolName): Promise<void>;
   cancelDownload(tool: ToolName): Promise<void>;
+  loadVersions(): Promise<void>;
+  /** Downloads a pinned version; toasts when it is ready. Never rejects. */
+  downloadVersion(tool: ToolName, version: string): Promise<void>;
+  cancelVersion(tool: ToolName, version: string): Promise<void>;
   /** Reads the repositories unless they were read or are being read. */
   ensureRepos(): Promise<void>;
   loadRepos(): Promise<void>;
@@ -138,7 +152,14 @@ export function isChecksumFailure(progress: ToolProgress | undefined): boolean {
 }
 
 const FIRST = {
-  tools: { status: null, error: null, progress: {} },
+  tools: {
+    status: null,
+    error: null,
+    progress: {},
+    versions: null,
+    versionsError: null,
+    versionProgress: {},
+  },
   repos: { list: null, error: null, updating: [] },
   charts: { search: null, error: null, loading: false },
   releases: {},
@@ -151,9 +172,11 @@ let reposLoading: Promise<void> | null = null;
 let chartsLoading: Promise<void> | null = null;
 // Each read takes the next number; only the newest one's answer is kept.
 let toolsSeq = 0;
+let versionsSeq = 0;
 let reposSeq = 0;
 let chartsSeq = 0;
 const downloading = new Set<ToolName>();
+const downloadingVersions = new Set<string>();
 const releaseSeq = new Map<string, number>();
 const releaseLoads = new Map<string, { asked: string; read: Promise<void> }>();
 interface ReleaseWatch {
@@ -179,13 +202,27 @@ let runSeq = 0;
 let unwatchCatalog: (() => void) | null = null;
 
 export const useHelm = create<HelmState>((set, get) => {
-  function setProgress(progress: ToolProgress): void {
-    set((s) => ({
-      tools: {
-        ...s.tools,
-        progress: { ...s.tools.progress, [progress.tool]: progress },
-      },
-    }));
+  /** `pinned` marks a download the user asked for by version: it never counts as the main one. */
+  function setProgress(progress: ToolProgress, pinned = false): void {
+    set((s) => {
+      const main = s.tools.status?.find(
+        (t) => t.tool === progress.tool,
+      )?.managedVersion;
+      const isMain =
+        !pinned && (s.tools.status === null || progress.version === main);
+      return {
+        tools: {
+          ...s.tools,
+          progress: isMain
+            ? { ...s.tools.progress, [progress.tool]: progress }
+            : s.tools.progress,
+          versionProgress: {
+            ...s.tools.versionProgress,
+            [versionKey(progress.tool, progress.version)]: progress,
+          },
+        },
+      };
+    });
   }
 
   return {
@@ -198,6 +235,7 @@ export const useHelm = create<HelmState>((set, get) => {
             setProgress(progress);
             if (progress.phase === "done" || progress.phase === "failed") {
               void get().loadTools();
+              void get().loadVersions();
             }
           })
           .then(() => {});
@@ -281,6 +319,76 @@ export const useHelm = create<HelmState>((set, get) => {
     async cancelDownload(tool) {
       try {
         await api.toolsDownloadCancel(tool);
+      } catch (error) {
+        toast.error("Could not cancel the download", asFailure(error).message);
+      }
+    },
+
+    async loadVersions() {
+      const mine = ++versionsSeq;
+      try {
+        const versions = await api.toolsManagedVersions();
+        if (mine === versionsSeq) {
+          set((s) => ({
+            tools: { ...s.tools, versions, versionsError: null },
+          }));
+        }
+      } catch (error) {
+        if (mine === versionsSeq) {
+          set((s) => ({
+            tools: { ...s.tools, versionsError: asFailure(error) },
+          }));
+        }
+      }
+    },
+
+    async downloadVersion(tool, version) {
+      const key = versionKey(tool, version);
+      if (downloadingVersions.has(key)) return;
+      downloadingVersions.add(key);
+      setProgress(
+        {
+          tool,
+          version,
+          phase: "downloading",
+          receivedBytes: 0,
+          totalBytes: null,
+          error: null,
+        },
+        true,
+      );
+      try {
+        await api.toolsDownloadVersion(tool, version);
+        const last = get().tools.versionProgress[key];
+        if (last) setProgress({ ...last, phase: "done", error: null }, true);
+        toast.success(`${tool} ${version} is ready`, "Checksum verified");
+      } catch (error) {
+        const failure = asFailure(error);
+        const last = get().tools.versionProgress[key];
+        setProgress(
+          {
+            tool,
+            version,
+            phase: "failed",
+            receivedBytes: last?.receivedBytes ?? 0,
+            totalBytes: last?.totalBytes ?? null,
+            error: {
+              code: failure.code,
+              message: failure.message,
+              details: failure.details ?? null,
+            },
+          },
+          true,
+        );
+      } finally {
+        downloadingVersions.delete(key);
+      }
+      await get().loadVersions();
+    },
+
+    async cancelVersion(tool, version) {
+      try {
+        await api.toolsDownloadVersionCancel(tool, version);
       } catch (error) {
         toast.error("Could not cancel the download", asFailure(error).message);
       }
@@ -811,9 +919,11 @@ export function resetHelmForTest(): void {
   reposLoading = null;
   chartsLoading = null;
   toolsSeq = 0;
+  versionsSeq = 0;
   reposSeq = 0;
   chartsSeq = 0;
   downloading.clear();
+  downloadingVersions.clear();
   releaseSeq.clear();
   releaseLoads.clear();
   for (const [clusterId, watch] of [...watchers]) closeWatch(clusterId, watch);
