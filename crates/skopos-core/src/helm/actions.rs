@@ -427,7 +427,7 @@ impl AppCore {
         request: &HelmInstallRequest,
     ) -> CoreResult<HelmPreview> {
         let chart = check_install(request)?;
-        let helm = self.helm_binary().await?;
+        let helm = self.helm_binary(Some(id)).await?;
         let kubeconfig = self.cluster_kubeconfig_path(id)?;
         let values = ValuesFile::write(self.helm().runtime_dir(), &request.values)?;
         let call = install_args(
@@ -449,7 +449,7 @@ impl AppCore {
         request: &HelmUpgradeRequest,
     ) -> CoreResult<HelmPreview> {
         let chart = check_upgrade(request)?;
-        let helm = self.helm_binary().await?;
+        let helm = self.helm_binary(Some(id)).await?;
         let kubeconfig = self.cluster_kubeconfig_path(id)?;
         let values = ValuesFile::write(self.helm().runtime_dir(), &request.values)?;
         let call = upgrade_args(
@@ -473,7 +473,7 @@ impl AppCore {
         owner: &str,
     ) -> CoreResult<String> {
         let chart = check_install(request)?;
-        let helm = self.helm_binary().await?;
+        let helm = self.helm_binary(Some(id)).await?;
         let kubeconfig = self.cluster_kubeconfig_path(id)?;
         let values = ValuesFile::write(self.helm().runtime_dir(), &request.values)?;
         let call = install_args(
@@ -495,7 +495,7 @@ impl AppCore {
         owner: &str,
     ) -> CoreResult<String> {
         let chart = check_upgrade(request)?;
-        let helm = self.helm_binary().await?;
+        let helm = self.helm_binary(Some(id)).await?;
         let kubeconfig = self.cluster_kubeconfig_path(id)?;
         let values = ValuesFile::write(self.helm().runtime_dir(), &request.values)?;
         let call = upgrade_args(
@@ -526,7 +526,7 @@ impl AppCore {
         if revision == 0 {
             return Err(invalid("the revision must be 1 or more"));
         }
-        let helm = self.helm_binary().await?;
+        let helm = self.helm_binary(Some(id)).await?;
         let kubeconfig = self.cluster_kubeconfig_path(id)?;
         let call = rollback_args(release, revision, &kubeconfig, namespace, helm.major, wait);
         self.start_action(id, helm, call, None, output, owner)
@@ -546,7 +546,7 @@ impl AppCore {
     ) -> CoreResult<String> {
         check_namespace(namespace)?;
         check_name("release", release)?;
-        let helm = self.helm_binary().await?;
+        let helm = self.helm_binary(Some(id)).await?;
         let kubeconfig = self.cluster_kubeconfig_path(id)?;
         let call = uninstall_args(
             release,
