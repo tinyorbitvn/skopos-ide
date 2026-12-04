@@ -1,6 +1,7 @@
 //! helm and kubectl (F14): where each one is, its version, and the managed downloads.
 //! Lookup touches no network.
 
+pub mod cluster;
 pub mod download;
 pub mod pinned;
 
@@ -61,6 +62,8 @@ pub enum ToolSource {
     Preferences,
     Path,
     Managed,
+    /// A path set in the cluster's settings.
+    Cluster,
     Missing,
 }
 

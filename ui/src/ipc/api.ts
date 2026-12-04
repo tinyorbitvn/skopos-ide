@@ -82,6 +82,8 @@ import type { SubjectRemoval } from "./generated/SubjectRemoval";
 import type { SyncWarning } from "./generated/SyncWarning";
 import type { JsonValue } from "./generated/serde_json/JsonValue";
 import type { TerminalSize } from "./generated/TerminalSize";
+import type { ToolCheck } from "./generated/ToolCheck";
+import type { ToolChoice } from "./generated/ToolChoice";
 import type { ToolName } from "./generated/ToolName";
 import type { ToolStatus } from "./generated/ToolStatus";
 import type { TopologyEvent } from "./generated/TopologyEvent";
@@ -661,6 +663,9 @@ export const api = {
     call<ManagedVersion>("tools_download_version", { tool, version }),
   toolsDownloadVersionCancel: (tool: ToolName, version: string) =>
     call<void>("tools_download_version_cancel", { tool, version }),
+  /** What a cluster's tool choice runs now; a bad choice comes back as `problem`. */
+  toolsCheckChoice: (tool: ToolName, choice: ToolChoice) =>
+    call<ToolCheck>("tools_check_choice", { tool, choice }),
   helmVersion: () => call<HelmInfo>("helm_version"),
   helmRepoList: () => call<HelmRepo[]>("helm_repo_list"),
   helmRepoAdd: (repo: HelmRepoAdd) => call<void>("helm_repo_add", { repo }),

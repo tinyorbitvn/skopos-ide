@@ -521,11 +521,21 @@ impl AppCore {
             .unwrap_or_default()
     }
 
+    /// Every saved cluster's settings.
+    #[allow(dead_code)] // The terminal tools tasks read it.
+    pub(crate) fn cluster_settings_all(&self) -> Vec<ClusterSettings> {
+        self.inner.clusters.get().values().cloned().collect()
+    }
+
     /// A metrics setting that needs no password or token deletes the saved one (spec I50).
     /// The agent settings are tidied, or refused, as `ClusterAgentSettings::normalized` says.
     pub fn cluster_settings_set(&self, id: &ClusterId, mut s: ClusterSettings) -> CoreResult<()> {
         s.metrics_provider = s.metrics_provider.normalized()?;
         s.agent = s.agent.normalized()?;
+        let tools = self.tools();
+        s.tools = s
+            .tools
+            .normalized(|tool, version| tools.pinned_version(tool, version).is_some())?;
         let metrics_changed = self.cluster_settings_get(id).metrics_provider != s.metrics_provider;
         let needs_secret = s.metrics_provider.needs_secret();
         self.inner.clusters.update(|all| {

@@ -80,6 +80,7 @@ export function toolView(
       return plain("ok", `${name} · found on PATH at ${status.path ?? ""}`);
     case "managed":
       return plain("ok", `${name} · managed copy, checksum verified`);
+    case "cluster":
     case "preferences":
       return status.problem
         ? plain("danger", status.problem)

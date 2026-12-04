@@ -267,6 +267,7 @@ fn run_app(
             commands::tools::tools_managed_versions,
             commands::tools::tools_download_version,
             commands::tools::tools_download_version_cancel,
+            commands::tools::tools_check_choice,
             commands::helm::helm_version,
             commands::helm::helm_repo_list,
             commands::helm::helm_repo_add,
