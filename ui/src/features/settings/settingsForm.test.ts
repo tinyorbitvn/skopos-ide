@@ -135,6 +135,7 @@ test("a draft shows the saved settings as text, and saving it gives them back", 
     agentDefault: null,
     agentNotes: "",
     tools: { kubectl: { kind: "default" }, helm: { kind: "default" } },
+    terminalEnv: [],
   });
   expect(settingsFrom(d)).toEqual(SAVED);
 });
@@ -213,6 +214,7 @@ test("Restore defaults is an empty draft with no icon, no namespaces and Detect"
     agentDefault: null,
     agentNotes: "",
     tools: { kubectl: { kind: "default" }, helm: { kind: "default" } },
+    terminalEnv: [],
   });
   expect(settingsFrom(emptyDraft())).toEqual(clusterSettings());
 });
@@ -603,6 +605,7 @@ test("drafts are the same only when every field is", () => {
         helm: { kind: "default" },
       },
     },
+    { terminalEnv: [{ key: "k", name: "A", value: "1", secret: false }] },
   ];
   // One change per field.
   expect(changes).toHaveLength(Object.keys(emptyDraft()).length);

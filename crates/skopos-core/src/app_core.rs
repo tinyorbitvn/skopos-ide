@@ -538,6 +538,7 @@ impl AppCore {
         s.tools = s
             .tools
             .normalized(|tool, version| tools.pinned_version(tool, version).is_some())?;
+        s.terminal_env = crate::terminal_env::normalized(s.terminal_env)?;
         let metrics_changed = self.cluster_settings_get(id).metrics_provider != s.metrics_provider;
         let needs_secret = s.metrics_provider.needs_secret();
         self.inner.clusters.update(|all| {

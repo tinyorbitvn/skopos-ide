@@ -35,6 +35,19 @@ pub struct ClusterSettings {
     pub agent: ClusterAgentSettings,
     /// The kubectl and helm this cluster runs (cluster tools spec §5).
     pub tools: ClusterTools,
+    /// Variables for this cluster's terminals (cluster tools spec §6).
+    pub terminal_env: Vec<TerminalEnvVar>,
+}
+
+/// One environment variable of a cluster's terminals (cluster tools spec §6.2). A secret's
+/// value lives in the keychain; `value` is then empty and never written.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export)]
+pub struct TerminalEnvVar {
+    pub name: String,
+    pub value: String,
+    pub secret: bool,
 }
 
 /// The kubectl or helm a cluster runs (cluster tools spec §5.2).

@@ -2,6 +2,7 @@
 import type { ClusterAgentSettings } from "./ClusterAgentSettings";
 import type { ClusterTools } from "./ClusterTools";
 import type { MetricsProviderSetting } from "./MetricsProviderSetting";
+import type { TerminalEnvVar } from "./TerminalEnvVar";
 
 export type ClusterSettings = { displayName: string | null, 
 /**
@@ -24,4 +25,8 @@ agent: ClusterAgentSettings,
 /**
  * The kubectl and helm this cluster runs (cluster tools spec §5).
  */
-tools: ClusterTools, };
+tools: ClusterTools, 
+/**
+ * Variables for this cluster's terminals (cluster tools spec §6).
+ */
+terminalEnv: Array<TerminalEnvVar>, };

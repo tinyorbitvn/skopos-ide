@@ -27,6 +27,7 @@ pub mod sessions;
 pub mod shell_env;
 pub mod store;
 mod subscriptions;
+pub mod terminal_env;
 pub mod tools;
 pub mod topology;
 pub mod tunnels;
