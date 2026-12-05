@@ -6,6 +6,8 @@ release notes (see `docs/releasing.md`).
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-05
+
 - **Pod usage in the Node drawer:** a node's Pods table shows each Pod's CPU, memory, disk (ephemeral storage) and
   GPU use, as bars against its limit or request. GPU use comes from dcgm-exporter in Prometheus, or shows the GPUs
   allocated. The table no longer repeats the Node column.
