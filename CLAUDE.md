@@ -79,7 +79,9 @@ Specs (Milestone A and one per later feature) are kept locally, not in git. Late
 - The login shell's environment is loaded at startup (`shell_env.rs`) so exec auth plugins work
   from a GUI launch. Core runs a kubeconfig's exec plugin itself (`cluster/exec_auth.rs`), not `kube`:
   no console window on Windows, one run per token shared by waiting requests, and a failed run
-  ends the connection as `FailureKind::SignInRequired` until the user reconnects.
+  ends the connection as `FailureKind::SignInRequired` until the user reconnects. A sign-in prompt
+  it prints on stderr (a device code) reaches the windows as `cluster://sign-in` (`cluster/sign_in.rs`),
+  sanitized, in memory only and never in the connection log, and gives that run `ConnectTimeouts::sign_in`.
 - Argo CD actions write the Application through the Kubernetes API, not the Argo CD API server.
 - Tunnels (`skopos-core/src/tunnels/`): named proxy tunnels behind one local CONNECT gateway on
   `127.0.0.1`, with a per-run token per tunnel and an allowlist of each cluster's API server and

@@ -20,7 +20,7 @@ use crate::catalog::folders::CatalogFolders;
 use crate::catalog::{build_entries, ClusterEntry, PastedConfigs};
 use crate::cluster::{
     exec_command, ClusterManager, ConnectTimeouts, ConnectionLogEntry, ConnectionState,
-    ExecConsent, ExecRequest, ExecRequestDetails, HeldExec,
+    ExecConsent, ExecRequest, ExecRequestDetails, HeldExec, SignInPrompt,
 };
 use crate::error::{CoreResult, ErrorCode, IpcError};
 use crate::graph::GraphHub;
@@ -69,6 +69,11 @@ pub enum CoreEvent {
     ClusterState {
         id: ClusterId,
         state: ConnectionState,
+    },
+    /// The cluster's exec plugin shows a sign-in prompt while it runs, or `None` once it ends.
+    ClusterSignIn {
+        id: ClusterId,
+        prompt: Option<SignInPrompt>,
     },
     KubeconfigWarnings {
         warnings: Vec<SyncWarning>,
@@ -754,6 +759,12 @@ impl AppCore {
 
     pub fn cluster_state(&self, id: &ClusterId) -> ConnectionState {
         self.inner.connections.state(id)
+    }
+
+    /// What the cluster's exec plugin asks the person to do while it runs, such as a device
+    /// code to enter on a page.
+    pub fn cluster_sign_in(&self, id: &ClusterId) -> Option<SignInPrompt> {
+        self.inner.connections.sign_in(id)
     }
 
     pub fn cluster_log(&self, id: &ClusterId) -> Vec<ConnectionLogEntry> {

@@ -12,6 +12,10 @@ release notes (see `docs/releasing.md`).
   it no longer runs again for every request: the cluster shows Sign-in needed with the plugin's own message, and the
   plugin runs again only when you reconnect. The message now quotes what the plugin printed on stderr, also when the
   kubeconfig does not set `interactiveMode: Never`.
+- **Sign-in prompts from credential plugins:** when a kubeconfig's exec plugin waits for you to sign in, such as
+  `kubelogin` with a device code, the connecting panel shows what it printed, with an Open sign-in page button and
+  the code to copy. On a connected cluster whose plugin needs a new sign-in, the header shows Waiting for sign-in,
+  which opens the same prompt. A plugin that shows a prompt may wait up to 15 minutes for the sign-in.
 
 ## [0.19.0] - 2026-12-05
 

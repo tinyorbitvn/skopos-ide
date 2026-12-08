@@ -5,8 +5,10 @@ import { api } from "../../ipc/api";
 import type { ConnectionLogEntry } from "../../ipc/generated/ConnectionLogEntry";
 import type { ConnectionState } from "../../ipc/generated/ConnectionState";
 import type { FailureKind } from "../../ipc/generated/FailureKind";
+import { useSignInPrompt } from "../../stores/clusters";
 import { TUNNELS_ANCHOR } from "../prefs/TunnelsSection";
 import styles from "./ClusterScreen.module.css";
+import { SignInPromptCard } from "./SignInPromptCard";
 
 const HEADINGS: Record<FailureKind, string> = {
   unreachable: "Cannot reach the cluster",
@@ -77,6 +79,7 @@ export function ConnectionPanel(props: {
   const { state } = props;
   const navigate = useNavigate();
   const log = useConnectionLog(props.id, state);
+  const signIn = useSignInPrompt(props.id);
   const again = state.status === "failed" || props.reconnect;
   // The kubeconfig waits for permission to run a program: connecting again asks.
   const review = state.status === "failed" && state.kind === "execNotAllowed";
@@ -104,6 +107,9 @@ export function ConnectionPanel(props: {
             Cancel
           </Button>
         </div>
+      ) : null}
+      {state.status === "connecting" && signIn !== null ? (
+        <SignInPromptCard prompt={signIn} />
       ) : null}
       {state.status === "failed" ? (
         <>

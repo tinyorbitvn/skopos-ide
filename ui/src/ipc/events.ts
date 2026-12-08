@@ -1,6 +1,7 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { ConnectionState } from "./generated/ConnectionState";
 import type { PortForward } from "./generated/PortForward";
+import type { SignInPrompt } from "./generated/SignInPrompt";
 import type { StoreWarning } from "./generated/StoreWarning";
 import type { SyncWarning } from "./generated/SyncWarning";
 import type { ToolProgress } from "./generated/ToolProgress";
@@ -40,6 +41,10 @@ export const events = {
   onClusterState: (
     handler: (change: { id: string; state: ConnectionState }) => void,
   ) => on("cluster://state", handler),
+  /** A cluster's credential plugin shows a sign-in prompt, or `null` once it ends. */
+  onClusterSignIn: (
+    handler: (change: { id: string; prompt: SignInPrompt | null }) => void,
+  ) => on("cluster://sign-in", handler),
   onKubeconfigWarnings: (handler: (warnings: SyncWarning[]) => void) =>
     on("kubeconfig://warnings", handler),
   onStoreWarning: (handler: (warning: StoreWarning) => void) =>

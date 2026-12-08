@@ -178,6 +178,7 @@ fn run_app(
             commands::cluster::cluster_state,
             commands::cluster::cluster_control_plane,
             commands::cluster::cluster_log,
+            commands::cluster::cluster_sign_in,
             commands::actions::workload_scale,
             commands::actions::pod_force_delete,
             commands::actions::resource_force_finalize,

@@ -16,11 +16,15 @@
 //! The plugin gets what `kube` gives it: the arguments, the `env` entries,
 //! `KUBERNETES_EXEC_INFO`, and the environment without `drop_env`. Only stdin and stderr
 //! differ. `kube` passes the app's own to an interactive plugin, and a GUI app has none.
-//! Here stdin is empty and stderr is read, so that a failure can quote it.
+//! Here stdin is empty and stderr is read as the plugin writes it: a sign-in prompt in it,
+//! such as a device code, goes to the window while the plugin waits (`sign_in`), and a
+//! failure quotes it. A run that shows a prompt may take `Limits::sign_in` rather than
+//! `Limits::run`, so that the person has time to sign in.
 
 use std::future::Future;
 use std::pin::Pin;
 use std::process::{ExitStatus, Output};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -33,10 +37,13 @@ use kube::client::AuthError;
 use kube::config::{AuthInfo, ExecAuthCluster, ExecConfig, ExecInteractiveMode};
 use kube::Config;
 use serde::{Deserialize, Serialize};
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::{watch, Mutex};
 use tokio::task::AbortHandle;
+use tokio::time::Instant;
 
+use super::sign_in::{read_stderr, SignInPrompt};
 use crate::error::auth_error_text;
 use crate::process::configure_auth_plugin;
 use crate::secrets::Secret;
@@ -44,6 +51,101 @@ use crate::secrets::Secret;
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 type Runner = Box<dyn Fn() -> BoxFuture<Result<Credential, AuthError>> + Send + Sync>;
+/// Where a running plugin's sign-in prompt goes, and `None` once it is gone.
+pub(crate) type PromptSink = Arc<dyn Fn(Option<SignInPrompt>) + Send + Sync>;
+
+/// How long one run of the plugin may take.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Limits {
+    pub(crate) run: Duration,
+    /// For a run that shows a sign-in prompt, counted from its start.
+    pub(crate) sign_in: Duration,
+}
+
+/// Why a run gave no credential.
+#[derive(Debug)]
+pub(crate) enum RunError {
+    /// It ran out of time; `prompted` when it was waiting for the person to sign in.
+    TimedOut {
+        after: Duration,
+        prompted: bool,
+    },
+    Auth(AuthError),
+}
+
+impl From<AuthError> for RunError {
+    fn from(err: AuthError) -> Self {
+        Self::Auth(err)
+    }
+}
+
+impl RunError {
+    /// As `kube`'s error, for the requests that wait for a refresh.
+    fn into_auth(self) -> AuthError {
+        match self {
+            Self::TimedOut { after, prompted } => AuthError::AuthExec(if prompted {
+                format!("the sign-in was not finished within {} s", after.as_secs())
+            } else {
+                format!("the plugin did not finish within {} s", after.as_secs())
+            }),
+            Self::Auth(err) => err,
+        }
+    }
+}
+
+/// Takes the prompt away when its run ends, whichever way it ends.
+struct ShownPrompt<'a> {
+    sink: &'a PromptSink,
+    shown: AtomicBool,
+    /// Whether the run has shown a prompt at all.
+    prompted: AtomicBool,
+    /// The code the prompt gave, kept out of the failure that quotes stderr.
+    code: std::sync::Mutex<Option<String>>,
+}
+
+impl<'a> ShownPrompt<'a> {
+    fn new(sink: &'a PromptSink) -> Self {
+        Self {
+            sink,
+            shown: AtomicBool::new(false),
+            prompted: AtomicBool::new(false),
+            code: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn show(&self, prompt: Option<SignInPrompt>) {
+        if let Some(prompt) = &prompt {
+            self.prompted.store(true, Ordering::Relaxed);
+            if let Some(code) = &prompt.code {
+                *self.code.lock().unwrap_or_else(PoisonError::into_inner) = Some(code.clone());
+            }
+        }
+        self.shown.store(prompt.is_some(), Ordering::Relaxed);
+        (self.sink)(prompt);
+    }
+
+    fn prompted(&self) -> bool {
+        self.prompted.load(Ordering::Relaxed)
+    }
+
+    /// `stderr` without the code, which is for the person alone.
+    fn without_code(&self, stderr: Vec<u8>) -> Vec<u8> {
+        match &*self.code.lock().unwrap_or_else(PoisonError::into_inner) {
+            Some(code) => String::from_utf8_lossy(&stderr)
+                .replace(code.as_str(), "[code]")
+                .into_bytes(),
+            None => stderr,
+        }
+    }
+}
+
+impl Drop for ShownPrompt<'_> {
+    fn drop(&mut self) {
+        if self.shown.load(Ordering::Relaxed) {
+            (self.sink)(None);
+        }
+    }
+}
 
 /// A token is asked for again this long before it expires, as `kube` does, so that it never
 /// expires on the way.
@@ -98,9 +200,13 @@ pub(crate) enum Credential {
     None,
 }
 
-/// Runs the plugin once, for at most `limit` when there is one. Errors are `kube`'s own,
-/// which `error.rs` knows how to word without quoting what the plugin printed on stdout.
-async fn run_plugin(exec: &ExecConfig, limit: Option<Duration>) -> Result<Credential, AuthError> {
+/// Runs the plugin once, within `limits`. Errors are `kube`'s own, which `error.rs` knows how
+/// to word without quoting what the plugin printed on stdout.
+async fn run_plugin(
+    exec: &ExecConfig,
+    limits: Limits,
+    sink: &PromptSink,
+) -> Result<Credential, RunError> {
     let program = exec.command.as_deref().ok_or(AuthError::MissingCommand)?;
     let cluster = if exec.provide_cluster_info {
         Some(
@@ -134,29 +240,58 @@ async fn run_plugin(exec: &ExecConfig, limit: Option<Duration>) -> Result<Creden
     }
     configure_auth_plugin(&mut command);
 
-    let output = match limit {
-        Some(limit) => tokio::time::timeout(limit, command.output())
-            .await
-            .map_err(|_| {
-                AuthError::AuthExec(format!(
-                    "the plugin did not finish within {} s",
-                    limit.as_secs()
-                ))
-            })?,
-        None => command.output().await,
+    let started = Instant::now();
+    let mut child = command.spawn().map_err(AuthError::AuthExecStart)?;
+    let prompt = ShownPrompt::new(sink);
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    // stdout is drained alongside, or a plugin that fills the pipe would never end.
+    let run = async {
+        let stdout = async {
+            let mut text = Vec::new();
+            if let Some(mut stdout) = stdout {
+                let _ = stdout.read_to_end(&mut text).await;
+            }
+            text
+        };
+        let stderr = async {
+            match stderr {
+                Some(stderr) => read_stderr(stderr, |shown| prompt.show(shown)).await,
+                None => Vec::new(),
+            }
+        };
+        tokio::join!(stdout, stderr, child.wait())
     };
-    let mut output = output.map_err(AuthError::AuthExecStart)?;
-    if !output.status.success() {
+    tokio::pin!(run);
+    let mut limit = limits.run;
+    // Dropping `run` drops the child, which `kill_on_drop` ends.
+    let (stdout, stderr, status) = loop {
+        match tokio::time::timeout_at(started + limit, &mut run).await {
+            Ok(done) => break done,
+            Err(_) if prompt.prompted() && limit < limits.sign_in => limit = limits.sign_in,
+            Err(_) => {
+                return Err(RunError::TimedOut {
+                    after: limit,
+                    prompted: prompt.prompted(),
+                })
+            }
+        }
+    };
+    let status = status.map_err(AuthError::AuthExecStart)?;
+    if !status.success() {
         // A plugin can print a credential before it fails, and nothing reads it here.
-        output.stdout.clear();
         return Err(AuthError::AuthExecRun {
             cmd: format!("{program:?}"),
-            out: Box::new(output),
-        });
+            out: Box::new(Output {
+                status,
+                stdout: Vec::new(),
+                stderr: prompt.without_code(stderr),
+            }),
+        }
+        .into());
     }
     // YAML is a superset of JSON, and some plugins print YAML, which `kube` accepts too.
-    let credential: ExecCredential = serde_saphyr::from_slice(&output.stdout)
-        .map_err(|e| AuthError::AuthExecParse(Box::new(e)))?;
+    let credential: ExecCredential = serde_saphyr::from_slice(&stdout)
+        .map_err(|e| RunError::Auth(AuthError::AuthExecParse(Box::new(e))))?;
     let status = credential.status.ok_or(AuthError::ExecPluginFailed)?;
     let expires = status
         .expiration_timestamp
@@ -205,18 +340,28 @@ pub(crate) enum TakeOver {
     Certificate { valid_until: Option<Timestamp> },
 }
 
-/// Takes the exec plugin out of `config`, so that `kube` never runs it, and runs it once.
-/// The caller bounds that run with the connect deadline; each later run gets `limit`.
-pub(crate) async fn take_over(config: &mut Config, limit: Duration) -> Result<TakeOver, AuthError> {
+/// Takes the exec plugin out of `config`, so that `kube` never runs it, and runs it once
+/// within `first`. Each later run, for a new token, gets `later`. Every run's prompt goes to
+/// `sink`.
+pub(crate) async fn take_over(
+    config: &mut Config,
+    first: Limits,
+    later: Limits,
+    sink: PromptSink,
+) -> Result<TakeOver, RunError> {
     let Some(exec) = take_plugin(&mut config.auth_info) else {
         return Ok(TakeOver::NotUsed);
     };
-    Ok(match run_plugin(&exec, None).await? {
+    Ok(match run_plugin(&exec, first, &sink).await? {
         Credential::Token { token, expires } => {
             let exec = Arc::new(exec);
             let runner: Runner = Box::new(move || {
-                let exec = exec.clone();
-                Box::pin(async move { run_plugin(&exec, Some(limit)).await })
+                let (exec, sink) = (exec.clone(), sink.clone());
+                Box::pin(async move {
+                    run_plugin(&exec, later, &sink)
+                        .await
+                        .map_err(RunError::into_auth)
+                })
             });
             TakeOver::Token(Arc::new(ExecAuth::new(runner, token, expires)))
         }

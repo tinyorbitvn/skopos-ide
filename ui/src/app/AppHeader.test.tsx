@@ -7,7 +7,7 @@ import { resetCatalogForTest, useCatalog } from "../stores/catalog";
 import { resetShellForTest, useShell } from "../stores/shell";
 import { resetTunnelsForTest, useTunnels } from "../stores/tunnels";
 import { resetWindowLayoutForTest } from "../stores/windowLayout";
-import { clusterEntry, mockBackend } from "../test/ipc";
+import { clusterEntry, emitEvent, mockBackend } from "../test/ipc";
 import { tunnel } from "../test/tunnels";
 import { AppHeader } from "./AppHeader";
 import { ShellRouter } from "./tabs/ShellRouter";
@@ -37,12 +37,15 @@ async function show(
   entries: string[],
   clusters: ClusterEntry[] = [PROD, STAGING],
   index = entries.length - 1,
+  // biome-ignore lint/suspicious/noExplicitAny: handlers check their own arguments.
+  over: Record<string, (args: any) => unknown> = {},
 ) {
   const ipc = mockBackend({
     catalog_list: () => clusters,
     catalog_warnings: () => [],
     hotbar_get: () => [],
     cluster_disconnect: () => null,
+    ...over,
   });
   await useCatalog.getState().init();
   // The header shows the focused tab: here the only one, with this history.
@@ -249,4 +252,34 @@ test("Tunnel needs input is a button that opens the prompt", async () => {
   expect(badge.getAttribute("title")).toBe('Tunnel "corp" waits for an answer');
   fireEvent.click(badge);
   expect(useTunnels.getState().asking).toBe("p1");
+});
+
+test("a connected cluster whose plugin waits for a sign-in says so, and the badge shows the prompt", async () => {
+  await show(["/cluster/c1"], [PROD, STAGING], 0, {
+    cluster_sign_in: () => ({
+      lines: [
+        "Open https://microsoft.com/devicelogin and enter the code ABCD1234",
+      ],
+      url: "https://microsoft.com/devicelogin",
+      code: "ABCD1234",
+    }),
+  });
+
+  const badge = await screen.findByTestId("header-sign-in");
+  expect(badge.textContent).toBe("Waiting for sign-in");
+  fireEvent.click(badge);
+  const prompt = await screen.findByTestId("cluster-sign-in-prompt");
+  expect(prompt.textContent).toContain("ABCD1234");
+
+  await emitEvent("cluster://sign-in", { id: "c1", prompt: null });
+  await waitFor(() =>
+    expect(screen.queryByTestId("header-sign-in")).toBeNull(),
+  );
+  expect(screen.queryByTestId("cluster-sign-in-prompt")).toBeNull();
+});
+
+test("a disconnected cluster never asks for its sign-in prompt", async () => {
+  const ipc = await show(["/cluster/c2"]);
+  await screen.findByTestId("connection-status");
+  expect(ipc.callsTo("cluster_sign_in")).toEqual([]);
 });

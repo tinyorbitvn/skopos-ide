@@ -1,5 +1,6 @@
-//! How often a kubeconfig's exec plugin runs, and what happens once it starts failing,
-//! against the fake API server. Every plugin is a `/bin/sh` script that counts its runs.
+//! How often a kubeconfig's exec plugin runs, what happens once it starts failing, and the
+//! sign-in prompts it shows while it waits, against the fake API server. Every plugin is a
+//! `/bin/sh` script that counts its runs.
 //! Every kubeconfig lives in a temp `<home>/.kube`; `KUBECONFIG` is never read.
 #![cfg(unix)]
 
@@ -8,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use k8s_openapi::jiff::{SignedDuration, Timestamp};
-use skopos_core::app_core::AppCore;
-use skopos_core::cluster::{ConnectionState, FailureKind};
+use skopos_core::app_core::{AppCore, CoreEvent};
+use skopos_core::cluster::{ConnectTimeouts, ConnectionState, FailureKind, SignInPrompt};
 use skopos_core::kubeconfig::ClusterId;
 use skopos_core::paths::AppPaths;
 use skopos_core::resources::{ResourceRef, WatchEvent};
@@ -124,12 +125,20 @@ async fn core_with_plugin(expires: Timestamp, mode: Option<&str>) -> Setup {
     let fake = FakeKube::start(FakeKubeConfig::default()).await.unwrap();
     let root = tempfile::tempdir().unwrap();
     let plugin = Plugin::new(root.path(), expires);
-    std::fs::write(
-        kube_config(&root),
-        config_text(&fake.url(), &plugin.user(mode)),
-    )
-    .unwrap();
-    let core = AppCore::start_with_kubeconfig_env(paths_in(&root), None)
+    let (core, id) = core_for_user(&root, &fake, &plugin.user(mode)).await;
+    Setup {
+        core,
+        fake,
+        id,
+        plugin,
+        _root: root,
+    }
+}
+
+/// A core whose one cluster is `user` on `fake`, already allowed to run its plugin.
+async fn core_for_user(root: &TempDir, fake: &FakeKube, user: &str) -> (AppCore, ClusterId) {
+    std::fs::write(kube_config(root), config_text(&fake.url(), user)).unwrap();
+    let core = AppCore::start_with_kubeconfig_env(paths_in(root), None)
         .await
         .unwrap();
     wait_until("the catalog entry", || async {
@@ -157,13 +166,7 @@ async fn core_with_plugin(expires: Timestamp, mode: Option<&str>) -> Setup {
     );
     let request = core.cluster_exec_request(&id).unwrap();
     core.cluster_exec_allow(&id, request.request_id).unwrap();
-    Setup {
-        core,
-        fake,
-        id,
-        plugin,
-        _root: root,
-    }
+    (core, id)
 }
 
 fn in_an_hour() -> Timestamp {
@@ -453,4 +456,352 @@ async fn a_plugin_that_gives_a_client_certificate_connects() {
     );
     let runs = std::fs::read_to_string(&runs).unwrap();
     assert_eq!(runs.lines().count(), 1);
+}
+
+/// What `kubelogin` prints on stderr for Azure's device code flow.
+const DEVICE_PROMPT: &str = "To sign in, use a web browser to open the page \
+    https://microsoft.com/devicelogin and enter the code ABCD1234 to authenticate.";
+
+/// A plugin that signs in with a device code. Each run adds a line to `runs` and writes its
+/// process id to `pid`. Until `signed-in` exists it prints `DEVICE_PROMPT` on stderr and
+/// waits; then it prints `credential`. While `refused` exists it gives up instead of waiting.
+struct DevicePlugin {
+    script: PathBuf,
+    runs: PathBuf,
+    pid: PathBuf,
+    signed_in: PathBuf,
+    refused: PathBuf,
+    credential: PathBuf,
+}
+
+impl DevicePlugin {
+    fn new(dir: &Path) -> DevicePlugin {
+        use std::os::unix::fs::PermissionsExt;
+        let file = |name: &str| dir.join(name);
+        let plugin = DevicePlugin {
+            script: file("device-plugin"),
+            runs: file("runs"),
+            pid: file("pid"),
+            signed_in: file("signed-in"),
+            refused: file("refused"),
+            credential: file("credential"),
+        };
+        std::fs::write(
+            &plugin.script,
+            format!(
+                "#!/bin/sh\n\
+                 echo run >> '{runs}'\n\
+                 echo $$ > '{pid}'\n\
+                 if [ ! -e '{signed_in}' ]; then\n\
+                 echo '{DEVICE_PROMPT}' >&2\n\
+                 while [ ! -e '{signed_in}' ]; do\n\
+                 if [ -e '{refused}' ]; then echo 'AADSTS70020: The device code expired.' >&2; exit 1; fi\n\
+                 sleep 0.05\n\
+                 done\n\
+                 fi\n\
+                 cat '{credential}'\n",
+                runs = plugin.runs.display(),
+                pid = plugin.pid.display(),
+                signed_in = plugin.signed_in.display(),
+                refused = plugin.refused.display(),
+                credential = plugin.credential.display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&plugin.script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        plugin.give(in_an_hour());
+        plugin
+    }
+
+    /// The token that the next sign-in gives.
+    fn give(&self, expires: Timestamp) {
+        std::fs::write(
+            &self.credential,
+            format!(
+                "{{\"apiVersion\":\"client.authentication.k8s.io/v1\",\"kind\":\"ExecCredential\",\
+                 \"status\":{{\"token\":\"from-plugin\",\"expirationTimestamp\":\"{expires}\"}}}}\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    fn sign_in(&self) {
+        std::fs::write(&self.signed_in, "").unwrap();
+    }
+
+    fn sign_out(&self) {
+        std::fs::remove_file(&self.signed_in).unwrap();
+    }
+
+    fn refuse(&self) {
+        std::fs::write(&self.refused, "").unwrap();
+    }
+
+    fn runs(&self) -> usize {
+        std::fs::read_to_string(&self.runs)
+            .map(|text| text.lines().count())
+            .unwrap_or(0)
+    }
+
+    /// Whether the latest run's process is still there.
+    fn running(&self) -> bool {
+        let pid = std::fs::read_to_string(&self.pid).unwrap();
+        std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    /// As `kubelogin convert-kubeconfig -l devicecode` writes it, without `interactiveMode`.
+    fn user(&self) -> String {
+        format!(
+            "{{ exec: {{ apiVersion: client.authentication.k8s.io/v1, command: \"{}\" }} }}",
+            self.script.display()
+        )
+    }
+}
+
+struct DeviceSetup {
+    core: AppCore,
+    id: ClusterId,
+    plugin: DevicePlugin,
+    _fake: FakeKube,
+    _root: TempDir,
+}
+
+async fn core_with_device_plugin() -> DeviceSetup {
+    let fake = FakeKube::start(FakeKubeConfig::default()).await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let plugin = DevicePlugin::new(root.path());
+    let (core, id) = core_for_user(&root, &fake, &plugin.user()).await;
+    DeviceSetup {
+        core,
+        id,
+        plugin,
+        _fake: fake,
+        _root: root,
+    }
+}
+
+impl DeviceSetup {
+    fn connect(&self) -> tokio::task::JoinHandle<ConnectionState> {
+        let (core, id) = (self.core.clone(), self.id.clone());
+        tokio::spawn(async move { core.cluster_connect(&id).await.unwrap() })
+    }
+
+    async fn prompt(&self) -> SignInPrompt {
+        wait_until("the sign-in prompt", || {
+            let shown = self.core.cluster_sign_in(&self.id).is_some();
+            async move { shown }
+        })
+        .await;
+        self.core.cluster_sign_in(&self.id).unwrap()
+    }
+
+    fn log(&self) -> String {
+        serde_json::to_string(&self.core.cluster_log(&self.id)).unwrap()
+    }
+}
+
+/// Whether each `ClusterSignIn` event received so far brought a prompt or took it away.
+fn sign_in_events(events: &mut tokio::sync::broadcast::Receiver<CoreEvent>) -> Vec<bool> {
+    let mut seen = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let CoreEvent::ClusterSignIn { prompt, .. } = event {
+            seen.push(prompt.is_some());
+        }
+    }
+    seen
+}
+
+#[tokio::test]
+async fn a_device_code_shows_while_connecting_and_a_second_connect_waits_for_the_same_run() {
+    let s = core_with_device_plugin().await;
+    let mut events = s.core.subscribe();
+
+    let first = s.connect();
+    let prompt = s.prompt().await;
+
+    assert_eq!(
+        prompt.url.as_deref(),
+        Some("https://microsoft.com/devicelogin")
+    );
+    assert_eq!(prompt.code.as_deref(), Some("ABCD1234"));
+    assert_eq!(prompt.lines, [DEVICE_PROMPT]);
+    assert_eq!(s.core.cluster_state(&s.id), ConnectionState::Connecting);
+    let second = s.connect();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let log = s.log();
+    assert!(
+        !log.contains("ABCD1234") && !log.contains("devicelogin"),
+        "{log}"
+    );
+
+    s.plugin.sign_in();
+    for connect in [first, second] {
+        let state = connect.await.unwrap();
+        assert!(
+            matches!(state, ConnectionState::Connected { .. }),
+            "{state:?}"
+        );
+    }
+    assert_eq!(s.core.cluster_sign_in(&s.id), None);
+    assert_eq!(
+        s.plugin.runs(),
+        1,
+        "the second connect started the plugin again"
+    );
+    assert_eq!(sign_in_events(&mut events), [true, false]);
+}
+
+#[tokio::test]
+async fn a_plugin_that_shows_a_prompt_may_run_past_the_connect_limit() {
+    let s = core_with_device_plugin().await;
+    s.core.set_connect_timeouts_for_test(ConnectTimeouts {
+        version_exec: Duration::from_millis(300),
+        sign_in: Duration::from_secs(20),
+        ..ConnectTimeouts::default()
+    });
+
+    let connecting = s.connect();
+    s.prompt().await;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(s.core.cluster_state(&s.id), ConnectionState::Connecting);
+    s.plugin.sign_in();
+
+    // `GET /version` and the rest get their own time once the person has signed in.
+    let state = connecting.await.unwrap();
+    assert!(
+        matches!(state, ConnectionState::Connected { .. }),
+        "{state:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_prompt_nobody_answers_ends_at_the_sign_in_limit() {
+    let s = core_with_device_plugin().await;
+    s.core.set_connect_timeouts_for_test(ConnectTimeouts {
+        version_exec: Duration::from_millis(200),
+        sign_in: Duration::from_secs(1),
+        ..ConnectTimeouts::default()
+    });
+    let started = Instant::now();
+
+    let state = s.connect().await.unwrap();
+
+    assert!(
+        started.elapsed() >= Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+    let (kind, message) = failure(&state);
+    assert_eq!(kind, FailureKind::SignInRequired, "{message}");
+    assert!(message.contains("timed out"), "{message}");
+    assert_eq!(s.core.cluster_sign_in(&s.id), None);
+    wait_until("the plugin to stop", || {
+        let running = s.plugin.running();
+        async move { !running }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_plugin_that_gives_up_after_its_prompt_quotes_its_reason_without_the_code() {
+    let s = core_with_device_plugin().await;
+
+    let connecting = s.connect();
+    s.prompt().await;
+    s.plugin.refuse();
+    let state = connecting.await.unwrap();
+
+    let (kind, message) = failure(&state);
+    assert_eq!(kind, FailureKind::SignInRequired, "{message}");
+    assert!(message.contains("The device code expired"), "{message}");
+    assert!(!message.contains("ABCD1234"), "{message}");
+    assert!(!s.log().contains("ABCD1234"), "{}", s.log());
+    assert_eq!(s.core.cluster_sign_in(&s.id), None);
+}
+
+#[tokio::test]
+async fn a_prompt_during_a_refresh_shows_while_the_cluster_stays_connected() {
+    let s = core_with_device_plugin().await;
+    s.plugin.give(about_to_expire());
+    s.plugin.sign_in();
+    let state = s.core.cluster_connect(&s.id).await.unwrap();
+    assert!(
+        matches!(state, ConnectionState::Connected { .. }),
+        "{state:?}"
+    );
+    let mut events = s.core.subscribe();
+
+    s.plugin.sign_out();
+    s.plugin.give(in_an_hour());
+    let reads = {
+        let (core, id) = (s.core.clone(), s.id.clone());
+        tokio::spawn(async move { read_concurrently(&core, &id).await })
+    };
+    let prompt = s.prompt().await;
+    // Connecting ran it once per request, since each token it gave was about to expire.
+    let runs = s.plugin.runs();
+
+    assert_eq!(prompt.code.as_deref(), Some("ABCD1234"));
+    assert!(matches!(
+        s.core.cluster_state(&s.id),
+        ConnectionState::Connected { .. }
+    ));
+    read_concurrently_soon(&s).await;
+    assert_eq!(s.plugin.runs(), runs, "a request started the plugin again");
+
+    s.plugin.sign_in();
+    reads.await.unwrap();
+    wait_until("the prompt to go", || {
+        let gone = s.core.cluster_sign_in(&s.id).is_none();
+        async move { gone }
+    })
+    .await;
+    assert!(matches!(
+        s.core.cluster_state(&s.id),
+        ConnectionState::Connected { .. }
+    ));
+    assert_eq!(s.plugin.runs(), runs);
+    let kinds: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+        .filter(|event| matches!(event, CoreEvent::ClusterState { .. }))
+        .collect();
+    assert!(kinds.is_empty(), "the state changed: {kinds:?}");
+}
+
+/// More reads while a refresh waits for the person, given a moment to start a run if they
+/// were going to.
+async fn read_concurrently_soon(s: &DeviceSetup) {
+    let (core, id) = (s.core.clone(), s.id.clone());
+    let more = tokio::spawn(async move { read_concurrently(&core, &id).await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    more.abort();
+}
+
+#[tokio::test]
+async fn disconnecting_while_the_plugin_waits_for_a_sign_in_stops_it() {
+    let s = core_with_device_plugin().await;
+    let connecting = s.connect();
+    s.prompt().await;
+    let mut events = s.core.subscribe();
+
+    s.core.cluster_disconnect(&s.id).await.unwrap();
+
+    assert_eq!(s.core.cluster_state(&s.id), ConnectionState::Disconnected);
+    assert_eq!(s.core.cluster_sign_in(&s.id), None);
+    assert_eq!(connecting.await.unwrap(), ConnectionState::Disconnected);
+    wait_until("the plugin to stop", || {
+        let running = s.plugin.running();
+        async move { !running }
+    })
+    .await;
+    s.plugin.sign_in();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(s.core.cluster_state(&s.id), ConnectionState::Disconnected);
+    assert_eq!(s.core.cluster_sign_in(&s.id), None);
+    assert_eq!(sign_in_events(&mut events), [false]);
+    assert_eq!(s.plugin.runs(), 1);
 }

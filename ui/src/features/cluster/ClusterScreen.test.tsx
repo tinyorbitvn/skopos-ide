@@ -10,6 +10,7 @@ import { beforeEach, expect, test } from "vitest";
 import { TabView } from "../../app/tabs/TabView";
 import type { ConnectionLogEntry } from "../../ipc/generated/ConnectionLogEntry";
 import type { ConnectionState } from "../../ipc/generated/ConnectionState";
+import type { SignInPrompt } from "../../ipc/generated/SignInPrompt";
 import { resetCatalogForTest, useCatalog } from "../../stores/catalog";
 import {
   resetExecConsentForTest,
@@ -100,6 +101,15 @@ async function showInTab(path: string, pinned = false) {
   render(<TabView tab={tab} />);
   return ipc;
 }
+
+/** What `kubelogin` prints for a device code sign-in. */
+const PROMPT: SignInPrompt = {
+  lines: [
+    "To sign in, use a web browser to open the page https://microsoft.com/devicelogin and enter the code ABCD1234 to authenticate.",
+  ],
+  url: "https://microsoft.com/devicelogin",
+  code: "ABCD1234",
+};
 
 function setState(state: ConnectionState) {
   return emitEvent("cluster://state", { id: "id-x", state });
@@ -304,4 +314,62 @@ test("other failures offer no tunnel settings", async () => {
   });
   await screen.findByText("Cannot reach the cluster");
   expect(screen.queryByTestId("cluster-tunnel-settings")).toBeNull();
+});
+
+test("while connecting, the plugin's sign-in page opens in the browser and its code can be copied", async () => {
+  const ipc = await show(
+    { status: "connecting" },
+    { cluster_sign_in: () => PROMPT, open_external: () => null },
+  );
+
+  const prompt = await screen.findByTestId("cluster-sign-in-prompt");
+  expect(prompt.textContent).toContain("enter the code ABCD1234");
+  expect(screen.getByTestId("cluster-sign-in-code").textContent).toBe(
+    "ABCD1234",
+  );
+  expect(screen.getByRole("button", { name: "Copy code" })).toBeTruthy();
+  expect(ipc.callsTo("cluster_sign_in")[0]).toEqual({ id: "id-x" });
+  fireEvent.click(screen.getByTestId("cluster-sign-in-open"));
+  await waitFor(() =>
+    expect(ipc.callsTo("open_external")).toEqual([
+      { url: "https://microsoft.com/devicelogin" },
+    ]),
+  );
+});
+
+test("the sign-in prompt follows the plugin's events and goes when it ends", async () => {
+  const ipc = await show(
+    { status: "connecting" },
+    { cluster_sign_in: () => null },
+  );
+  await waitFor(() => expect(ipc.callsTo("cluster_sign_in")).toHaveLength(1));
+  expect(screen.queryByTestId("cluster-sign-in-prompt")).toBeNull();
+
+  await emitEvent("cluster://sign-in", { id: "id-x", prompt: PROMPT });
+  expect(await screen.findByTestId("cluster-sign-in-prompt")).toBeTruthy();
+  await emitEvent("cluster://sign-in", { id: "id-other", prompt: null });
+  expect(screen.getByTestId("cluster-sign-in-prompt")).toBeTruthy();
+
+  await emitEvent("cluster://sign-in", { id: "id-x", prompt: null });
+  await waitFor(() =>
+    expect(screen.queryByTestId("cluster-sign-in-prompt")).toBeNull(),
+  );
+});
+
+test("a prompt without a page the app may open shows its lines only", async () => {
+  await show(
+    { status: "connecting" },
+    {
+      cluster_sign_in: () => ({
+        lines: ["Open http://login.example.com/device to sign in"],
+        url: null,
+        code: null,
+      }),
+    },
+  );
+
+  const prompt = await screen.findByTestId("cluster-sign-in-prompt");
+  expect(prompt.textContent).toContain("http://login.example.com/device");
+  expect(screen.queryByTestId("cluster-sign-in-open")).toBeNull();
+  expect(screen.queryByTestId("cluster-sign-in-code")).toBeNull();
 });

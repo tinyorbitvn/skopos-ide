@@ -18,7 +18,9 @@ use super::connect::{
     connect_limit, establish, prepare_kubeconfig, run_discovery, with_proxy_url, ConnectTimeouts,
     Established, Failure, Prepared, ProxyOrigin,
 };
+use super::exec_auth::PromptSink;
 use super::exec_command::{exec_command, ExecCommand, ExecEnvVar, ExecRequest, ExecRequestDetails};
+use super::sign_in::SignInPrompt;
 use super::state::{ConnectionState, FailureKind};
 use crate::app_core::CoreEvent;
 use crate::error::{sanitize_text, CoreResult, ErrorCode, IpcError};
@@ -200,6 +202,8 @@ struct Shared {
     live: Option<Live>,
     /// What the last attempt refused to run. The next attempt and a disconnect drop it.
     held_exec: Option<HeldExec>,
+    /// What the exec plugin asks the person to do while it runs. Never logged.
+    sign_in: Option<SignInPrompt>,
 }
 
 impl Shared {
@@ -241,6 +245,7 @@ impl ClusterHandle {
                 token: CancellationToken::new(),
                 live: None,
                 held_exec: None,
+                sign_in: None,
             }),
         }
     }
@@ -256,6 +261,37 @@ impl ClusterHandle {
         let _ = self.events.send(CoreEvent::ClusterState {
             id: self.id.clone(),
             state,
+        });
+    }
+
+    /// Shows the prompt of the exec plugin that the connection or attempt of `token` runs,
+    /// while it is connecting or connected.
+    fn set_sign_in(&self, token: &CancellationToken, prompt: Option<SignInPrompt>) {
+        let mut shared = lock(&self.shared);
+        let running = matches!(
+            *self.state.borrow(),
+            ConnectionState::Connecting | ConnectionState::Connected { .. }
+        );
+        if token.is_cancelled() || !running || shared.sign_in == prompt {
+            return;
+        }
+        shared.sign_in.clone_from(&prompt);
+        self.send_sign_in(&mut shared, prompt);
+    }
+
+    /// Takes the prompt away with the run it belonged to.
+    fn clear_sign_in(&self, shared: &mut MutexGuard<'_, Shared>) {
+        if shared.sign_in.take().is_some() {
+            self.send_sign_in(shared, None);
+        }
+    }
+
+    /// Takes the guard to show that `shared` is locked, so events go out in order.
+    fn send_sign_in(&self, _shared: &mut MutexGuard<'_, Shared>, prompt: Option<SignInPrompt>) {
+        // Sending fails only while nobody is subscribed, and they read the current prompt.
+        let _ = self.events.send(CoreEvent::ClusterSignIn {
+            id: self.id.clone(),
+            prompt,
         });
     }
 
@@ -302,6 +338,7 @@ impl ClusterHandle {
         }
         // Set with the state, so the request is there when the window hears of the failure.
         shared.held_exec = held_exec;
+        self.clear_sign_in(&mut shared);
         let state = match outcome {
             Ok(established) => {
                 shared.live = Some(Live {
@@ -342,6 +379,7 @@ impl ClusterHandle {
         shared.token.cancel();
         shared.live = None;
         shared.held_exec = None;
+        self.clear_sign_in(&mut shared);
         remove_kubeconfig(&self.kubeconfig_path);
         let message = sanitize_text(message);
         shared.push_log(LogLevel::Error, message.clone());
@@ -363,6 +401,7 @@ impl ClusterHandle {
         shared.token.cancel();
         shared.live = None;
         shared.held_exec = None;
+        self.clear_sign_in(&mut shared);
         // Inside the lock, so it cannot delete the file of an attempt begun after this.
         remove_kubeconfig(&self.kubeconfig_path);
         if *self.state.borrow() != ConnectionState::Disconnected {
@@ -424,6 +463,7 @@ async fn run_attempt(
                         &settings,
                         &timeouts,
                         route.as_ref(),
+                        sign_in_sink(&handle, &token),
                     ) => outcome,
                 },
             }
@@ -450,6 +490,18 @@ async fn run_attempt(
     }
 }
 
+/// Where the exec plugin of the attempt or connection of `token` shows its prompts. The
+/// plugin can outlive the handle, as part of a client that a task still holds.
+fn sign_in_sink(handle: &Arc<ClusterHandle>, token: &CancellationToken) -> PromptSink {
+    let handle = Arc::downgrade(handle);
+    let token = token.clone();
+    Arc::new(move |prompt| {
+        if let Some(handle) = handle.upgrade() {
+            handle.set_sign_in(&token, prompt);
+        }
+    })
+}
+
 /// Probes the tunnel when the cluster has one, then establishes (tunnels spec §5.7).
 async fn establish_routed(
     handle: &ClusterHandle,
@@ -458,6 +510,7 @@ async fn establish_routed(
     settings: &ClusterSettings,
     timeouts: &ConnectTimeouts,
     route: Option<&TunnelRoute>,
+    sign_in: PromptSink,
 ) -> Result<Established, Failure> {
     if let Some(route) = route {
         handle.log(LogLevel::Info, format!("opening tunnel {}", route.name()));
@@ -490,6 +543,7 @@ async fn establish_routed(
         timeouts,
         proxy.as_deref(),
         deadline,
+        sign_in,
     )
     .await?;
     Ok(Established {
@@ -604,6 +658,12 @@ impl ClusterManager {
     pub(crate) fn held_exec(&self, id: &ClusterId) -> Option<HeldExec> {
         self.handle(id)
             .and_then(|handle| lock(&handle.shared).held_exec.clone())
+    }
+
+    /// What the exec plugin of `id` asks the person to do, while it runs.
+    pub(crate) fn sign_in(&self, id: &ClusterId) -> Option<SignInPrompt> {
+        self.handle(id)
+            .and_then(|handle| lock(&handle.shared).sign_in.clone())
     }
 
     pub(crate) fn log(&self, id: &ClusterId) -> Vec<ConnectionLogEntry> {
