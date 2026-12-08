@@ -260,6 +260,26 @@ test("a connect that waits for permission offers to review it", async () => {
   await waitFor(() => expect(useExecConsent.getState().clusterId).toBe("id-x"));
 });
 
+test("an expired sign-in says to sign in again and reconnect", async () => {
+  const expired = {
+    status: "failed",
+    kind: "signInRequired",
+    message:
+      'auth plugin "aws" failed with status 255: Error when retrieving token from sso: Token has expired and refresh failed',
+  } as const;
+  const ipc = await show(expired);
+
+  expect(await screen.findByText("Sign-in needed")).toBeTruthy();
+  expect(screen.getByText(expired.message)).toBeTruthy();
+  expect(screen.getByTestId("cluster-sign-in-hint").textContent).toBe(
+    "The credential plugin failed, which usually means its sign-in expired. It does not run again until you reconnect. Sign in again with the tool that set up this kubeconfig, then reconnect.",
+  );
+  // Nothing runs the plugin again on its own.
+  expect(ipc.callsTo("cluster_connect")).toHaveLength(0);
+  fireEvent.click(screen.getByTestId("cluster-reconnect"));
+  await waitFor(() => expect(ipc.callsTo("cluster_connect")).toHaveLength(1));
+});
+
 test("a connect the tunnel failed offers the tunnel settings", async () => {
   const failed = {
     status: "failed",

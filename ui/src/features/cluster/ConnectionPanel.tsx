@@ -15,8 +15,13 @@ const HEADINGS: Record<FailureKind, string> = {
   configInvalid: "Kubeconfig problem",
   execNotAllowed: "Permission needed",
   tunnel: "Cannot open the tunnel",
+  signInRequired: "Sign-in needed",
   other: "Connection failed",
 };
+
+/** Under the plugin's own message, when its sign-in has to be renewed. */
+const SIGN_IN_HINT =
+  "The credential plugin failed, which usually means its sign-in expired. It does not run again until you reconnect. Sign in again with the tool that set up this kubeconfig, then reconnect.";
 
 /** Preferences, scrolled to the Tunnels list. */
 const TUNNEL_SETTINGS_PATH = `/preferences#${TUNNELS_ANCHOR}`;
@@ -104,6 +109,11 @@ export function ConnectionPanel(props: {
         <>
           <h3 className={styles.heading}>{HEADINGS[state.kind]}</h3>
           <p className={styles.message}>{state.message}</p>
+          {state.kind === "signInRequired" ? (
+            <p className={styles.message} data-testid="cluster-sign-in-hint">
+              {SIGN_IN_HINT}
+            </p>
+          ) : null}
         </>
       ) : null}
       {state.status === "disconnected" ? (

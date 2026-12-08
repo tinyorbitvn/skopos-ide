@@ -3,6 +3,7 @@
 mod connect;
 mod control_plane;
 mod distribution;
+mod exec_auth;
 mod exec_command;
 mod manager;
 mod raw;

@@ -307,7 +307,8 @@ async fn failing_exec_plugin_reports_the_command_and_its_stderr() {
     let state = core.cluster_connect(&id).await.unwrap();
 
     let (kind, message) = failure(&state);
-    assert_eq!(kind, FailureKind::Other);
+    // A plugin that runs and fails most often needs its sign-in renewed.
+    assert_eq!(kind, FailureKind::SignInRequired);
     assert!(message.contains("auth plugin \"sh\""), "{message}");
     assert!(message.contains("no-such-profile"), "{message}");
 }

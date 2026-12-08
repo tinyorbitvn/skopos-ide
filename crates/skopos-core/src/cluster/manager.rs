@@ -331,6 +331,33 @@ impl ClusterHandle {
         self.set_state(&mut shared, state);
     }
 
+    /// The exec plugin of the connection that `token` belongs to failed (`exec_auth`). Ends
+    /// that connection as a disconnect does, and asks the person to sign in again.
+    fn sign_in_required(&self, token: &CancellationToken, message: &str) {
+        let mut shared = lock(&self.shared);
+        // Disconnected since, or connected again: the connection is gone already.
+        if token.is_cancelled() {
+            return;
+        }
+        shared.token.cancel();
+        shared.live = None;
+        shared.held_exec = None;
+        remove_kubeconfig(&self.kubeconfig_path);
+        let message = sanitize_text(message);
+        shared.push_log(LogLevel::Error, message.clone());
+        shared.push_log(
+            LogLevel::Info,
+            "the auth plugin runs again when the cluster connects again".to_owned(),
+        );
+        self.set_state(
+            &mut shared,
+            ConnectionState::Failed {
+                kind: FailureKind::SignInRequired,
+                message,
+            },
+        );
+    }
+
     fn disconnect(&self) {
         let mut shared = lock(&self.shared);
         shared.token.cancel();
@@ -381,7 +408,7 @@ async fn run_attempt(
                 &entry,
                 allowed.as_deref(),
             ) {
-                // Before `establish`, where `kube` would run the program.
+                // Before `establish`, where the program runs.
                 Some(refused) => {
                     let failure = refused.failure();
                     held_exec = Some(refused);
@@ -407,7 +434,20 @@ async fn run_attempt(
             format!("reading the kubeconfig failed: {e}"),
         )),
     };
+    let exec_auth = outcome
+        .as_ref()
+        .ok()
+        .and_then(|established| established.exec_auth.clone());
     handle.finish_attempt(&token, outcome, held_exec);
+    if let Some(auth) = exec_auth {
+        let handle = handle.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = token.cancelled() => {}
+                message = auth.failure() => handle.sign_in_required(&token, &message),
+            }
+        });
+    }
 }
 
 /// Probes the tunnel when the cluster has one, then establishes (tunnels spec §5.7).

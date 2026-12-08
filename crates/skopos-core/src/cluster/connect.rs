@@ -10,12 +10,13 @@ use k8s_openapi::api::authorization::v1::{
 };
 use k8s_openapi::api::core::v1::{Namespace, Node};
 use kube::api::{ListParams, PostParams};
-use kube::client::AuthError;
+use kube::client::{AuthError, ClientBuilder};
 use kube::config::{KubeConfigOptions, Kubeconfig, KubeconfigError};
 use kube::{Api, Client, Config, Discovery};
 use tokio::time::{timeout, timeout_at, Instant};
 
 use super::distribution::detect_distribution;
+use super::exec_auth::{self, ExecAuth, ExecAuthLayer, TakeOver};
 use super::exec_command::exec_command;
 use super::manager::{ClusterHandle, LogLevel};
 use super::state::{ClusterInfo, FailureKind};
@@ -85,6 +86,9 @@ impl Failure {
 
 pub(crate) struct Established {
     pub(crate) client: Client,
+    /// The exec plugin the client runs for its tokens, if any. Once it fails, the manager
+    /// ends the connection.
+    pub(crate) exec_auth: Option<Arc<ExecAuth>>,
     pub(crate) discovery: Arc<Discovery>,
     pub(crate) info: ClusterInfo,
     /// The kubeconfig's server URL for the context.
@@ -255,8 +259,9 @@ impl Classifier {
     }
 
     fn classify_auth(&self, err: &AuthError) -> Failure {
+        // The plugin ran and failed. With an SSO-based plugin, its sign-in has expired.
         if matches!(err, AuthError::AuthExecRun { .. }) {
-            return Failure::new(FailureKind::Other, auth_error_text(err));
+            return Failure::new(FailureKind::SignInRequired, auth_error_text(err));
         }
         if let Some(detail) = exec_failure_detail(err) {
             let name = self.plugin_name();
@@ -318,7 +323,7 @@ pub(crate) async fn establish(
     };
     let limit = connect_limit(entry, timeouts);
 
-    let client = build_client(
+    let (client, exec_auth) = build_client(
         handle,
         kubeconfig,
         entry,
@@ -367,6 +372,7 @@ pub(crate) async fn establish(
     };
     Ok(Established {
         client,
+        exec_auth,
         discovery: Arc::new(discovery),
         info,
         server: entry.server.clone(),
@@ -383,7 +389,7 @@ async fn build_client(
     deadline: Instant,
     limit: Duration,
     proxy: Option<&str>,
-) -> Result<Client, Failure> {
+) -> Result<(Client, Option<Arc<ExecAuth>>), Failure> {
     let options = KubeConfigOptions {
         context: Some(entry.context_name.clone()),
         ..Default::default()
@@ -424,9 +430,28 @@ async fn build_client(
     // A 429 is an answer to show, such as an eviction a disruption budget refuses.
     // The default retry would hold the user's action for minutes.
     config.default_retry = false;
-    // Blocks for as long as an exec plugin runs, and cannot be stopped once started.
-    let build = tokio::task::spawn_blocking(move || Client::try_from(config));
-    timeout_at(deadline, build)
+    // `kube` would run an exec plugin three times to build the client, with a console window
+    // each time on Windows, and again for every request once it fails (`exec_auth`).
+    let take_over = timeout_at(deadline, exec_auth::take_over(&mut config, limit))
+        .await
+        .map_err(|_| timed_out(&classifier.plugin_name(), limit))?
+        .map_err(|e| classifier.classify_auth(&e))?;
+    let (exec_auth, valid_until) = match take_over {
+        TakeOver::NotUsed => (None, None),
+        TakeOver::Token(auth) => (Some(auth), None),
+        TakeOver::Certificate { valid_until } => (None, valid_until),
+    };
+    let layer = exec_auth.clone().map(ExecAuthLayer);
+    // Blocks for as long as an auth provider's command runs, and cannot be stopped once
+    // started.
+    let build = tokio::task::spawn_blocking(move || {
+        let builder = ClientBuilder::try_from(config)?.with_valid_until(valid_until);
+        Ok::<_, kube::Error>(match layer {
+            Some(layer) => builder.with_layer(&layer).build(),
+            None => builder.build(),
+        })
+    });
+    let client = timeout_at(deadline, build)
         .await
         .map_err(|_| {
             let what = match classifier.exec_command {
@@ -447,7 +472,8 @@ async fn build_client(
                 Failure::config(error_chain(&e))
             }
             _ => classifier.classify(&e),
-        })
+        })?;
+    Ok((client, exec_auth))
 }
 
 pub(super) async fn run_discovery(
