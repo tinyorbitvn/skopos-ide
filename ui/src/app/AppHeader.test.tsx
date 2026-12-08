@@ -276,6 +276,18 @@ test("a connected cluster whose plugin waits for a sign-in says so, and the badg
     expect(screen.queryByTestId("header-sign-in")).toBeNull(),
   );
   expect(screen.queryByTestId("cluster-sign-in-prompt")).toBeNull();
+
+  // The next prompt waits behind the badge again.
+  await emitEvent("cluster://sign-in", {
+    id: "c1",
+    prompt: {
+      lines: ["Open https://microsoft.com/devicelogin"],
+      url: null,
+      code: null,
+    },
+  });
+  expect(await screen.findByTestId("header-sign-in")).toBeTruthy();
+  expect(screen.queryByTestId("cluster-sign-in-prompt")).toBeNull();
 });
 
 test("a disconnected cluster never asks for its sign-in prompt", async () => {

@@ -572,7 +572,11 @@ struct DeviceSetup {
 }
 
 async fn core_with_device_plugin() -> DeviceSetup {
-    let fake = FakeKube::start(FakeKubeConfig::default()).await.unwrap();
+    core_with_device_plugin_on(FakeKubeConfig::default()).await
+}
+
+async fn core_with_device_plugin_on(config: FakeKubeConfig) -> DeviceSetup {
+    let fake = FakeKube::start(config).await.unwrap();
     let root = tempfile::tempdir().unwrap();
     let plugin = DevicePlugin::new(root.path());
     let (core, id) = core_for_user(&root, &fake, &plugin.user()).await;
@@ -656,18 +660,24 @@ async fn a_device_code_shows_while_connecting_and_a_second_connect_waits_for_the
     assert_eq!(sign_in_events(&mut events), [true, false]);
 }
 
+/// The connect limit in the tests below: room for the plugin to show its prompt on a busy
+/// machine, short enough to run past.
+const SHORT_LIMIT: Duration = Duration::from_secs(2);
+
 #[tokio::test]
 async fn a_plugin_that_shows_a_prompt_may_run_past_the_connect_limit() {
     let s = core_with_device_plugin().await;
     s.core.set_connect_timeouts_for_test(ConnectTimeouts {
-        version_exec: Duration::from_millis(300),
+        version_exec: SHORT_LIMIT,
         sign_in: Duration::from_secs(20),
         ..ConnectTimeouts::default()
     });
+    let started = Instant::now();
 
     let connecting = s.connect();
     s.prompt().await;
-    tokio::time::sleep(Duration::from_millis(900)).await;
+    let past = started + SHORT_LIMIT + Duration::from_secs(1);
+    tokio::time::sleep(past.saturating_duration_since(Instant::now())).await;
     assert_eq!(s.core.cluster_state(&s.id), ConnectionState::Connecting);
     s.plugin.sign_in();
 
@@ -680,22 +690,47 @@ async fn a_plugin_that_shows_a_prompt_may_run_past_the_connect_limit() {
 }
 
 #[tokio::test]
+async fn a_sign_in_late_in_the_connect_limit_leaves_the_server_its_own_time() {
+    let s = core_with_device_plugin_on(FakeKubeConfig {
+        version_delay: Duration::from_millis(1500),
+        ..FakeKubeConfig::default()
+    })
+    .await;
+    s.core.set_connect_timeouts_for_test(ConnectTimeouts {
+        version_exec: Duration::from_secs(3),
+        sign_in: Duration::from_secs(20),
+        ..ConnectTimeouts::default()
+    });
+    let started = Instant::now();
+
+    let connecting = s.connect();
+    s.prompt().await;
+    // Less than the `GET /version` delay is left of the connect limit.
+    let late = started + Duration::from_millis(2200);
+    tokio::time::sleep(late.saturating_duration_since(Instant::now())).await;
+    s.plugin.sign_in();
+
+    let state = connecting.await.unwrap();
+    assert!(
+        matches!(state, ConnectionState::Connected { .. }),
+        "{state:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_prompt_nobody_answers_ends_at_the_sign_in_limit() {
     let s = core_with_device_plugin().await;
+    let sign_in = SHORT_LIMIT + Duration::from_secs(1);
     s.core.set_connect_timeouts_for_test(ConnectTimeouts {
-        version_exec: Duration::from_millis(200),
-        sign_in: Duration::from_secs(1),
+        version_exec: SHORT_LIMIT,
+        sign_in,
         ..ConnectTimeouts::default()
     });
     let started = Instant::now();
 
     let state = s.connect().await.unwrap();
 
-    assert!(
-        started.elapsed() >= Duration::from_secs(1),
-        "{:?}",
-        started.elapsed()
-    );
+    assert!(started.elapsed() >= sign_in, "{:?}", started.elapsed());
     let (kind, message) = failure(&state);
     assert_eq!(kind, FailureKind::SignInRequired, "{message}");
     assert!(message.contains("timed out"), "{message}");

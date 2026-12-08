@@ -35,6 +35,7 @@ export function useSignInPrompt(id: string): SignInPrompt | null {
     // An event is newer than any answer still on its way.
     let heard = false;
     let stop: (() => void) | null = null;
+    // Listening first, so that a prompt shown while the answer is on its way is not lost.
     void events
       .onClusterSignIn((change) => {
         if (!alive || change.id !== id) return;
@@ -42,15 +43,18 @@ export function useSignInPrompt(id: string): SignInPrompt | null {
         setPrompt(change.prompt);
       })
       .then((unlisten) => {
-        if (alive) stop = unlisten;
-        else unlisten();
+        if (!alive) {
+          unlisten();
+          return;
+        }
+        stop = unlisten;
+        api
+          .clusterSignIn(id)
+          .then((current) => {
+            if (alive && !heard) setPrompt(current);
+          })
+          .catch(() => {});
       });
-    api
-      .clusterSignIn(id)
-      .then((current) => {
-        if (alive && !heard) setPrompt(current);
-      })
-      .catch(() => {});
     return () => {
       alive = false;
       stop?.();

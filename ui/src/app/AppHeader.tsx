@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Badge, Button, Dialog, IconButton } from "../design";
 import {
   ArrowLeft,
@@ -60,6 +60,10 @@ function ConnectedActions({ id }: { id: string }) {
 function SignInBadge({ id }: { id: string }) {
   const prompt = useSignInPrompt(id);
   const [open, setOpen] = useState(false);
+  const waiting = prompt !== null;
+  useEffect(() => {
+    if (!waiting) setOpen(false);
+  }, [waiting]);
   if (prompt === null) return null;
   return (
     <>

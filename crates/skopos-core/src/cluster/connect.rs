@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,6 +20,7 @@ use super::distribution::detect_distribution;
 use super::exec_auth::{self, ExecAuth, ExecAuthLayer, Limits, PromptSink, RunError, TakeOver};
 use super::exec_command::exec_command;
 use super::manager::{ClusterHandle, LogLevel};
+use super::sign_in::SignInPrompt;
 use super::state::{ClusterInfo, FailureKind};
 use crate::error::{
     auth_error_text, error_chain, find_auth_error, friendly_transport_message, sanitize_text,
@@ -388,7 +390,7 @@ pub(crate) async fn establish(
     })
 }
 
-/// Moves `deadline` on when the person signed in through a prompt, because the time that
+/// Moves `deadline` on when the plugin showed a sign-in prompt, because the time the person
 /// took is theirs, not the server's.
 #[allow(clippy::too_many_arguments)]
 async fn build_client(
@@ -454,6 +456,16 @@ async fn build_client(
         run: timeouts.version_exec,
         sign_in: timeouts.sign_in,
     };
+    let prompted = Arc::new(AtomicBool::new(false));
+    let sign_in: PromptSink = {
+        let prompted = prompted.clone();
+        Arc::new(move |prompt: Option<SignInPrompt>| {
+            if prompt.is_some() {
+                prompted.store(true, Ordering::Relaxed);
+            }
+            sign_in(prompt);
+        })
+    };
     let take_over = exec_auth::take_over(&mut config, first, later, sign_in)
         .await
         .map_err(|e| match e {
@@ -472,7 +484,7 @@ async fn build_client(
             ),
             RunError::Auth(e) => classifier.classify_auth(&e),
         })?;
-    if started.elapsed() > first.run {
+    if prompted.load(Ordering::Relaxed) {
         *deadline = Instant::now() + limit;
     }
     let (exec_auth, valid_until) = match take_over {
