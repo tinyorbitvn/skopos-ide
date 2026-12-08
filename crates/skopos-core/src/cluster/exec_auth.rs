@@ -7,10 +7,11 @@
 //! expires, windows flash for as long as the tables retry.
 //!
 //! Here the plugin runs with no window (`process::configure_auth_plugin`), once to build the
-//! client and then once per token, and requests that wait for a token share one run. After a
-//! run fails, the plugin does not run again for that connection. Requests fail at once, and
-//! the manager ends the connection with `FailureKind::SignInRequired` until the user connects
-//! again.
+//! client and then once per token. A refresh runs as a task of its own, which every request
+//! that needs the new token waits for, so a request that stops waiting does not stop the run
+//! or start another one. After a run fails, the plugin does not run again for that
+//! connection. Requests fail at once, and the manager ends the connection with
+//! `FailureKind::SignInRequired` until the user connects again.
 //!
 //! The plugin gets what `kube` gives it: the arguments, the `env` entries,
 //! `KUBERNETES_EXEC_INFO`, and the environment without `drop_env`. Only stdin and stderr
@@ -20,7 +21,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::process::{ExitStatus, Output};
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -34,6 +35,7 @@ use kube::Config;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 use tokio::sync::{watch, Mutex};
+use tokio::task::AbortHandle;
 
 use crate::error::auth_error_text;
 use crate::process::configure_auth_plugin;
@@ -96,9 +98,9 @@ pub(crate) enum Credential {
     None,
 }
 
-/// Runs the plugin once. Errors are `kube`'s own, which `error.rs` knows how to word
-/// without quoting what the plugin printed on stdout.
-async fn run_plugin(exec: &ExecConfig, limit: Duration) -> Result<Credential, AuthError> {
+/// Runs the plugin once, for at most `limit` when there is one. Errors are `kube`'s own,
+/// which `error.rs` knows how to word without quoting what the plugin printed on stdout.
+async fn run_plugin(exec: &ExecConfig, limit: Option<Duration>) -> Result<Credential, AuthError> {
     let program = exec.command.as_deref().ok_or(AuthError::MissingCommand)?;
     let cluster = if exec.provide_cluster_info {
         Some(
@@ -132,15 +134,18 @@ async fn run_plugin(exec: &ExecConfig, limit: Duration) -> Result<Credential, Au
     }
     configure_auth_plugin(&mut command);
 
-    let mut output = match tokio::time::timeout(limit, command.output()).await {
-        Ok(output) => output.map_err(AuthError::AuthExecStart)?,
-        Err(_) => {
-            return Err(AuthError::AuthExec(format!(
-                "the plugin did not finish within {} s",
-                limit.as_secs()
-            )))
-        }
+    let output = match limit {
+        Some(limit) => tokio::time::timeout(limit, command.output())
+            .await
+            .map_err(|_| {
+                AuthError::AuthExec(format!(
+                    "the plugin did not finish within {} s",
+                    limit.as_secs()
+                ))
+            })?,
+        None => command.output().await,
     };
+    let mut output = output.map_err(AuthError::AuthExecStart)?;
     if !output.status.success() {
         // A plugin can print a credential before it fails, and nothing reads it here.
         output.stdout.clear();
@@ -201,16 +206,17 @@ pub(crate) enum TakeOver {
 }
 
 /// Takes the exec plugin out of `config`, so that `kube` never runs it, and runs it once.
+/// The caller bounds that run with the connect deadline; each later run gets `limit`.
 pub(crate) async fn take_over(config: &mut Config, limit: Duration) -> Result<TakeOver, AuthError> {
     let Some(exec) = take_plugin(&mut config.auth_info) else {
         return Ok(TakeOver::NotUsed);
     };
-    Ok(match run_plugin(&exec, limit).await? {
+    Ok(match run_plugin(&exec, None).await? {
         Credential::Token { token, expires } => {
             let exec = Arc::new(exec);
             let runner: Runner = Box::new(move || {
                 let exec = exec.clone();
-                Box::pin(async move { run_plugin(&exec, limit).await })
+                Box::pin(async move { run_plugin(&exec, Some(limit)).await })
             });
             TakeOver::Token(Arc::new(ExecAuth::new(runner, token, expires)))
         }
@@ -289,13 +295,16 @@ struct TokenState {
     token: Secret,
     expires: Option<Timestamp>,
     failure: Option<Remembered>,
+    /// The refresh in progress, which requests wait for instead of starting another.
+    running: Option<AbortHandle>,
 }
 
 /// The plugin's current token, and how to ask for the next one.
 pub(crate) struct ExecAuth {
     run: Runner,
-    /// Held during a run, so that the requests waiting for a token share that run.
-    state: Mutex<TokenState>,
+    state: std::sync::Mutex<TokenState>,
+    /// Counts the refreshes that ended, for the requests that wait for one.
+    finished: watch::Sender<u64>,
     /// What stopped the plugin, worded for people.
     failed: watch::Sender<Option<String>>,
 }
@@ -304,42 +313,88 @@ impl ExecAuth {
     fn new(run: Runner, token: Secret, expires: Option<Timestamp>) -> Self {
         Self {
             run,
-            state: Mutex::new(TokenState {
+            state: std::sync::Mutex::new(TokenState {
                 token,
                 expires,
                 failure: None,
+                running: None,
             }),
+            finished: watch::Sender::new(0),
             failed: watch::Sender::new(None),
         }
     }
 
-    /// The `Authorization` header, after a run of the plugin when the token is about to
-    /// expire. After a failed run, the same failure without running the plugin again.
-    async fn header(&self) -> Result<HeaderValue, AuthError> {
-        let mut state = self.state.lock().await;
-        if let Some(failure) = &state.failure {
-            return Err(failure.error());
-        }
-        let expiring = state
-            .expires
-            .is_some_and(|expires| Timestamp::now() + REFRESH_AHEAD >= expires);
-        if expiring {
-            match (self.run)().await {
-                Ok(Credential::Token { token, expires }) => {
-                    state.token = token;
-                    state.expires = expires;
-                }
-                Ok(_) => return Err(self.fail(&mut state, AuthError::UnrefreshableTokenResponse)),
-                Err(err) => return Err(self.fail(&mut state, err)),
-            }
-        }
-        bearer(&state.token)
+    fn lock(&self) -> MutexGuard<'_, TokenState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn fail(&self, state: &mut TokenState, err: AuthError) -> AuthError {
-        state.failure = Some(Remembered::of(&err));
-        self.failed.send_replace(Some(auth_error_text(&err)));
-        err
+    /// The `Authorization` header. When the token is about to expire, after the refresh that
+    /// is running, or one started for it. After a failed run, the same failure without
+    /// running the plugin again.
+    async fn header(self: &Arc<Self>) -> Result<HeaderValue, AuthError> {
+        let mut finished = {
+            let mut state = self.lock();
+            if let Some(failure) = &state.failure {
+                return Err(failure.error());
+            }
+            let expiring = state
+                .expires
+                .is_some_and(|expires| Timestamp::now() + REFRESH_AHEAD >= expires);
+            if !expiring {
+                return bearer(&state.token);
+            }
+            if state.running.is_none() {
+                let auth = Arc::clone(self);
+                let refresh = tokio::spawn(async move {
+                    let result = (auth.run)().await;
+                    auth.finish(result);
+                });
+                state.running = Some(refresh.abort_handle());
+            }
+            // Under the lock, so the refresh cannot end unseen.
+            self.finished.subscribe()
+        };
+        // `self` holds the sender, so this ends when the refresh does.
+        let _ = finished.changed().await;
+        // The token the refresh gave, even if it expires soon too: asking again here would
+        // run the plugin over and over for this one request.
+        let state = self.lock();
+        match &state.failure {
+            Some(failure) => Err(failure.error()),
+            None => bearer(&state.token),
+        }
+    }
+
+    fn finish(&self, result: Result<Credential, AuthError>) {
+        let mut state = self.lock();
+        state.running = None;
+        match result {
+            Ok(Credential::Token { token, expires }) => {
+                state.token = token;
+                state.expires = expires;
+            }
+            Ok(_) => self.fail(&mut state, &AuthError::UnrefreshableTokenResponse),
+            Err(err) => self.fail(&mut state, &err),
+        }
+        self.finished.send_modify(|count| *count += 1);
+    }
+
+    fn fail(&self, state: &mut TokenState, err: &AuthError) {
+        state.failure = Some(Remembered::of(err));
+        self.failed.send_replace(Some(auth_error_text(err)));
+    }
+
+    /// The connection ended: stops a refresh in progress, and the plugin never runs again
+    /// for a copy of the client that is still in use.
+    pub(crate) fn stop(&self) {
+        let mut state = self.lock();
+        if let Some(refresh) = state.running.take() {
+            refresh.abort();
+        }
+        if state.failure.is_none() {
+            state.failure = Some(Remembered::Other("the cluster disconnected".to_owned()));
+        }
+        self.finished.send_modify(|count| *count += 1);
     }
 
     /// Waits until a run fails, and says why.
@@ -442,23 +497,25 @@ mod tests {
         })
     }
 
+    /// Exit status 255, as `aws` ends with.
     #[cfg(unix)]
-    fn exit_status(code: i32) -> ExitStatus {
+    fn status_255() -> ExitStatus {
         use std::os::unix::process::ExitStatusExt;
-        ExitStatus::from_raw(code << 8)
+        ExitStatus::from_raw(255 << 8)
     }
 
+    /// Exit status 255, as `aws` ends with.
     #[cfg(windows)]
-    fn exit_status(code: i32) -> ExitStatus {
+    fn status_255() -> ExitStatus {
         use std::os::windows::process::ExitStatusExt;
-        ExitStatus::from_raw(code as u32)
+        ExitStatus::from_raw(255)
     }
 
     fn expired_sso() -> Result<Credential, AuthError> {
         Err(AuthError::AuthExecRun {
             cmd: "\"/usr/local/bin/aws\"".to_owned(),
             out: Box::new(Output {
-                status: exit_status(255),
+                status: status_255(),
                 stdout: Vec::new(),
                 stderr: b"Error when retrieving token from sso: Token has expired".to_vec(),
             }),
@@ -519,6 +576,66 @@ mod tests {
         for header in headers {
             assert_eq!(header.unwrap(), "Bearer fresh");
         }
+    }
+
+    #[tokio::test]
+    async fn a_request_that_stops_waiting_leaves_the_run_to_the_next_one() {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let auth = auth(
+            counting(&runs, Duration::from_millis(200), fresh),
+            expired(),
+        );
+
+        let lapsed = tokio::time::timeout(Duration::from_millis(20), auth.header()).await;
+        let header = auth.header().await.unwrap();
+
+        assert!(lapsed.is_err(), "the run took 200 ms");
+        assert_eq!(header, "Bearer fresh");
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_token_that_comes_back_about_to_expire_is_used_once_per_request() {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let auth = auth(
+            counting(&runs, Duration::ZERO, || {
+                Ok(Credential::Token {
+                    token: Secret::new("short"),
+                    expires: Some(Timestamp::now() + SignedDuration::from_secs(5)),
+                })
+            }),
+            expired(),
+        );
+
+        let header = auth.header().await.unwrap();
+
+        assert_eq!(header, "Bearer short");
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn stopping_ends_the_run_and_the_requests_that_wait_for_it() {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let auth = auth(counting(&runs, Duration::from_secs(60), fresh), expired());
+        let waiting = {
+            let auth = auth.clone();
+            tokio::spawn(async move { auth.header().await })
+        };
+        while runs.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+
+        auth.stop();
+
+        let waited = tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .expect("the waiting request was not let go")
+            .unwrap();
+        assert!(waited.is_err());
+        assert!(auth.header().await.is_err());
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        // A stop is not a failure of the plugin, so the cluster is not told to sign in.
+        assert!(auth.failed.borrow().is_none());
     }
 
     #[tokio::test]

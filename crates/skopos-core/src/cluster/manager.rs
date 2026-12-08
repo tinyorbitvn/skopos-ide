@@ -443,7 +443,7 @@ async fn run_attempt(
         let handle = handle.clone();
         tokio::spawn(async move {
             tokio::select! {
-                () = token.cancelled() => {}
+                () = token.cancelled() => auth.stop(),
                 message = auth.failure() => handle.sign_in_required(&token, &message),
             }
         });
