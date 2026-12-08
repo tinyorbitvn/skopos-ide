@@ -1,5 +1,6 @@
 use skopos_core::cluster::{
     ConnectionLogEntry, ConnectionState, ControlPlane, ExecRequest, ExecRequestDetails,
+    SignInPrompt,
 };
 use skopos_core::error::IpcError;
 use skopos_core::kubeconfig::ClusterId;
@@ -68,6 +69,15 @@ pub async fn cluster_control_plane(
     id: ClusterId,
 ) -> Result<ControlPlane, IpcError> {
     state.core.cluster_control_plane(&id).await
+}
+
+/// What the cluster's exec plugin asks the person to do while it runs.
+#[tauri::command]
+pub async fn cluster_sign_in(
+    state: State<'_, AppState>,
+    id: ClusterId,
+) -> Result<Option<SignInPrompt>, IpcError> {
+    Ok(state.core.cluster_sign_in(&id))
 }
 
 #[tauri::command]

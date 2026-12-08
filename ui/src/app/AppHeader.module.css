@@ -81,3 +81,18 @@
   color: var(--text-secondary);
   font: var(--type-mono);
 }
+
+/* `Waiting for sign-in` opens the credential plugin's prompt. */
+.badgeButton {
+  display: inline-flex;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: none;
+  cursor: pointer;
+}
+
+.badgeButton:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}

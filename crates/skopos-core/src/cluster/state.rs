@@ -24,6 +24,9 @@ pub enum FailureKind {
     ExecNotAllowed,
     /// The cluster's tunnel could not reach the API server (tunnels spec §5.7).
     Tunnel,
+    /// The kubeconfig's exec plugin ran and failed, as one does once its sign-in, such as an
+    /// SSO session, has expired. It is not run again until the user connects again.
+    SignInRequired,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]

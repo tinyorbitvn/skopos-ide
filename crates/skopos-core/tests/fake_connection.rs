@@ -307,7 +307,8 @@ async fn failing_exec_plugin_reports_the_command_and_its_stderr() {
     let state = core.cluster_connect(&id).await.unwrap();
 
     let (kind, message) = failure(&state);
-    assert_eq!(kind, FailureKind::Other);
+    // A plugin that runs and fails most often needs its sign-in renewed.
+    assert_eq!(kind, FailureKind::SignInRequired);
     assert!(message.contains("auth plugin \"sh\""), "{message}");
     assert!(message.contains("no-such-profile"), "{message}");
 }
@@ -374,11 +375,10 @@ async fn exec_plugin_printing_garbage_does_not_leak_it() {
     assert!(!log_json.contains("S3CRET-STDOUT"), "{log_json}");
 }
 
-/// `kube` runs the plugin while building the client, before any request.
+/// The plugin runs while the client is built, before any request.
 #[cfg(unix)]
 #[tokio::test]
 async fn hanging_exec_plugin_times_out_and_names_the_command() {
-    // Short, because dropping the test's runtime waits for the blocking call.
     let text = config_text(
         "http://127.0.0.1:9",
         &exec_user("/bin/sh", &["-c", "sleep 2"]),

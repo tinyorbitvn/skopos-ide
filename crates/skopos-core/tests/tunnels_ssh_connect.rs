@@ -262,6 +262,7 @@ async fn a_connect_waits_for_the_prompt_beyond_the_connect_limit() {
     s.core.set_connect_timeouts_for_test(ConnectTimeouts {
         version: Duration::from_secs(1),
         version_exec: Duration::from_secs(1),
+        ..ConnectTimeouts::default()
     });
     let (core, cluster) = (s.core.clone(), s.cluster.clone());
     let connecting = tokio::spawn(async move { core.cluster_connect(&cluster).await.unwrap() });

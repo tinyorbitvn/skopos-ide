@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::Value;
 use skopos_core::app_core::{AppCore, CoreEvent};
-use skopos_core::cluster::ConnectionState;
+use skopos_core::cluster::{ConnectionState, SignInPrompt};
 use skopos_core::kubeconfig::{ClusterId, SyncWarning};
 use skopos_core::portforward::PortForward;
 use skopos_core::updates::UpdateState;
@@ -17,6 +17,7 @@ const CATALOG_CHANGED: &str = "catalog://changed";
 const CATALOG_FOLDERS_CHANGED: &str = "catalog://folders-changed";
 const TUNNELS_CHANGED: &str = "tunnels://changed";
 const CLUSTER_STATE: &str = "cluster://state";
+const CLUSTER_SIGN_IN: &str = "cluster://sign-in";
 const KUBECONFIG_WARNINGS: &str = "kubeconfig://warnings";
 const STORE_WARNING: &str = "store://warning";
 const PORTFORWARD_CHANGED: &str = "portforward://changed";
@@ -34,6 +35,12 @@ struct ClusterStatePayload {
     state: ConnectionState,
 }
 
+#[derive(Clone, Serialize)]
+struct ClusterSignInPayload {
+    id: ClusterId,
+    prompt: Option<SignInPrompt>,
+}
+
 /// Where a core event goes: its Tauri name, the windows that get it and its payload.
 /// Shared state reaches every window; a layout reaches only its own window (P36).
 fn route(event: CoreEvent) -> serde_json::Result<(&'static str, EventTarget, Value)> {
@@ -43,6 +50,10 @@ fn route(event: CoreEvent) -> serde_json::Result<(&'static str, EventTarget, Val
         CoreEvent::ClusterState { id, state } => to_all(
             CLUSTER_STATE,
             serde_json::to_value(ClusterStatePayload { id, state })?,
+        ),
+        CoreEvent::ClusterSignIn { id, prompt } => to_all(
+            CLUSTER_SIGN_IN,
+            serde_json::to_value(ClusterSignInPayload { id, prompt })?,
         ),
         CoreEvent::KubeconfigWarnings { warnings } => {
             to_all(KUBECONFIG_WARNINGS, serde_json::to_value(warnings)?)

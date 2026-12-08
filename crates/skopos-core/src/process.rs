@@ -406,6 +406,17 @@ pub(crate) fn configure_agent(command: &mut Command) {
     configure_platform(command);
 }
 
+/// A kubeconfig's exec credential plugin (`cluster/exec_auth.rs`): nothing on stdin, both
+/// outputs read, and on Windows no console window.
+pub(crate) fn configure_auth_plugin(command: &mut Command) {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    configure_platform(command);
+}
+
 #[cfg(unix)]
 fn configure_platform(command: &mut Command) {
     // Its own process group, which a stop then signals as a whole.

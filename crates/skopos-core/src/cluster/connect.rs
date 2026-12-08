@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,14 +11,16 @@ use k8s_openapi::api::authorization::v1::{
 };
 use k8s_openapi::api::core::v1::{Namespace, Node};
 use kube::api::{ListParams, PostParams};
-use kube::client::AuthError;
+use kube::client::{AuthError, ClientBuilder};
 use kube::config::{KubeConfigOptions, Kubeconfig, KubeconfigError};
 use kube::{Api, Client, Config, Discovery};
 use tokio::time::{timeout, timeout_at, Instant};
 
 use super::distribution::detect_distribution;
+use super::exec_auth::{self, ExecAuth, ExecAuthLayer, Limits, PromptSink, RunError, TakeOver};
 use super::exec_command::exec_command;
 use super::manager::{ClusterHandle, LogLevel};
+use super::sign_in::SignInPrompt;
 use super::state::{ClusterInfo, FailureKind};
 use crate::error::{
     auth_error_text, error_chain, find_auth_error, friendly_transport_message, sanitize_text,
@@ -38,6 +41,9 @@ pub struct ConnectTimeouts {
     pub version: Duration,
     /// Plugins can prompt in a browser.
     pub version_exec: Duration,
+    /// For an exec plugin run that shows a sign-in prompt, such as a device code, which
+    /// waits for the person (`exec_auth`).
+    pub sign_in: Duration,
 }
 
 impl Default for ConnectTimeouts {
@@ -45,6 +51,7 @@ impl Default for ConnectTimeouts {
         Self {
             version: Duration::from_secs(15),
             version_exec: Duration::from_secs(120),
+            sign_in: Duration::from_secs(15 * 60),
         }
     }
 }
@@ -85,6 +92,9 @@ impl Failure {
 
 pub(crate) struct Established {
     pub(crate) client: Client,
+    /// The exec plugin the client runs for its tokens, if any. Once it fails, the manager
+    /// ends the connection.
+    pub(crate) exec_auth: Option<Arc<ExecAuth>>,
     pub(crate) discovery: Arc<Discovery>,
     pub(crate) info: ClusterInfo,
     /// The kubeconfig's server URL for the context.
@@ -255,8 +265,9 @@ impl Classifier {
     }
 
     fn classify_auth(&self, err: &AuthError) -> Failure {
+        // The plugin ran and failed. With an SSO-based plugin, its sign-in has expired.
         if matches!(err, AuthError::AuthExecRun { .. }) {
-            return Failure::new(FailureKind::Other, auth_error_text(err));
+            return Failure::new(FailureKind::SignInRequired, auth_error_text(err));
         }
         if let Some(detail) = exec_failure_detail(err) {
             let name = self.plugin_name();
@@ -303,7 +314,9 @@ pub(crate) fn connect_limit(entry: &ContextEntry, timeouts: &ConnectTimeouts) ->
 }
 
 /// Everything after `prepare_kubeconfig`. `deadline` is the connect deadline, set before the
-/// tunnel probe. The caller races this against cancellation.
+/// tunnel probe. An exec plugin's sign-in prompt goes to `sign_in`. The caller races this
+/// against cancellation.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn establish(
     handle: &ClusterHandle,
     kubeconfig: Kubeconfig,
@@ -311,21 +324,23 @@ pub(crate) async fn establish(
     settings: &ClusterSettings,
     timeouts: &ConnectTimeouts,
     proxy: Option<&str>,
-    deadline: Instant,
+    mut deadline: Instant,
+    sign_in: PromptSink,
 ) -> Result<Established, Failure> {
     let classifier = Classifier {
         exec_command: exec_command(&kubeconfig).map(|command| command.command),
     };
     let limit = connect_limit(entry, timeouts);
 
-    let client = build_client(
+    let (client, exec_auth) = build_client(
         handle,
         kubeconfig,
         entry,
         &classifier,
-        deadline,
-        limit,
+        &mut deadline,
+        timeouts,
         proxy,
+        sign_in,
     )
     .await?;
 
@@ -367,6 +382,7 @@ pub(crate) async fn establish(
     };
     Ok(Established {
         client,
+        exec_auth,
         discovery: Arc::new(discovery),
         info,
         server: entry.server.clone(),
@@ -374,16 +390,20 @@ pub(crate) async fn establish(
     })
 }
 
+/// Moves `deadline` on when the plugin showed a sign-in prompt, because the time the person
+/// took is theirs, not the server's.
 #[allow(clippy::too_many_arguments)]
 async fn build_client(
     handle: &ClusterHandle,
     kubeconfig: Kubeconfig,
     entry: &ContextEntry,
     classifier: &Classifier,
-    deadline: Instant,
-    limit: Duration,
+    deadline: &mut Instant,
+    timeouts: &ConnectTimeouts,
     proxy: Option<&str>,
-) -> Result<Client, Failure> {
+    sign_in: PromptSink,
+) -> Result<(Client, Option<Arc<ExecAuth>>), Failure> {
+    let limit = connect_limit(entry, timeouts);
     let options = KubeConfigOptions {
         context: Some(entry.context_name.clone()),
         ..Default::default()
@@ -424,9 +444,65 @@ async fn build_client(
     // A 429 is an answer to show, such as an eviction a disruption budget refuses.
     // The default retry would hold the user's action for minutes.
     config.default_retry = false;
-    // Blocks for as long as an exec plugin runs, and cannot be stopped once started.
-    let build = tokio::task::spawn_blocking(move || Client::try_from(config));
-    timeout_at(deadline, build)
+    // `kube` would run an exec plugin three times to build the client, with a console window
+    // each time on Windows, and again for every request once it fails (`exec_auth`). The run
+    // keeps its own time, because a sign-in prompt gives it longer.
+    let started = Instant::now();
+    let first = Limits {
+        run: deadline.saturating_duration_since(started),
+        sign_in: timeouts.sign_in,
+    };
+    let later = Limits {
+        run: timeouts.version_exec,
+        sign_in: timeouts.sign_in,
+    };
+    let prompted = Arc::new(AtomicBool::new(false));
+    let sign_in: PromptSink = {
+        let prompted = prompted.clone();
+        Arc::new(move |prompt: Option<SignInPrompt>| {
+            if prompt.is_some() {
+                prompted.store(true, Ordering::Relaxed);
+            }
+            sign_in(prompt);
+        })
+    };
+    let take_over = exec_auth::take_over(&mut config, first, later, sign_in)
+        .await
+        .map_err(|e| match e {
+            RunError::TimedOut {
+                prompted: false, ..
+            } => timed_out(&classifier.plugin_name(), limit),
+            RunError::TimedOut {
+                after,
+                prompted: true,
+            } => Failure::new(
+                FailureKind::SignInRequired,
+                format!(
+                    "{} timed out after {after:?} waiting for the sign-in",
+                    classifier.plugin_name()
+                ),
+            ),
+            RunError::Auth(e) => classifier.classify_auth(&e),
+        })?;
+    if prompted.load(Ordering::Relaxed) {
+        *deadline = Instant::now() + limit;
+    }
+    let (exec_auth, valid_until) = match take_over {
+        TakeOver::NotUsed => (None, None),
+        TakeOver::Token(auth) => (Some(auth), None),
+        TakeOver::Certificate { valid_until } => (None, valid_until),
+    };
+    let layer = exec_auth.clone().map(ExecAuthLayer);
+    // Blocks for as long as an auth provider's command runs, and cannot be stopped once
+    // started.
+    let build = tokio::task::spawn_blocking(move || {
+        let builder = ClientBuilder::try_from(config)?.with_valid_until(valid_until);
+        Ok::<_, kube::Error>(match layer {
+            Some(layer) => builder.with_layer(&layer).build(),
+            None => builder.build(),
+        })
+    });
+    let client = timeout_at(*deadline, build)
         .await
         .map_err(|_| {
             let what = match classifier.exec_command {
@@ -447,7 +523,8 @@ async fn build_client(
                 Failure::config(error_chain(&e))
             }
             _ => classifier.classify(&e),
-        })
+        })?;
+    Ok((client, exec_auth))
 }
 
 pub(super) async fn run_discovery(

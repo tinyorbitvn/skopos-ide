@@ -3,9 +3,11 @@
 mod connect;
 mod control_plane;
 mod distribution;
+mod exec_auth;
 mod exec_command;
 mod manager;
 mod raw;
+mod sign_in;
 mod state;
 
 pub use connect::ConnectTimeouts;
@@ -19,4 +21,5 @@ pub use exec_command::{ExecCommandKind, ExecEnvVar, ExecRequest, ExecRequestDeta
 pub(crate) use manager::{ClusterManager, HeldExec};
 pub use manager::{ConnectionLogEntry, LogLevel};
 pub(crate) use raw::get_raw;
+pub use sign_in::SignInPrompt;
 pub use state::{ClusterInfo, ConnectionState, FailureKind};

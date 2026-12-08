@@ -75,6 +75,7 @@ import type { SavedKubeconfig } from "./generated/SavedKubeconfig";
 import type { SecretChange } from "./generated/SecretChange";
 import type { SecretValue } from "./generated/SecretValue";
 import type { SessionEvent } from "./generated/SessionEvent";
+import type { SignInPrompt } from "./generated/SignInPrompt";
 import type { SshHostSuggestions } from "./generated/SshHostSuggestions";
 import type { StoredChat } from "./generated/StoredChat";
 import type { SubjectRef } from "./generated/SubjectRef";
@@ -141,6 +142,9 @@ export const api = {
   clusterControlPlane: (id: string) =>
     call<ControlPlane>("cluster_control_plane", { id }),
   clusterLog: (id: string) => call<ConnectionLogEntry[]>("cluster_log", { id }),
+  /** What the cluster's credential plugin asks the person to do while it runs. */
+  clusterSignIn: (id: string) =>
+    call<SignInPrompt | null>("cluster_sign_in", { id }),
   clusterSettingsGet: (id: string) =>
     call<ClusterSettings>("cluster_settings_get", { id }),
   clusterSettingsSet: (id: string, settings: ClusterSettings) =>

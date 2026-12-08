@@ -18,6 +18,10 @@ export function clusterStatus(state: ConnectionState): {
   if (state.status === "failed" && state.kind === "execNotAllowed") {
     return { label: "Needs permission", tone: "warn" };
   }
+  // The credential plugin's sign-in expired: the person has to act, nothing is broken.
+  if (state.status === "failed" && state.kind === "signInRequired") {
+    return { label: "Sign in again", tone: "warn" };
+  }
   return STATUS[state.status];
 }
 

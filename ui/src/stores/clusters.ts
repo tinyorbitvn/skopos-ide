@@ -1,8 +1,10 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { toast } from "../design";
 import { api } from "../ipc/api";
 import { failureMessage } from "../ipc/client";
+import { events } from "../ipc/events";
 import type { ConnectionState } from "../ipc/generated/ConnectionState";
+import type { SignInPrompt } from "../ipc/generated/SignInPrompt";
 import { useCatalog } from "./catalog";
 import { useExecConsent } from "./execConsent";
 
@@ -16,6 +18,49 @@ export function useClusterState(id: string): ConnectionState {
   return useCatalog(
     (s) => s.clusters.find((c) => c.id === id)?.state ?? DISCONNECTED,
   );
+}
+
+/**
+ * What the cluster's credential plugin asks the person to do while it runs, such as a
+ * device code to enter on a page. Only a connecting or connected cluster runs one.
+ */
+export function useSignInPrompt(id: string): SignInPrompt | null {
+  const status = useClusterState(id).status;
+  const running = status === "connecting" || status === "connected";
+  const [prompt, setPrompt] = useState<SignInPrompt | null>(null);
+  useEffect(() => {
+    setPrompt(null);
+    if (!running) return;
+    let alive = true;
+    // An event is newer than any answer still on its way.
+    let heard = false;
+    let stop: (() => void) | null = null;
+    // Listening first, so that a prompt shown while the answer is on its way is not lost.
+    void events
+      .onClusterSignIn((change) => {
+        if (!alive || change.id !== id) return;
+        heard = true;
+        setPrompt(change.prompt);
+      })
+      .then((unlisten) => {
+        if (!alive) {
+          unlisten();
+          return;
+        }
+        stop = unlisten;
+        api
+          .clusterSignIn(id)
+          .then((current) => {
+            if (alive && !heard) setPrompt(current);
+          })
+          .catch(() => {});
+      });
+    return () => {
+      alive = false;
+      stop?.();
+    };
+  }, [id, running]);
+  return prompt;
 }
 
 const NO_NAMESPACES: string[] = [];

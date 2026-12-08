@@ -1,5 +1,5 @@
-import { useMemo } from "react";
-import { Badge, Button, IconButton } from "../design";
+import { useEffect, useMemo, useState } from "react";
+import { Badge, Button, Dialog, IconButton } from "../design";
 import {
   ArrowLeft,
   ArrowRight,
@@ -9,8 +9,9 @@ import {
   Settings,
 } from "../design/icons";
 import { AgentButton } from "../features/agents/AgentButton";
+import { SignInPromptCard } from "../features/cluster/SignInPromptCard";
 import { useCatalog } from "../stores/catalog";
-import { useConnect } from "../stores/clusters";
+import { useConnect, useSignInPrompt } from "../stores/clusters";
 import { useShell } from "../stores/shell";
 import { useTunnels } from "../stores/tunnels";
 import { useWindowLayout } from "../stores/windowLayout";
@@ -49,6 +50,41 @@ function ConnectedActions({ id }: { id: string }) {
       <Power size={14} aria-hidden="true" />
       Disconnect
     </Button>
+  );
+}
+
+/**
+ * A connected cluster's credential plugin waits for a sign-in, such as a device code, while
+ * its requests wait for the new token. The badge opens the plugin's prompt.
+ */
+function SignInBadge({ id }: { id: string }) {
+  const prompt = useSignInPrompt(id);
+  const [open, setOpen] = useState(false);
+  const waiting = prompt !== null;
+  useEffect(() => {
+    if (!waiting) setOpen(false);
+  }, [waiting]);
+  if (prompt === null) return null;
+  return (
+    <>
+      <button
+        type="button"
+        className={styles.badgeButton}
+        data-testid="header-sign-in"
+        onClick={() => setOpen(true)}
+      >
+        <Badge tone="warn">Waiting for sign-in</Badge>
+      </button>
+      <Dialog
+        open={open}
+        onOpenChange={setOpen}
+        title="Sign in to the cluster"
+        testId="header-sign-in-dialog"
+        footer={<Button onClick={() => setOpen(false)}>Close</Button>}
+      >
+        <SignInPromptCard prompt={prompt} />
+      </Dialog>
+    </>
   );
 }
 
@@ -106,6 +142,9 @@ export function AppHeader() {
       ) : null}
       {problem !== null ? (
         <TunnelBadge problem={problem} testId="header-tunnel" />
+      ) : null}
+      {cluster?.state.status === "connected" ? (
+        <SignInBadge id={cluster.id} />
       ) : null}
       {info !== null ? (
         <span className={styles.distribution} data-testid="header-distribution">

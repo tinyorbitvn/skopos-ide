@@ -5,8 +5,10 @@ import { api } from "../../ipc/api";
 import type { ConnectionLogEntry } from "../../ipc/generated/ConnectionLogEntry";
 import type { ConnectionState } from "../../ipc/generated/ConnectionState";
 import type { FailureKind } from "../../ipc/generated/FailureKind";
+import { useSignInPrompt } from "../../stores/clusters";
 import { TUNNELS_ANCHOR } from "../prefs/TunnelsSection";
 import styles from "./ClusterScreen.module.css";
+import { SignInPromptCard } from "./SignInPromptCard";
 
 const HEADINGS: Record<FailureKind, string> = {
   unreachable: "Cannot reach the cluster",
@@ -15,8 +17,13 @@ const HEADINGS: Record<FailureKind, string> = {
   configInvalid: "Kubeconfig problem",
   execNotAllowed: "Permission needed",
   tunnel: "Cannot open the tunnel",
+  signInRequired: "Sign-in needed",
   other: "Connection failed",
 };
+
+/** Under the plugin's own message, when its sign-in has to be renewed. */
+const SIGN_IN_HINT =
+  "The credential plugin failed, which usually means its sign-in expired. It does not run again until you reconnect. Sign in again with the tool that set up this kubeconfig, then reconnect.";
 
 /** Preferences, scrolled to the Tunnels list. */
 const TUNNEL_SETTINGS_PATH = `/preferences#${TUNNELS_ANCHOR}`;
@@ -72,6 +79,7 @@ export function ConnectionPanel(props: {
   const { state } = props;
   const navigate = useNavigate();
   const log = useConnectionLog(props.id, state);
+  const signIn = useSignInPrompt(props.id);
   const again = state.status === "failed" || props.reconnect;
   // The kubeconfig waits for permission to run a program: connecting again asks.
   const review = state.status === "failed" && state.kind === "execNotAllowed";
@@ -100,10 +108,18 @@ export function ConnectionPanel(props: {
           </Button>
         </div>
       ) : null}
+      {state.status === "connecting" && signIn !== null ? (
+        <SignInPromptCard prompt={signIn} />
+      ) : null}
       {state.status === "failed" ? (
         <>
           <h3 className={styles.heading}>{HEADINGS[state.kind]}</h3>
           <p className={styles.message}>{state.message}</p>
+          {state.kind === "signInRequired" ? (
+            <p className={styles.message} data-testid="cluster-sign-in-hint">
+              {SIGN_IN_HINT}
+            </p>
+          ) : null}
         </>
       ) : null}
       {state.status === "disconnected" ? (

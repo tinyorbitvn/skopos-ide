@@ -11,6 +11,16 @@ test("a connect that waits for permission is not shown as a failure", () => {
   ).toEqual({ label: "Needs permission", tone: "warn" });
 });
 
+test("a plugin that needs a new sign-in asks for one, not a failure", () => {
+  expect(
+    clusterStatus({
+      status: "failed",
+      kind: "signInRequired",
+      message: 'auth plugin "aws" failed with status 255',
+    }),
+  ).toEqual({ label: "Sign in again", tone: "warn" });
+});
+
 test("any other failure reads Failed", () => {
   expect(
     clusterStatus({ status: "failed", kind: "unreachable", message: "no" }),
