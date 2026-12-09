@@ -241,6 +241,17 @@ impl AppCore {
                 ),
             ));
         };
+        // The region becomes part of the host the token is sent to, and the config file is
+        // read as the person left it: anything but a region name never reaches a URL.
+        if validate::aws_region(&found.region).is_err() {
+            return Err(IpcError::new(
+                ErrorCode::InvalidInput,
+                format!(
+                    "The SSO session {session} in {} has no valid sso_region.",
+                    view.config_path
+                ),
+            ));
+        }
         // Spec 14: the portal host assumes the commercial partition, so the wizard asks for
         // the account and role by hand elsewhere.
         if found.region.starts_with("cn-") || found.region.starts_with("us-gov-") {
@@ -347,9 +358,15 @@ impl AppCore {
         )
     }
 
+    /// The CLI sign-in for a cluster's exec plugin. Only a plugin the person allowed exactly,
+    /// as a connect requires, is recognised: the sign-in runs with the plugin's own config
+    /// paths, so a kubeconfig changed since the last consent gets no sign-in until a reconnect
+    /// asks again.
     async fn cluster_recognized(&self, id: &ClusterId) -> CoreResult<Option<Recognized>> {
         let entry = self.context_entry(id)?;
         let data = self.data_dir().to_path_buf();
+        let core = self.clone();
+        let id = id.clone();
         crate::blocking::blocking(move || {
             let scratch = tempfile::tempdir_in(&data)?;
             let dest = scratch.path().join("kubeconfig");
@@ -361,7 +378,9 @@ impl AppCore {
             let Ok(kubeconfig) = Kubeconfig::read_from(&dest) else {
                 return Ok(None);
             };
-            Ok(exec_command(&kubeconfig)
+            Ok(core
+                .consent_exec_command(&id, &kubeconfig)
+                .filter(|command| core.exec_allowed(&id, command))
                 .and_then(|command| recognize(&command.command, &command.args, &command.env)))
         })
         .await

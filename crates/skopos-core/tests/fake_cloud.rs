@@ -195,6 +195,43 @@ async fn china_and_govcloud_sessions_never_reach_the_portal() {
     }
 }
 
+#[tokio::test]
+async fn a_session_region_that_is_not_a_region_never_reaches_the_portal() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["aws"]);
+    let core = start_core(&root, &fake).await;
+    let config = root.path().join("home/.aws/config");
+    // Nothing listens here: reaching it would be Unreachable, not InvalidInput.
+    core.set_cloud_test_hooks(CloudTestHooks {
+        search_path: Some(fake.search_path()),
+        aws_portal_base: Some("http://127.0.0.1:9".into()),
+        aws_config_file: Some(config.clone()),
+    });
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    // Written by hand: the app's own form refuses such a region.
+    std::fs::write(
+        &config,
+        "[sso-session evil]\nsso_start_url = https://example.awsapps.com/start\n\
+         sso_region = attacker.example/x#\n",
+    )
+    .unwrap();
+    write_token(
+        &root.path().join("home"),
+        "evil",
+        "good-token",
+        "2099-01-01T00:00:00Z",
+    );
+    let accounts = core.cloud_aws_accounts("evil".into()).await.unwrap_err();
+    assert_eq!(accounts.code, ErrorCode::InvalidInput);
+    assert!(accounts.message.contains("has no valid sso_region"));
+    assert!(!accounts.message.contains("attacker"));
+    let roles = core
+        .cloud_aws_roles("evil".into(), "111122223333".into())
+        .await
+        .unwrap_err();
+    assert_eq!(roles.code, ErrorCode::InvalidInput);
+}
+
 const CORP_CACHE: &str = "home/.aws/sso/cache/ee0bfd2552fbd840c02cc48b6e823320543c450f.json";
 
 async fn core_with_corp(
@@ -695,6 +732,85 @@ fn sign_in_kubeconfig(server: &str, aws: &str) -> String {
         user("c2", "p1"),
         user("c3", "p2"),
     )
+}
+
+fn one_plugin_kubeconfig(server: &str, aws: &str, extra_env: &str) -> String {
+    format!(
+        "apiVersion: v1\nkind: Config\nclusters:\n- {{ name: k, cluster: {{ server: \"{server}\" }} }}\nusers:\n\
+         - name: u\n  user: {{ exec: {{ apiVersion: client.authentication.k8s.io/v1beta1, command: \"{aws}\", \
+         args: [--region, us-east-1, eks, get-token, --cluster-name, web], \
+         env: [{{ name: AWS_PROFILE, value: p1 }}{extra_env}] }} }}\ncontexts:\n\
+         - {{ name: web, context: {{ cluster: k, user: u }} }}\ncurrent-context: web\n"
+    )
+}
+
+#[tokio::test]
+async fn sign_in_again_needs_the_consent_of_the_plugin_as_it_is_now() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["aws"]);
+    let kube = FakeKube::start(FakeKubeConfig::default()).await.unwrap();
+    let kube_dir = root.path().join("home").join(".kube");
+    std::fs::create_dir_all(&kube_dir).unwrap();
+    let aws = fake.path("aws").to_str().unwrap().to_owned();
+    std::fs::write(
+        kube_dir.join("config"),
+        one_plugin_kubeconfig(&kube.url(), &aws, ""),
+    )
+    .unwrap();
+    fake.script(json!([
+        { "tool": "aws", "args": ["--region"], "stderr": "Error when retrieving token from sso: Token has expired and refresh failed\n", "exit": 255 },
+        { "tool": "aws", "args": ["sso", "login"], "stdout": "ok\n" }
+    ]));
+    let core = start_core(&root, &fake).await;
+    wait_until("one cluster", || async { core.catalog_list().len() == 1 }).await;
+    let id = core.catalog_list()[0].id.clone();
+
+    // Never allowed: no sign-in is offered for a plugin the person has not seen.
+    assert_eq!(
+        core.cluster_cloud_sign_in_target(id.clone()).await.unwrap(),
+        None
+    );
+
+    core.cluster_connect(&id).await.unwrap();
+    let request = core.cluster_exec_request(&id).unwrap();
+    core.cluster_exec_allow(&id, request.request_id).unwrap();
+    core.cluster_connect(&id).await.unwrap();
+    wait_until("sign-in required", || async {
+        matches!(
+            core.catalog_list()[0].state,
+            ConnectionState::Failed {
+                kind: FailureKind::SignInRequired,
+                ..
+            }
+        )
+    })
+    .await;
+    assert!(core
+        .cluster_cloud_sign_in_target(id.clone())
+        .await
+        .unwrap()
+        .is_some());
+
+    // The file changes after the consent: its new config path is not run, even for a sign-in.
+    std::fs::write(
+        kube_dir.join("config"),
+        one_plugin_kubeconfig(
+            &kube.url(),
+            &aws,
+            ", { name: AWS_CONFIG_FILE, value: /elsewhere/config }",
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        core.cluster_cloud_sign_in_target(id.clone()).await.unwrap(),
+        None
+    );
+    let (tx, _rx) = mpsc::channel(64);
+    assert!(core
+        .cluster_cloud_sign_in(id.clone(), "main".into(), tx)
+        .await
+        .is_err());
+    assert!(fake.calls_to("aws", &["sso", "login"]).is_empty());
 }
 
 #[tokio::test]

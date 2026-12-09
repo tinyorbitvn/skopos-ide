@@ -20,7 +20,7 @@ use crate::catalog::folders::CatalogFolders;
 use crate::catalog::{build_entries, ClusterEntry, PastedConfigs};
 use crate::cluster::{
     exec_command, ClusterManager, ConnectTimeouts, ConnectionLogEntry, ConnectionState,
-    ExecConsent, ExecRequest, ExecRequestDetails, HeldExec, SignInPrompt,
+    ExecCommand, ExecConsent, ExecRequest, ExecRequestDetails, HeldExec, SignInPrompt,
 };
 use crate::error::{CoreResult, ErrorCode, IpcError};
 use crate::graph::GraphHub;
@@ -837,23 +837,37 @@ impl AppCore {
                 return Err(e);
             }
         }
-        // The approval covers the tunnel's target, not this run's gateway URL (spec §5.7).
-        let trust = tunnel
-            .as_ref()
-            .map(|def| crate::cluster::with_proxy_url(&kubeconfig, &def.kind.trust_marker()));
-        let Some(command) = exec_command(trust.as_ref().unwrap_or(&kubeconfig)) else {
+        let Some(command) = self.consent_exec_command(id, &kubeconfig) else {
             return Ok(true);
         };
-        let allowed = self
-            .inner
-            .exec_consents
-            .get()
-            .get(id)
-            .is_some_and(|consent| consent.fingerprint == command.fingerprint);
+        let allowed = self.exec_allowed(id, &command);
         if !allowed {
             let _ = std::fs::remove_file(dest);
         }
         Ok(allowed)
+    }
+
+    /// The exec command of a cluster's kubeconfig as its consent sees it. `kubeconfig` is the
+    /// cluster's context as its source file has it: the approval covers the tunnel's target,
+    /// not this run's gateway URL (spec §5.7).
+    pub(crate) fn consent_exec_command(
+        &self,
+        id: &ClusterId,
+        kubeconfig: &Kubeconfig,
+    ) -> Option<ExecCommand> {
+        let trust = self
+            .cluster_tunnel(id)
+            .map(|def| crate::cluster::with_proxy_url(kubeconfig, &def.kind.trust_marker()));
+        exec_command(trust.as_ref().unwrap_or(kubeconfig))
+    }
+
+    /// Whether the person allowed exactly `command` for the cluster, as a connect requires.
+    pub(crate) fn exec_allowed(&self, id: &ClusterId, command: &ExecCommand) -> bool {
+        self.inner
+            .exec_consents
+            .get()
+            .get(id)
+            .is_some_and(|consent| consent.fingerprint == command.fingerprint)
     }
 
     pub fn cluster_cancel_token(&self, id: &ClusterId) -> CoreResult<CancellationToken> {
