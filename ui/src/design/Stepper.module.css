@@ -1,0 +1,73 @@
+.stepper {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-7);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.step {
+  display: flex;
+  align-items: center;
+}
+
+.label,
+.back {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  font: var(--type-label);
+  color: var(--text-tertiary);
+}
+
+.back {
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.back:hover {
+  color: var(--text-primary);
+}
+
+.back:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.marker {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-full);
+  font: var(--type-caption);
+}
+
+.done .marker {
+  border-color: transparent;
+  background: var(--surface-accent-soft);
+  color: var(--text-on-accent-soft);
+}
+
+.current .label,
+.failed .label {
+  color: var(--text-primary);
+}
+
+.current .marker {
+  border-color: transparent;
+  background: var(--surface-accent);
+  color: var(--text-on-accent);
+}
+
+.failed .marker {
+  border-color: transparent;
+  background: var(--status-critical-soft);
+  color: var(--status-critical-text);
+}

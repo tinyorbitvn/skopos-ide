@@ -24,6 +24,7 @@ export { Segmented } from "./Segmented";
 export { Select } from "./Select";
 export { Spinner } from "./Spinner";
 export { StatusDot } from "./StatusDot";
+export { Stepper } from "./Stepper";
 export { Switch } from "./Switch";
 export { Tabs } from "./Tabs";
 export { Toaster, toast } from "./Toast";
