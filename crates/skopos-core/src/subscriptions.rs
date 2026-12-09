@@ -71,6 +71,7 @@ impl AppCore {
         self.reachabilities().stop_owned(owner);
         self.helm_releases_stop_owned(owner);
         self.cloud().runs.stop_owned(owner);
+        self.cloud().staging.discard(owner);
     }
 }
 

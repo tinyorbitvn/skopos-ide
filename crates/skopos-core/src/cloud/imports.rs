@@ -41,8 +41,6 @@ impl CloudImports {
             .collect()
     }
 
-    // Task 8 calls this; remove the allow then.
-    #[allow(dead_code)]
     /// Keeps `import`, replacing an older import of the same provider, identity and profile.
     pub(crate) fn record(&self, import: CloudImport) -> CoreResult<()> {
         self.store

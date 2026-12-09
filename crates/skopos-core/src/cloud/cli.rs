@@ -267,6 +267,21 @@ pub(crate) fn cap(text: &str, limit: usize) -> String {
     format!("{}…", &text[..end])
 }
 
+/// A command's file name in lowercase, without `.exe`, `.cmd` or `.bat`, on any OS.
+pub(crate) fn program_stem(program: &str) -> String {
+    let name = program
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(program)
+        .to_lowercase();
+    for suffix in [".exe", ".cmd", ".bat"] {
+        if let Some(stem) = name.strip_suffix(suffix) {
+            return stem.to_owned();
+        }
+    }
+    name
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,5 +377,21 @@ mod tests {
         let env = cli.aws_env();
         assert!(env.contains(&("AWS_CONFIG_FILE".into(), hooked.into_os_string())));
         assert!(env.contains(&("AWS_PAGER".into(), OsString::new())));
+    }
+
+    #[test]
+    fn program_stems() {
+        assert_eq!(program_stem("aws"), "aws");
+        assert_eq!(program_stem("/usr/local/bin/aws"), "aws");
+        assert_eq!(
+            program_stem(r"C:\Program Files\Amazon\AWSCLIV2\AWS.EXE"),
+            "aws"
+        );
+        assert_eq!(program_stem(r"C:\az\az.cmd"), "az");
+        assert_eq!(
+            program_stem("gke-gcloud-auth-plugin.exe"),
+            "gke-gcloud-auth-plugin"
+        );
+        assert_eq!(program_stem("/opt/aws-wrapper"), "aws-wrapper");
     }
 }

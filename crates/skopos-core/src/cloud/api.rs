@@ -1,6 +1,8 @@
 //! The cloud wizard's and Sign in again's calls on `AppCore`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -8,9 +10,11 @@ use tokio_util::sync::CancellationToken;
 use k8s_openapi::jiff::Timestamp;
 
 use super::aws::cache;
+use super::aws::eks;
 use super::aws::portal::{self, Portal};
 use super::aws::{self, os_args};
-use super::cli::QUICK_TIMEOUT;
+use super::cli::{capture, succeeded, QUICK_TIMEOUT};
+use super::import::{self, Staged};
 use super::runs::{self, SignInCommand};
 use super::CloudRunEvent;
 use super::{
@@ -18,7 +22,11 @@ use super::{
     CloudTestHooks, CloudTool, CloudToolStatus, DiscoverRequest, Discovery, SignInStatus,
     SignInTarget,
 };
-use crate::app_core::AppCore;
+use super::{
+    CloudCluster, CloudImport, ImportItem, ImportOutcome, PreparedCluster, PreparedCredential,
+};
+use crate::app_core::{AppCore, CoreEvent};
+use crate::cluster::{exec_command, prepare_kubeconfig, ExecConsent};
 use crate::error::{CoreResult, ErrorCode, IpcError};
 use crate::secrets::Secret;
 
@@ -318,5 +326,267 @@ impl AppCore {
                 },
             },
         }
+    }
+
+    /// Writes each cluster's kubeconfig into window `owner`'s staging folder and reports the
+    /// exact credential command (spec §7.1, D16). Replaces the window's earlier batch.
+    pub async fn cloud_import_prepare(
+        &self,
+        owner: String,
+        clusters: Vec<CloudCluster>,
+    ) -> CoreResult<Vec<PreparedCluster>> {
+        if clusters.is_empty() || clusters.len() > 100 {
+            return Err(IpcError::new(
+                ErrorCode::InvalidInput,
+                "Pick between 1 and 100 clusters.",
+            ));
+        }
+        // Every value is checked before anything runs.
+        for cluster in &clusters {
+            self.check_cluster(cluster).await?;
+        }
+        let program = self.cloud().cli.require(CloudTool::Aws)?;
+        let mut taken: HashSet<String> = self
+            .catalog_list()
+            .into_iter()
+            .map(|entry| entry.context_name)
+            .collect();
+        let staging = self.cloud().staging.begin(&owner)?;
+        let mut prepared = Vec::new();
+        let mut items = HashMap::new();
+        for (index, cluster) in clusters.into_iter().enumerate() {
+            let prepare_id = format!("p{}", index + 1);
+            let context_name =
+                import::unique_name(&cluster.context_name, &cluster.location, &taken);
+            taken.insert(context_name.clone());
+            let file = staging.join(&prepare_id).join("kubeconfig");
+            let outcome = self
+                .prepare_eks(&program, &cluster, &context_name, &file)
+                .await;
+            let (credential, failure) = match outcome {
+                Ok(credential) => (Some(credential), None),
+                Err(message) => (None, Some(message)),
+            };
+            prepared.push(PreparedCluster {
+                prepare_id: prepare_id.clone(),
+                identity: cluster.identity.clone(),
+                name: cluster.name.clone(),
+                location: cluster.location.clone(),
+                context_name: context_name.clone(),
+                credential,
+                failure: failure.clone(),
+            });
+            items.insert(
+                prepare_id,
+                Staged {
+                    cluster,
+                    file,
+                    context_name,
+                    failure,
+                },
+            );
+        }
+        self.cloud().staging.finish(&owner, &staging, items);
+        Ok(prepared)
+    }
+
+    async fn check_cluster(&self, cluster: &CloudCluster) -> CoreResult<()> {
+        if cluster.provider != CloudProvider::Aws {
+            return Err(IpcError::new(
+                ErrorCode::Unsupported,
+                "Only AWS clusters can be added in this version.",
+            ));
+        }
+        validate::eks_cluster_name(&cluster.name)?;
+        validate::aws_region(&cluster.location)?;
+        validate::context_name(&cluster.context_name)?;
+        let profile = self.aws_profile(&cluster.profile).await?;
+        if cluster.identity != eks::identity(&cluster.location, &profile.account_id, &cluster.name)
+        {
+            return Err(IpcError::new(
+                ErrorCode::InvalidInput,
+                "The cluster does not belong to its profile's account.",
+            ));
+        }
+        Ok(())
+    }
+
+    async fn prepare_eks(
+        &self,
+        program: &Path,
+        cluster: &CloudCluster,
+        context_name: &str,
+        file: &Path,
+    ) -> Result<PreparedCredential, String> {
+        let mut args = os_args(&[
+            "eks",
+            "update-kubeconfig",
+            "--name",
+            &cluster.name,
+            "--region",
+            &cluster.location,
+            "--profile",
+            &cluster.profile,
+            "--kubeconfig",
+        ]);
+        args.push(file.as_os_str().to_owned());
+        args.push(OsString::from("--alias"));
+        args.push(OsString::from(context_name));
+        let ran = capture(
+            program,
+            args,
+            self.cloud().cli.aws_env(),
+            eks::UPDATE_TIMEOUT,
+            CancellationToken::new(),
+        )
+        .await
+        .and_then(|output| succeeded("aws", output));
+        if let Err(error) = ran {
+            return Err(error.message);
+        }
+        let (file, name) = (file.to_path_buf(), context_name.to_owned());
+        crate::blocking::blocking(move || Ok(import::post_process(&file, &name)))
+            .await
+            .map_err(|error| error.message)?
+    }
+
+    /// Adds the prepared clusters the window kept, under the names it gave (spec §7.3), and
+    /// allows their exec commands (spec §7.4). The batch is gone afterwards either way.
+    pub async fn cloud_import_add(
+        &self,
+        owner: String,
+        items: Vec<ImportItem>,
+    ) -> CoreResult<Vec<ImportOutcome>> {
+        let batch = self
+            .cloud()
+            .staging
+            .take(&owner)
+            .ok_or_else(import::not_prepared)?;
+        let mut taken: HashSet<String> = self
+            .catalog_list()
+            .into_iter()
+            .map(|entry| entry.context_name)
+            .collect();
+        let mut used = HashSet::new();
+        let mut outcomes = Vec::new();
+        for item in items {
+            let Some(staged) = batch.items.get(&item.prepare_id) else {
+                outcomes.push(refused(&item, "This cluster was not prepared.".to_owned()));
+                continue;
+            };
+            if !used.insert(item.prepare_id.clone()) {
+                outcomes.push(refused(&item, "This cluster is listed twice.".to_owned()));
+                continue;
+            }
+            if let Some(failure) = &staged.failure {
+                outcomes.push(refused(&item, failure.clone()));
+                continue;
+            }
+            if let Err(error) = validate::context_name(&item.context_name) {
+                outcomes.push(refused(&item, error.message));
+                continue;
+            }
+            if taken.contains(&item.context_name) {
+                outcomes.push(refused(
+                    &item,
+                    format!(
+                        "The catalog already has a context named {}. Pick another name.",
+                        item.context_name
+                    ),
+                ));
+                continue;
+            }
+            match self
+                .add_staged(staged, &item.context_name, batch.dir.path())
+                .await
+            {
+                Ok(cluster_id) => {
+                    taken.insert(item.context_name.clone());
+                    outcomes.push(ImportOutcome {
+                        prepare_id: item.prepare_id.clone(),
+                        cluster_id: Some(cluster_id),
+                        context_name: item.context_name.clone(),
+                        message: None,
+                    });
+                }
+                Err(error) => outcomes.push(refused(&item, error.message)),
+            }
+        }
+        crate::blocking::blocking(move || {
+            drop(batch);
+            Ok(())
+        })
+        .await?;
+        // Entries say whether their exec command is allowed.
+        self.emit(CoreEvent::CatalogChanged);
+        Ok(outcomes)
+    }
+
+    async fn add_staged(
+        &self,
+        staged: &Staged,
+        context_name: &str,
+        batch_dir: &Path,
+    ) -> CoreResult<String> {
+        let core = self.clone();
+        let file = staged.file.clone();
+        let name = context_name.to_owned();
+        let staged_name = staged.context_name.clone();
+        let check: PathBuf = batch_dir.join(format!(
+            "check-{}.yaml",
+            crate::kubeconfig::cluster_id(&file, &name)
+        ));
+        let (cluster_id, fingerprint) = crate::blocking::blocking(move || {
+            let text = std::fs::read_to_string(&file)?;
+            let text = if name == staged_name {
+                text
+            } else {
+                import::rename_context(&text, &name)
+                    .map_err(|message| IpcError::new(ErrorCode::Internal, message))?
+            };
+            let entries = core.pasted().add_with_entries(&text)?;
+            let entry = entries.into_iter().next().ok_or_else(|| {
+                IpcError::new(ErrorCode::Internal, "the stored kubeconfig has no context")
+            })?;
+            // The same derivation a connect makes, so the consent passes its gate.
+            let prepared = prepare_kubeconfig(&entry, &check, None);
+            let _ = std::fs::remove_file(&check);
+            let prepared =
+                prepared.map_err(|failure| IpcError::new(ErrorCode::Internal, failure.message))?;
+            let fingerprint = exec_command(&prepared.source).map(|command| command.fingerprint);
+            Ok((entry.id, fingerprint))
+        })
+        .await?;
+        if let Some(fingerprint) = fingerprint {
+            let id = cluster_id.clone();
+            self.exec_consents().update(move |all| {
+                all.insert(id, ExecConsent { fingerprint });
+            })?;
+        }
+        let record = CloudImport {
+            provider: staged.cluster.provider,
+            identity: staged.cluster.identity.clone(),
+            profile: staged.cluster.profile.clone(),
+            cluster_id: cluster_id.clone(),
+            imported_at: Timestamp::now().to_string(),
+        };
+        if let Err(error) = self.cloud().imports.record(record) {
+            tracing::warn!("cannot record a cloud import: {}", error.message);
+        }
+        Ok(cluster_id)
+    }
+
+    /// Drops window `owner`'s prepared clusters (spec §7.1).
+    pub fn cloud_import_discard(&self, owner: &str) {
+        self.cloud().staging.discard(owner);
+    }
+}
+
+fn refused(item: &ImportItem, message: String) -> ImportOutcome {
+    ImportOutcome {
+        prepare_id: item.prepare_id.clone(),
+        cluster_id: None,
+        context_name: item.context_name.clone(),
+        message: Some(message),
     }
 }

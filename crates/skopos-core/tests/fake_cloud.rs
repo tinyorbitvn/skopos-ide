@@ -4,6 +4,9 @@
 #[path = "support/cloud.rs"]
 mod cloud_support;
 
+use std::future::Future;
+use std::time::{Duration, Instant};
+
 use cloud_support::until_finished;
 use cloud_support::{fake_portal, start_core, write_token, FakeCloud};
 use serde_json::json;
@@ -12,7 +15,10 @@ use skopos_core::cloud::DiscoverRequest;
 use skopos_core::cloud::{
     AwsProfileSave, AwsSsoSession, CloudProvider, CloudTestHooks, SignInTarget,
 };
+use skopos_core::cloud::{CloudCluster, ImportItem, PreparedCredential};
+use skopos_core::cluster::ConnectionState;
 use skopos_core::error::ErrorCode;
+use skopos_fakekube::{FakeKube, FakeKubeConfig};
 use tokio::sync::mpsc;
 
 #[tokio::test]
@@ -454,4 +460,218 @@ async fn invalid_names_from_the_cli_never_reach_a_command() {
             "{args}"
         );
     }
+}
+
+async fn wait_until<F, Fut>(what: &str, mut check: F)
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = bool>,
+{
+    let started = Instant::now();
+    while !check().await {
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// `aws eks update-kubeconfig` writing a kubeconfig for `server` whose exec command is the
+/// fake itself, and `aws eks get-token` printing a credential.
+fn eks_rules(server: &str, command: &str) -> serde_json::Value {
+    let kubeconfig = format!(
+        "apiVersion: v1\nkind: Config\nclusters:\n- name: 'arn:aws:eks:{{{{arg:--region}}}}:111122223333:cluster/{{{{arg:--name}}}}'\n  cluster:\n    server: {server}\n\
+         contexts:\n- name: '{{{{arg:--alias}}}}'\n  context:\n    cluster: 'arn:aws:eks:{{{{arg:--region}}}}:111122223333:cluster/{{{{arg:--name}}}}'\n    user: u\n\
+         current-context: '{{{{arg:--alias}}}}'\nusers:\n- name: u\n  user:\n    exec:\n      apiVersion: client.authentication.k8s.io/v1beta1\n\
+         \x20     command: '{command}'\n      args: [--region, '{{{{arg:--region}}}}', eks, get-token, --cluster-name, '{{{{arg:--name}}}}', --output, json]\n\
+         \x20     env:\n      - name: AWS_PROFILE\n        value: '{{{{arg:--profile}}}}'\n"
+    );
+    json!([
+        { "tool": "aws", "args": ["eks", "update-kubeconfig"], "kubeconfig": kubeconfig,
+          "stdout": "Added new context {{arg:--alias}}\n" },
+        { "tool": "aws", "args": ["--region"],
+          "stdout": "{\"apiVersion\":\"client.authentication.k8s.io/v1beta1\",\"kind\":\"ExecCredential\",\"status\":{\"token\":\"fake-token\",\"expirationTimestamp\":\"2099-01-01T00:00:00Z\"}}\n" }
+    ])
+}
+
+fn web(context_name: &str) -> CloudCluster {
+    CloudCluster {
+        provider: CloudProvider::Aws,
+        identity: "arn:aws:eks:us-east-1:111122223333:cluster/web".into(),
+        name: "web".into(),
+        location: "us-east-1".into(),
+        profile: "prod-admin".into(),
+        context_name: context_name.into(),
+        already_added: false,
+    }
+}
+
+fn staging(root: &tempfile::TempDir) -> std::path::PathBuf {
+    root.path().join("app").join("data").join("cloud-staging")
+}
+
+fn entries(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir)
+        .map(|items| items.count())
+        .unwrap_or(0)
+}
+
+#[tokio::test]
+async fn added_clusters_connect_without_a_consent_dialog() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["aws"]);
+    let kube = FakeKube::start(FakeKubeConfig::default()).await.unwrap();
+    let core = core_with_profile(&root, &fake).await;
+    fake.script(eks_rules(&kube.url(), "{{self}}"));
+
+    let prepared = core
+        .cloud_import_prepare("main".into(), vec![web("prod-admin/web")])
+        .await
+        .unwrap();
+    assert_eq!(prepared.len(), 1);
+    assert_eq!(prepared[0].failure, None);
+    let Some(PreparedCredential::Exec { program, args, env }) = &prepared[0].credential else {
+        panic!("{prepared:?}");
+    };
+    assert_eq!(program, fake.path("aws").to_str().unwrap());
+    assert_eq!(args[..4], ["--region", "us-east-1", "eks", "get-token"]);
+    assert_eq!(env[0].name, "AWS_PROFILE");
+    assert_eq!(env[0].value, "prod-admin");
+    let update: Vec<String> = serde_json::from_value(
+        fake.calls_to("aws", &["eks", "update-kubeconfig"])[0]["args"].clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        update[..9],
+        [
+            "eks",
+            "update-kubeconfig",
+            "--name",
+            "web",
+            "--region",
+            "us-east-1",
+            "--profile",
+            "prod-admin",
+            "--kubeconfig"
+        ]
+    );
+    assert_eq!(update[10..], ["--alias", "prod-admin/web"]);
+    assert_eq!(entries(&staging(&root)), 1);
+
+    // The person renamed it in Review.
+    let items = vec![ImportItem {
+        prepare_id: prepared[0].prepare_id.clone(),
+        context_name: "prod/web".into(),
+    }];
+    let outcomes = core.cloud_import_add("main".into(), items).await.unwrap();
+    assert_eq!(outcomes[0].message, None);
+    assert_eq!(outcomes[0].context_name, "prod/web");
+    let id = outcomes[0].cluster_id.clone().unwrap();
+    assert_eq!(entries(&staging(&root)), 0);
+
+    wait_until("the added cluster", || async {
+        core.catalog_list()
+            .iter()
+            .any(|entry| entry.id == id && entry.context_name == "prod/web" && entry.exec_allowed)
+    })
+    .await;
+    core.cluster_connect(&id).await.unwrap();
+    wait_until("the connection", || async {
+        core.catalog_list()
+            .iter()
+            .any(|entry| entry.id == id && matches!(entry.state, ConnectionState::Connected { .. }))
+    })
+    .await;
+
+    // Listing again marks it, and the batch is gone.
+    fake.script(json!([{ "tool": "aws", "args": ["eks", "list-clusters"], "stdout": "{\"clusters\":[\"web\"]}" }]));
+    let found = core
+        .cloud_discover(DiscoverRequest::Aws {
+            profile: "prod-admin".into(),
+            regions: vec!["us-east-1".into()],
+        })
+        .await
+        .unwrap();
+    assert!(found.clusters[0].already_added);
+    let gone = core
+        .cloud_import_add("main".into(), vec![])
+        .await
+        .unwrap_err();
+    assert_eq!(gone.code, ErrorCode::NotFound);
+}
+
+#[tokio::test]
+async fn unexpected_credentials_and_clashing_names_are_not_added() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["aws"]);
+    let core = core_with_profile(&root, &fake).await;
+    fake.script(eks_rules("https://127.0.0.1:9", "/bin/sh"));
+    let prepared = core
+        .cloud_import_prepare("main".into(), vec![web("prod-admin/web")])
+        .await
+        .unwrap();
+    assert_eq!(prepared[0].credential, None);
+    assert_eq!(
+        prepared[0].failure.as_deref(),
+        Some("The CLI wrote an unexpected credential command.")
+    );
+    let items = vec![ImportItem {
+        prepare_id: prepared[0].prepare_id.clone(),
+        context_name: "prod-admin/web".into(),
+    }];
+    let outcomes = core.cloud_import_add("main".into(), items).await.unwrap();
+    assert_eq!(outcomes[0].cluster_id, None);
+    assert_eq!(
+        outcomes[0].message.as_deref(),
+        Some("The CLI wrote an unexpected credential command.")
+    );
+
+    // Two clusters with the same default name get the region added (spec §7.5).
+    fake.script(eks_rules("https://127.0.0.1:9", "{{self}}"));
+    let mut other = web("prod-admin/web");
+    other.location = "eu-west-1".into();
+    other.identity = "arn:aws:eks:eu-west-1:111122223333:cluster/web".into();
+    let prepared = core
+        .cloud_import_prepare("main".into(), vec![web("prod-admin/web"), other])
+        .await
+        .unwrap();
+    assert_eq!(prepared[0].context_name, "prod-admin/web");
+    assert_eq!(prepared[1].context_name, "prod-admin/web/eu-west-1");
+
+    // A cluster whose identity does not match its profile is refused before anything runs.
+    let before = fake.calls().len();
+    let mut forged = web("prod-admin/web");
+    forged.identity = "arn:aws:eks:us-east-1:999999999999:cluster/web".into();
+    let refused = core
+        .cloud_import_prepare("main".into(), vec![forged])
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::InvalidInput);
+    assert_eq!(fake.calls().len(), before);
+}
+
+#[tokio::test]
+async fn stop_owned_removes_prepared_folders() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["aws"]);
+    let core = core_with_profile(&root, &fake).await;
+    fake.script(eks_rules("https://127.0.0.1:9", "{{self}}"));
+    core.cloud_import_prepare("main".into(), vec![web("prod-admin/web")])
+        .await
+        .unwrap();
+    core.cloud_import_prepare("window-2".into(), vec![web("prod-admin/web")])
+        .await
+        .unwrap();
+    assert_eq!(entries(&staging(&root)), 2);
+    // What the app calls when the window reloads or closes.
+    core.subscriptions_stop_owned("main");
+    assert_eq!(entries(&staging(&root)), 1);
+    let gone = core
+        .cloud_import_add("main".into(), vec![])
+        .await
+        .unwrap_err();
+    assert_eq!(gone.code, ErrorCode::NotFound);
+    core.cloud_import_discard("window-2");
+    assert_eq!(entries(&staging(&root)), 0);
 }

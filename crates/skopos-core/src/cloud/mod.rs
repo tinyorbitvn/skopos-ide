@@ -13,6 +13,7 @@ mod api;
 pub(crate) mod aws;
 #[allow(dead_code)]
 pub(crate) mod cli;
+pub(crate) mod import;
 pub(crate) mod imports;
 pub(crate) mod runs;
 
@@ -26,6 +27,7 @@ pub(crate) struct CloudState {
     pub(crate) cli: cli::Cli,
     pub(crate) runs: runs::CloudRuns,
     pub(crate) imports: imports::CloudImports,
+    pub(crate) staging: import::Staging,
 }
 
 impl CloudState {
@@ -34,6 +36,7 @@ impl CloudState {
             cli: cli::Cli::new(&paths.home),
             runs: runs::CloudRuns::default(),
             imports: imports::CloudImports::open(&paths.config, warnings),
+            staging: import::Staging::open(&paths.data),
         }
     }
 }

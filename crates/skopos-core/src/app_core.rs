@@ -894,6 +894,14 @@ impl AppCore {
         &self.inner.portforwards
     }
 
+    pub(crate) fn pasted(&self) -> &PastedConfigs {
+        &self.inner.pasted
+    }
+
+    pub(crate) fn exec_consents(&self) -> &JsonStore<HashMap<ClusterId, ExecConsent>> {
+        &self.inner.exec_consents
+    }
+
     pub(crate) fn home_dir(&self) -> &Path {
         &self.inner.home
     }
