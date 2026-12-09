@@ -11,7 +11,7 @@ import { mockBackend } from "../../test/ipc";
 import { ProfileStep } from "./ProfileStep";
 
 const EMPTY: AwsConfigView = {
-  configPath: "/home/u/.aws/config",
+  configPath: "/Users/u/.aws/config",
   sessions: [],
   profiles: [],
   profileNames: [],
@@ -56,7 +56,7 @@ test("an empty config offers a new SSO session, which is saved and chosen", asyn
   fill("cloud-session-name", "corp");
   fill("cloud-session-url", " https://corp.awsapps.com/start ");
   expect(
-    screen.getByText("Saves [sso-session corp] in /home/u/.aws/config"),
+    screen.getByText("Saves [sso-session corp] in /Users/u/.aws/config"),
   ).toBeTruthy();
   fireEvent.click(screen.getByTestId("cloud-session-create"));
   await waitFor(() =>
