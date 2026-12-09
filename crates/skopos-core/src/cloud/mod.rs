@@ -9,9 +9,7 @@
 pub mod validate;
 
 mod api;
-// Task 3 lands the helpers the later cloud tasks call; remove this allow when they do.
 pub(crate) mod aws;
-#[allow(dead_code)]
 pub(crate) mod cli;
 pub(crate) mod import;
 pub(crate) mod imports;

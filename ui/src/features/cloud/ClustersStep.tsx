@@ -283,11 +283,27 @@ function ClusterPicker(props: { profile: AwsProfile; onCancel(): void }) {
   );
   const [ticked, setTicked] = useState<string[]>([homeRegion(profile)]);
   const [listing, setListing] = useState<Load<Discovery> | null>(null);
+  const [typed, setTyped] = useState(homeRegion(profile));
+  const typedId = useId();
+  // Without a list from the CLI the person types the regions; core validates them.
+  const listed = regions.state === "ready" && regions.value.length > 0;
+  const manual =
+    regions.state === "error" || (regions.state === "ready" && !listed);
+  const typedRegions = [
+    ...new Set(
+      typed
+        .split(/[\s,]+/)
+        .map((r) => r.trim())
+        .filter((r) => r !== ""),
+    ),
+  ];
   // Only regions the CLI listed are asked about.
   const usable =
-    regions.state === "ready"
+    regions.state === "ready" && listed
       ? ticked.filter((r) => regions.value.includes(r))
-      : [];
+      : manual
+        ? typedRegions
+        : [];
 
   async function list(): Promise<void> {
     setListing({ state: "loading" });
@@ -312,20 +328,46 @@ function ClusterPicker(props: { profile: AwsProfile; onCancel(): void }) {
     );
   }
 
+  const regionInput = (
+    <>
+      <Input
+        label="Regions"
+        help="Region names separated by commas"
+        list={typedId}
+        value={typed}
+        onChange={(e) => setTyped(e.target.value)}
+        data-testid="cloud-regions-text"
+      />
+      <datalist id={typedId}>
+        {AWS_REGIONS.map((r) => (
+          <option key={r} value={r} />
+        ))}
+      </datalist>
+    </>
+  );
+
   let regionPicker: ReactNode;
   if (regions.state === "loading") {
     regionPicker = <Spinner label="Listing the regions" />;
   } else if (regions.state === "error") {
     regionPicker = (
-      <ErrorNotice
-        title="Could not list the regions"
-        message={regions.message}
-        onRetry={reloadRegions}
-      />
+      <>
+        <ErrorNotice
+          title="Could not list the regions"
+          message={regions.message}
+          onRetry={reloadRegions}
+        />
+        {regionInput}
+      </>
     );
   } else if (regions.value.length === 0) {
     regionPicker = (
-      <p className={styles.hint}>aws ec2 describe-regions listed no regions.</p>
+      <>
+        <p className={styles.hint}>
+          aws ec2 describe-regions listed no regions.
+        </p>
+        {regionInput}
+      </>
     );
   } else {
     regionPicker = (

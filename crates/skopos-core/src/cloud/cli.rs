@@ -14,8 +14,8 @@ use super::{CloudTool, CloudToolStatus};
 use crate::error::{sanitize_text, CoreResult, ErrorCode, IpcError};
 use crate::process::{Output, ProcessOutput, ProcessSpec};
 
-/// How long `--version` may take; a cold `gcloud` start is slow.
-const VERSION_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long `--version` may take (spec §5.1).
+const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a quick command such as `aws configure set` may take.
 pub(crate) const QUICK_TIMEOUT: Duration = Duration::from_secs(20);
 const CAPTURE_LIMIT: usize = 1024 * 1024;

@@ -189,6 +189,29 @@ test("a chosen profile opens at the regions with its own region ticked", async (
   expect(ipc.callsTo("cloud_aws_accounts")).toHaveLength(0);
 });
 
+test("when the regions cannot be listed, typed regions are asked about", async () => {
+  startAtClusters({
+    kind: "profile",
+    profile: { ...SAVED, name: "prod-admin", region: "eu-west-1" },
+  });
+  const ipc = mockBackend({
+    cloud_aws_regions: () => {
+      throw new Error("not authorized to perform ec2:DescribeRegions");
+    },
+    cloud_discover: () => ({ clusters: [], failures: [] }),
+  });
+  render(<ClustersStep onCancel={() => undefined} />);
+  const text = (await screen.findByTestId(
+    "cloud-regions-text",
+  )) as HTMLInputElement;
+  fireEvent.change(text, { target: { value: "eu-west-1, us-east-2" } });
+  fireEvent.click(screen.getByTestId("cloud-list-clusters"));
+  await waitFor(() => expect(ipc.callsTo("cloud_discover")).toHaveLength(1));
+  expect(ipc.callsTo("cloud_discover")[0]).toMatchObject({
+    request: { regions: ["eu-west-1", "us-east-2"] },
+  });
+});
+
 test("when the portal refuses, the account and the role can be typed", async () => {
   startAtClusters({ kind: "session", session: CORP });
   const ipc = mockBackend({
