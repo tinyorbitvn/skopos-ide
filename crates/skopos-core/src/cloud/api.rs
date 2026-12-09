@@ -1,5 +1,6 @@
 //! The cloud wizard's and Sign in again's calls on `AppCore`.
 
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use k8s_openapi::jiff::Timestamp;
@@ -8,6 +9,8 @@ use super::aws::cache;
 use super::aws::portal::{self, Portal};
 use super::aws::{self, os_args};
 use super::cli::QUICK_TIMEOUT;
+use super::runs::{self, SignInCommand};
+use super::CloudRunEvent;
 use super::{
     validate, AwsAccount, AwsConfigView, AwsProfile, AwsProfileSave, AwsSsoSession, CloudProvider,
     CloudTestHooks, CloudTool, CloudToolStatus, SignInStatus, SignInTarget,
@@ -15,6 +18,12 @@ use super::{
 use crate::app_core::AppCore;
 use crate::error::{CoreResult, ErrorCode, IpcError};
 use crate::secrets::Secret;
+
+/// What a run that ended well still needs before it counts as signed in.
+pub(crate) enum AfterRun {
+    /// The wizard: the CLI's token cache must now hold a fresh token for the target.
+    CheckAws(SignInTarget),
+}
 
 impl AppCore {
     /// Tests and e2e builds point the cloud CLIs, the portal and the AWS config elsewhere.
@@ -187,5 +196,77 @@ impl AppCore {
         let proxy = self.prefs_get().http_proxy;
         let portal = Portal::new(base, proxy.as_deref(), hooks.aws_portal_base.is_none())?;
         Ok((portal, token.token))
+    }
+
+    /// Starts `aws sso login` for the wizard's session or profile in window `owner`.
+    pub async fn cloud_sign_in(
+        &self,
+        target: SignInTarget,
+        owner: String,
+        events: mpsc::Sender<CloudRunEvent>,
+    ) -> CoreResult<String> {
+        let view = self.cloud_aws_config().await?;
+        aws::session_key(&view, &target)?;
+        let (flag, name) = match &target {
+            SignInTarget::AwsSession { name } => ("--sso-session", name.clone()),
+            SignInTarget::AwsProfile { name } => ("--profile", name.clone()),
+        };
+        let cli = &self.cloud().cli;
+        let command = SignInCommand {
+            program: cli.require(CloudTool::Aws)?,
+            args: os_args(&["sso", "login", flag, &name]),
+            env: cli.aws_env(),
+            tool: "aws sso login".to_owned(),
+        };
+        self.cloud_run_spawn(&owner, command, events, AfterRun::CheckAws(target))
+    }
+
+    /// Stops a sign-in. Its window gets its `Finished`.
+    pub fn cloud_run_cancel(&self, run_id: &str) {
+        self.cloud().runs.cancel(run_id);
+    }
+
+    pub(crate) fn cloud_run_spawn(
+        &self,
+        owner: &str,
+        command: SignInCommand,
+        events: mpsc::Sender<CloudRunEvent>,
+        after: AfterRun,
+    ) -> CoreResult<String> {
+        let (id, stop) = self.cloud().runs.start(owner)?;
+        let core = self.clone();
+        let run_id = id.clone();
+        tokio::spawn(async move {
+            let mut finished = runs::drive(command, stop, &events).await;
+            if matches!(finished, CloudRunEvent::Finished { ok: true, .. }) {
+                finished = core.cloud_after_run(after).await;
+            }
+            // Before `Finished`, so the window may start another run as soon as it reads it.
+            core.cloud().runs.finish(&run_id);
+            let _ = events.send(finished).await;
+        });
+        Ok(id)
+    }
+
+    async fn cloud_after_run(&self, after: AfterRun) -> CloudRunEvent {
+        match after {
+            AfterRun::CheckAws(target) => match self.cloud_sign_in_status(target).await {
+                Ok(status) if status.signed_in => CloudRunEvent::Finished {
+                    ok: true,
+                    message: None,
+                },
+                Ok(_) => CloudRunEvent::Finished {
+                    ok: false,
+                    message: Some(format!(
+                        "aws sso login finished, but no sign-in was found in {}.",
+                        self.cloud().cli.aws_cache_dir().display()
+                    )),
+                },
+                Err(error) => CloudRunEvent::Finished {
+                    ok: false,
+                    message: Some(error.message),
+                },
+            },
+        }
     }
 }

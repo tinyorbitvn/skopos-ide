@@ -61,7 +61,7 @@ impl Subscriptions {
 }
 
 impl AppCore {
-    /// Ends the list, object, map, node topology, reachability and Helm subscriptions the
+    /// Ends the list, object, map, node topology, reachability, Helm and cloud sign-in subscriptions the
     /// window `owner` started, on every cluster, for when its page loads again or it closes. A
     /// watch that no other window reads stops as it does after an unsubscribe.
     pub fn subscriptions_stop_owned(&self, owner: &str) {
@@ -70,6 +70,7 @@ impl AppCore {
         self.topologies().stop_owned(owner);
         self.reachabilities().stop_owned(owner);
         self.helm_releases_stop_owned(owner);
+        self.cloud().runs.stop_owned(owner);
     }
 }
 

@@ -4,12 +4,15 @@
 #[path = "support/cloud.rs"]
 mod cloud_support;
 
+use cloud_support::until_finished;
 use cloud_support::{fake_portal, start_core, write_token, FakeCloud};
 use serde_json::json;
+use skopos_core::cloud::CloudRunEvent;
 use skopos_core::cloud::{
     AwsProfileSave, AwsSsoSession, CloudProvider, CloudTestHooks, SignInTarget,
 };
 use skopos_core::error::ErrorCode;
+use tokio::sync::mpsc;
 
 #[tokio::test]
 async fn cloud_tools_finds_the_cli_and_checks_its_version() {
@@ -182,4 +185,181 @@ async fn china_and_govcloud_sessions_never_reach_the_portal() {
             .unwrap_err();
         assert_eq!(roles.code, ErrorCode::Unsupported, "{region}");
     }
+}
+
+const CORP_CACHE: &str = "home/.aws/sso/cache/ee0bfd2552fbd840c02cc48b6e823320543c450f.json";
+
+async fn core_with_corp(
+    root: &tempfile::TempDir,
+    fake: &FakeCloud,
+) -> skopos_core::app_core::AppCore {
+    let core = start_core(root, fake).await;
+    core.cloud_aws_session_save(corp_session()).await.unwrap();
+    core
+}
+
+#[tokio::test]
+async fn sign_in_streams_the_prompt_and_checks_the_token() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["aws"]);
+    let core = core_with_corp(&root, &fake).await;
+    let cache = root.path().join(CORP_CACHE);
+    fake.script(json!([{
+        "tool": "aws",
+        "args": ["sso", "login", "--sso-session", "corp"],
+        "stdout": "Attempting to automatically open the SSO authorization page in your default browser.\n\
+                   If the browser does not open, open the following URL:\n\n\
+                   https://device.sso.us-east-1.amazonaws.com/\n\nThen enter the code:\n\nABCD-EFGH\n",
+        "writeFiles": [{ "path": cache, "content": "{\"accessToken\":\"good-token\",\"expiresAt\":\"2099-01-01T00:00:00Z\"}" }]
+    }]));
+    let (tx, mut rx) = mpsc::channel(64);
+    let target = SignInTarget::AwsSession {
+        name: "corp".into(),
+    };
+    core.cloud_sign_in(target, "main".into(), tx).await.unwrap();
+    let events = until_finished(&mut rx).await;
+    assert!(events.iter().any(|event| matches!(
+        event,
+        CloudRunEvent::Prompt { prompt }
+            if prompt.url.as_deref() == Some("https://device.sso.us-east-1.amazonaws.com/")
+                && prompt.code.as_deref() == Some("ABCD-EFGH")
+    )));
+    assert!(events.iter().any(
+        |event| matches!(event, CloudRunEvent::Line { text } if text == "Then enter the code:")
+    ));
+    assert_eq!(
+        events.last(),
+        Some(&CloudRunEvent::Finished {
+            ok: true,
+            message: None
+        })
+    );
+    let call = &fake.calls_to("aws", &["sso", "login"])[0];
+    assert_eq!(
+        call["env"]["AWS_CONFIG_FILE"],
+        root.path().join("home/.aws/config").to_str().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn a_sign_in_that_leaves_no_token_fails() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["aws"]);
+    let core = core_with_corp(&root, &fake).await;
+    fake.script(json!([{ "tool": "aws", "args": ["sso", "login"] }]));
+    let (tx, mut rx) = mpsc::channel(64);
+    core.cloud_sign_in(
+        SignInTarget::AwsSession {
+            name: "corp".into(),
+        },
+        "main".into(),
+        tx,
+    )
+    .await
+    .unwrap();
+    let events = until_finished(&mut rx).await;
+    let Some(CloudRunEvent::Finished {
+        ok: false,
+        message: Some(message),
+    }) = events.last()
+    else {
+        panic!("{events:?}");
+    };
+    assert!(
+        message.starts_with("aws sso login finished, but no sign-in was found in "),
+        "{message}"
+    );
+
+    fake.script(json!([{ "tool": "aws", "args": ["sso", "login"], "stderr": "Error: refused\n", "exit": 255 }]));
+    let (tx, mut rx) = mpsc::channel(64);
+    core.cloud_sign_in(
+        SignInTarget::AwsSession {
+            name: "corp".into(),
+        },
+        "main".into(),
+        tx,
+    )
+    .await
+    .unwrap();
+    let events = until_finished(&mut rx).await;
+    assert_eq!(
+        events.last(),
+        Some(&CloudRunEvent::Finished {
+            ok: false,
+            message: Some("Error: refused".into())
+        })
+    );
+}
+
+#[tokio::test]
+async fn one_sign_in_per_window() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["aws"]);
+    let core = core_with_corp(&root, &fake).await;
+    fake.script(json!([{ "tool": "aws", "args": ["sso", "login"], "sleepMs": 30000 }]));
+    let target = SignInTarget::AwsSession {
+        name: "corp".into(),
+    };
+
+    let (tx, mut first_rx) = mpsc::channel(64);
+    let first = core
+        .cloud_sign_in(target.clone(), "main".into(), tx)
+        .await
+        .unwrap();
+    let (tx, _rx) = mpsc::channel(64);
+    let refused = core
+        .cloud_sign_in(target.clone(), "main".into(), tx)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Conflict);
+    assert_eq!(
+        refused.message,
+        "A sign-in is already running in this window."
+    );
+    let (tx, mut other_rx) = mpsc::channel(64);
+    let other = core
+        .cloud_sign_in(target.clone(), "window-2".into(), tx)
+        .await
+        .unwrap();
+
+    core.cloud_run_cancel(&first);
+    assert_eq!(
+        until_finished(&mut first_rx).await.last(),
+        Some(&CloudRunEvent::Finished {
+            ok: false,
+            message: Some("The sign-in was cancelled.".into())
+        })
+    );
+    let (tx, mut again_rx) = mpsc::channel(64);
+    let again = core.cloud_sign_in(target, "main".into(), tx).await.unwrap();
+    core.cloud_run_cancel(&again);
+    core.cloud_run_cancel(&other);
+    until_finished(&mut again_rx).await;
+    until_finished(&mut other_rx).await;
+}
+
+#[tokio::test]
+async fn stop_owned_ends_the_run_and_frees_the_window() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["aws"]);
+    let core = core_with_corp(&root, &fake).await;
+    fake.script(json!([{ "tool": "aws", "args": ["sso", "login"], "sleepMs": 30000 }]));
+    let target = SignInTarget::AwsSession {
+        name: "corp".into(),
+    };
+    let (tx, mut rx) = mpsc::channel(64);
+    core.cloud_sign_in(target.clone(), "main".into(), tx)
+        .await
+        .unwrap();
+    // What the app calls when the window reloads or closes.
+    core.subscriptions_stop_owned("main");
+    let events = until_finished(&mut rx).await;
+    assert!(matches!(
+        events.last(),
+        Some(CloudRunEvent::Finished { ok: false, .. })
+    ));
+    let (tx, mut rx) = mpsc::channel(64);
+    let again = core.cloud_sign_in(target, "main".into(), tx).await.unwrap();
+    core.cloud_run_cancel(&again);
+    until_finished(&mut rx).await;
 }

@@ -13,6 +13,7 @@ mod api;
 pub(crate) mod aws;
 #[allow(dead_code)]
 pub(crate) mod cli;
+pub(crate) mod runs;
 
 pub use cli::CloudTestHooks;
 
@@ -21,12 +22,14 @@ use crate::paths::AppPaths;
 /// What the cloud features keep for the life of the app.
 pub(crate) struct CloudState {
     pub(crate) cli: cli::Cli,
+    pub(crate) runs: runs::CloudRuns,
 }
 
 impl CloudState {
     pub(crate) fn new(paths: &AppPaths) -> CloudState {
         CloudState {
             cli: cli::Cli::new(&paths.home),
+            runs: runs::CloudRuns::default(),
         }
     }
 }

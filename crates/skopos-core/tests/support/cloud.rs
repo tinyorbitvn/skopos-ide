@@ -139,3 +139,22 @@ pub async fn fake_portal(token: &'static str) -> String {
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     format!("http://{addr}")
 }
+
+use skopos_core::cloud::CloudRunEvent;
+use tokio::sync::mpsc;
+
+/// The run's events up to and including its `Finished`.
+pub async fn until_finished(rx: &mut mpsc::Receiver<CloudRunEvent>) -> Vec<CloudRunEvent> {
+    let mut events = Vec::new();
+    loop {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(20), rx.recv())
+            .await
+            .expect("the run to finish")
+            .expect("a Finished event before the channel closes");
+        let done = matches!(event, CloudRunEvent::Finished { .. });
+        events.push(event);
+        if done {
+            return events;
+        }
+    }
+}
