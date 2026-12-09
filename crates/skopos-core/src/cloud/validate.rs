@@ -50,6 +50,11 @@ pub fn start_url(value: &str) -> CoreResult<String> {
     if value.is_empty() || value.len() > MAX_URL {
         return Err(refuse());
     }
+    // Url::parse drops tab, CR and LF and percent-encodes spaces, so reject them here: the
+    // returned value is written into an [sso-session] section and must not carry a newline.
+    if value.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(refuse());
+    }
     let url = Url::parse(value).map_err(|_| refuse())?;
     if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
         return Err(refuse());
@@ -130,8 +135,12 @@ mod tests {
             "https://user:pw@example.awsapps.com/start",
             "example.awsapps.com/start",
             "",
+            "https://a.com/\nfoo",
+            "https://a.com/\rfoo",
+            "https://a.com/\tfoo",
+            "https://a.com/a b",
         ] {
-            assert!(start_url(bad).is_err(), "{bad}");
+            assert!(start_url(bad).is_err(), "{bad:?}");
         }
         let long = format!("https://example.com/{}", "a".repeat(2048));
         assert!(start_url(&long).is_err());
