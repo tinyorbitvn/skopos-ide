@@ -87,3 +87,55 @@ pub async fn start_core(root: &TempDir, fake: &FakeCloud) -> AppCore {
     });
     core
 }
+
+/// Writes the token cache file `aws sso login` would write for `session`.
+pub fn write_token(home: &Path, session: &str, token: &str, expires_at: &str) {
+    use sha1::{Digest, Sha1};
+    let key: String = Sha1::digest(session.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let dir = home.join(".aws").join("sso").join("cache");
+    std::fs::create_dir_all(&dir).unwrap();
+    let body = json!({ "accessToken": token, "expiresAt": expires_at, "region": "us-east-1" });
+    std::fs::write(dir.join(format!("{key}.json")), body.to_string()).unwrap();
+}
+
+/// A portal with one account, `111122223333` "Prod", and two roles. Any other token gets 401.
+pub async fn fake_portal(token: &'static str) -> String {
+    use axum::extract::Query;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::get;
+    use axum::{Json, Router};
+    use std::collections::HashMap;
+
+    let ok = move |headers: &HeaderMap| {
+        headers
+            .get("x-amz-sso_bearer_token")
+            .and_then(|v| v.to_str().ok())
+            == Some(token)
+    };
+    let router = Router::new()
+        .route(
+            "/assignment/accounts",
+            get(move |headers: HeaderMap| async move {
+                if !ok(&headers) {
+                    return (StatusCode::UNAUTHORIZED, Json(json!({})));
+                }
+                (StatusCode::OK, Json(json!({ "accountList": [{ "accountId": "111122223333", "accountName": "Prod" }] })))
+            }),
+        )
+        .route(
+            "/assignment/roles",
+            get(move |headers: HeaderMap, Query(_q): Query<HashMap<String, String>>| async move {
+                if !ok(&headers) {
+                    return (StatusCode::UNAUTHORIZED, Json(json!({})));
+                }
+                (StatusCode::OK, Json(json!({ "roleList": [{ "roleName": "ReadOnly" }, { "roleName": "AdministratorAccess" }] })))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    format!("http://{addr}")
+}

@@ -4,9 +4,11 @@
 #[path = "support/cloud.rs"]
 mod cloud_support;
 
-use cloud_support::{start_core, FakeCloud};
+use cloud_support::{fake_portal, start_core, write_token, FakeCloud};
 use serde_json::json;
-use skopos_core::cloud::{AwsProfileSave, AwsSsoSession, CloudProvider, CloudTestHooks};
+use skopos_core::cloud::{
+    AwsProfileSave, AwsSsoSession, CloudProvider, CloudTestHooks, SignInTarget,
+};
 use skopos_core::error::ErrorCode;
 
 #[tokio::test]
@@ -94,4 +96,90 @@ async fn profile_save_runs_configure_set_on_the_config_file() {
     let clash = core.cloud_aws_profile_save(prod_admin()).await.unwrap_err();
     assert_eq!(clash.code, ErrorCode::Conflict);
     assert_eq!(fake.calls_to("aws", &["configure", "set"]).len(), 4);
+}
+
+#[tokio::test]
+async fn sign_in_status_accounts_and_roles_use_the_token_cache() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["aws"]);
+    let core = start_core(&root, &fake).await;
+    let portal = fake_portal("good-token").await;
+    core.set_cloud_test_hooks(CloudTestHooks {
+        search_path: Some(fake.search_path()),
+        aws_portal_base: Some(portal),
+        aws_config_file: Some(root.path().join("home/.aws/config")),
+    });
+    core.cloud_aws_session_save(corp_session()).await.unwrap();
+    let home = root.path().join("home");
+    let target = SignInTarget::AwsSession {
+        name: "corp".into(),
+    };
+
+    // No cache file: not signed in, and the portal is not asked.
+    assert!(
+        !core
+            .cloud_sign_in_status(target.clone())
+            .await
+            .unwrap()
+            .signed_in
+    );
+    let error = core.cloud_aws_accounts("corp".into()).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unauthorized);
+
+    write_token(&home, "corp", "good-token", "2099-01-01T00:00:00Z");
+    let status = core.cloud_sign_in_status(target.clone()).await.unwrap();
+    assert!(status.signed_in);
+    assert_eq!(status.expires_at.as_deref(), Some("2099-01-01T00:00:00Z"));
+    let accounts = core.cloud_aws_accounts("corp".into()).await.unwrap();
+    assert_eq!(accounts[0].id, "111122223333");
+    let roles = core
+        .cloud_aws_roles("corp".into(), "111122223333".into())
+        .await
+        .unwrap();
+    assert_eq!(roles, ["AdministratorAccess", "ReadOnly"]);
+    assert_eq!(
+        core.cloud_aws_roles("corp".into(), "12".into())
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidInput
+    );
+
+    // An expired token counts as signed out.
+    write_token(&home, "corp", "good-token", "2001-01-01T00:00:00Z");
+    assert!(!core.cloud_sign_in_status(target).await.unwrap().signed_in);
+}
+
+#[tokio::test]
+async fn china_and_govcloud_sessions_never_reach_the_portal() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["aws"]);
+    let core = start_core(&root, &fake).await;
+    // Nothing listens here: reaching it would be Unreachable, not Unsupported.
+    core.set_cloud_test_hooks(CloudTestHooks {
+        search_path: Some(fake.search_path()),
+        aws_portal_base: Some("http://127.0.0.1:9".into()),
+        aws_config_file: Some(root.path().join("home/.aws/config")),
+    });
+    let home = root.path().join("home");
+    for (name, region) in [("cn", "cn-north-1"), ("gov", "us-gov-west-1")] {
+        core.cloud_aws_session_save(AwsSsoSession {
+            name: name.into(),
+            start_url: "https://example.awsapps.com/start".into(),
+            region: region.into(),
+        })
+        .await
+        .unwrap();
+        write_token(&home, name, "good-token", "2099-01-01T00:00:00Z");
+        let accounts = core.cloud_aws_accounts(name.into()).await.unwrap_err();
+        assert_eq!(accounts.code, ErrorCode::Unsupported, "{region}");
+        assert!(accounts
+            .message
+            .contains("Type the account ID and role name"));
+        let roles = core
+            .cloud_aws_roles(name.into(), "111122223333".into())
+            .await
+            .unwrap_err();
+        assert_eq!(roles.code, ErrorCode::Unsupported, "{region}");
+    }
 }
