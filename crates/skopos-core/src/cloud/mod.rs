@@ -8,6 +8,28 @@
 
 pub mod validate;
 
+mod api;
+// Task 3 lands the helpers the later cloud tasks call; remove this allow when they do.
+#[allow(dead_code)]
+pub(crate) mod cli;
+
+pub use cli::CloudTestHooks;
+
+use crate::paths::AppPaths;
+
+/// What the cloud features keep for the life of the app.
+pub(crate) struct CloudState {
+    pub(crate) cli: cli::Cli,
+}
+
+impl CloudState {
+    pub(crate) fn new(paths: &AppPaths) -> CloudState {
+        CloudState {
+            cli: cli::Cli::new(&paths.home),
+        }
+    }
+}
+
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 

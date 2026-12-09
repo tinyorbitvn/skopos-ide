@@ -6,6 +6,9 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
+use skopos_core::app_core::AppCore;
+use skopos_core::cloud::CloudTestHooks;
+use skopos_core::paths::AppPaths;
 use tempfile::TempDir;
 
 pub const FAKE_CLOUD: &str = env!("CARGO_BIN_EXE_skopos-fakecloud");
@@ -66,4 +69,21 @@ impl FakeCloud {
             })
             .collect()
     }
+}
+
+pub fn paths_in(root: &Path) -> AppPaths {
+    AppPaths::under(&root.join("app"), &root.join("home"))
+}
+
+/// A core whose cloud CLIs are `fake`'s and whose AWS config is `<root>/home/.aws/config`.
+pub async fn start_core(root: &TempDir, fake: &FakeCloud) -> AppCore {
+    let core = AppCore::start_with_kubeconfig_env(paths_in(root.path()), None)
+        .await
+        .unwrap();
+    core.set_cloud_test_hooks(CloudTestHooks {
+        search_path: Some(fake.search_path()),
+        aws_portal_base: None,
+        aws_config_file: Some(root.path().join("home").join(".aws").join("config")),
+    });
+    core
 }

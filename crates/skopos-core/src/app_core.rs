@@ -179,6 +179,7 @@ struct Inner {
     quit: QuitWatch,
     /// The agents' probe results of this app run (agents spec §4.2).
     agent_probes: AgentProbes,
+    cloud: crate::cloud::CloudState,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -415,6 +416,7 @@ impl AppCore {
                 updates,
                 quit: QuitWatch::default(),
                 agent_probes: AgentProbes::default(),
+                cloud: crate::cloud::CloudState::new(&paths),
             }),
         };
         // Before anything connects (tunnels spec §5.4).
@@ -893,6 +895,10 @@ impl AppCore {
 
     pub(crate) fn home_dir(&self) -> &Path {
         &self.inner.home
+    }
+
+    pub(crate) fn cloud(&self) -> &crate::cloud::CloudState {
+        &self.inner.cloud
     }
 
     /// The app's data folder.
