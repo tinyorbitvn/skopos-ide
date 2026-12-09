@@ -6,6 +6,8 @@ release notes (see `docs/releasing.md`).
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-09
+
 - **Credential plugins without console windows:** a kubeconfig's exec plugin (such as `aws eks get-token`,
   `kubelogin` or `gke-gcloud-auth-plugin`) no longer opens a console window on Windows, and runs once per connect
   instead of three times. When it fails while the cluster is connected, for example because an SSO sign-in expired,
