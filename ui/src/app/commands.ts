@@ -41,6 +41,7 @@ import type { ApiResourceInfo } from "../ipc/generated/ApiResourceInfo";
 import type { Theme } from "../ipc/generated/Theme";
 import { visibleSections } from "../kinds/nav";
 import { useAgentChat } from "../stores/agentChat";
+import { useCloudWizard } from "../stores/cloudWizard";
 import { disconnectCluster } from "../stores/clusters";
 import { usePrefs } from "../stores/prefs";
 import { useShell } from "../stores/shell";
@@ -69,6 +70,7 @@ export type CommandId =
   | "catalog"
   | "preferences"
   | "add-cluster"
+  | "add-cloud-clusters"
   | "install-chart"
   | "terminal"
   | "disconnect"
@@ -226,6 +228,15 @@ export const COMMANDS: readonly AppCommand[] = [
     run: (ctx) => {
       go(ctx, "/catalog");
       useShell.getState().openAddCluster();
+    },
+  },
+  {
+    id: "add-cloud-clusters",
+    label: () => "Add clusters from a cloud account…",
+    icon: Plus,
+    available: always,
+    run: () => {
+      useCloudWizard.getState().openWizard();
     },
   },
   {

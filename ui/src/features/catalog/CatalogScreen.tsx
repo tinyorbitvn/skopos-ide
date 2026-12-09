@@ -14,6 +14,7 @@ import { failureMessage } from "../../ipc/client";
 import type { CatalogFolder } from "../../ipc/generated/CatalogFolder";
 import type { ClusterEntry } from "../../ipc/generated/ClusterEntry";
 import { useCatalog } from "../../stores/catalog";
+import { useCloudWizard } from "../../stores/cloudWizard";
 import { useFolders } from "../../stores/folders";
 import { useShell } from "../../stores/shell";
 import { useUiState } from "../../stores/uiState";
@@ -56,6 +57,7 @@ export function CatalogScreen() {
   const folders = useFolders((s) => s.folders);
   const placements = useFolders((s) => s.placements);
   const [query, setQuery] = useState("");
+  const openWizard = useCloudWizard((s) => s.openWizard);
   const addClusterOpen = useShell((s) => s.addClusterOpen);
   const closeAddCluster = useShell((s) => s.closeAddCluster);
   const [removing, setRemoving] = useState<ClusterEntry | null>(null);
@@ -170,6 +172,11 @@ export function CatalogScreen() {
               and in <code>$KUBECONFIG</code>. Add a kubeconfig file there, or
               paste one in.
             </>
+          }
+          action={
+            <Button onClick={openWizard} data-testid="catalog-add-cloud">
+              Add from a cloud account…
+            </Button>
           }
         />
       </div>

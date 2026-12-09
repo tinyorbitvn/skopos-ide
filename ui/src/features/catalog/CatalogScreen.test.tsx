@@ -11,6 +11,10 @@ import { beforeEach, expect, test } from "vitest";
 import type { ClusterEntry } from "../../ipc/generated/ClusterEntry";
 import { resetCatalogForTest, useCatalog } from "../../stores/catalog";
 import {
+  resetCloudWizardForTest,
+  useCloudWizard,
+} from "../../stores/cloudWizard";
+import {
   resetExecConsentForTest,
   useExecConsent,
 } from "../../stores/execConsent";
@@ -51,6 +55,7 @@ function openRowMenu(context: string) {
 
 beforeEach(() => {
   resetCatalogForTest();
+  resetCloudWizardForTest();
   resetShellForTest();
   resetExecConsentForTest();
 });
@@ -445,4 +450,11 @@ test("a row's Connect asks before the kubeconfig runs a program", async () => {
   );
 
   await waitFor(() => expect(useExecConsent.getState().clusterId).toBe("a"));
+});
+
+test("the empty catalog opens the cloud wizard", async () => {
+  await show([]);
+  expect(screen.getByText(/~\/\.kube/)).toBeTruthy();
+  fireEvent.click(screen.getByTestId("catalog-add-cloud"));
+  expect(useCloudWizard.getState().open).toBe(true);
 });
