@@ -1,5 +1,7 @@
 //! The cloud wizard's and Sign in again's calls on `AppCore`.
 
+use std::collections::HashSet;
+
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -13,7 +15,8 @@ use super::runs::{self, SignInCommand};
 use super::CloudRunEvent;
 use super::{
     validate, AwsAccount, AwsConfigView, AwsProfile, AwsProfileSave, AwsSsoSession, CloudProvider,
-    CloudTestHooks, CloudTool, CloudToolStatus, SignInStatus, SignInTarget,
+    CloudTestHooks, CloudTool, CloudToolStatus, DiscoverRequest, Discovery, SignInStatus,
+    SignInTarget,
 };
 use crate::app_core::AppCore;
 use crate::error::{CoreResult, ErrorCode, IpcError};
@@ -26,6 +29,53 @@ pub(crate) enum AfterRun {
 }
 
 impl AppCore {
+    /// The regions enabled for `profile`'s account.
+    pub async fn cloud_aws_regions(&self, profile: String) -> CoreResult<Vec<String>> {
+        let found = self.aws_profile(&profile).await?;
+        aws::eks::regions(&self.cloud().cli, &found).await
+    }
+
+    /// The clusters the request's profile can see in its locations (spec §6.1.6).
+    pub async fn cloud_discover(&self, request: DiscoverRequest) -> CoreResult<Discovery> {
+        match request {
+            DiscoverRequest::Aws { profile, regions } => {
+                if regions.is_empty() || regions.len() > 40 {
+                    return Err(IpcError::new(
+                        ErrorCode::InvalidInput,
+                        "Pick between 1 and 40 regions.",
+                    ));
+                }
+                for region in &regions {
+                    validate::aws_region(region)?;
+                }
+                let found = self.aws_profile(&profile).await?;
+                let catalog: HashSet<String> = self
+                    .catalog_list()
+                    .into_iter()
+                    .map(|entry| entry.id)
+                    .collect();
+                let added = self
+                    .cloud()
+                    .imports
+                    .added(&catalog, CloudProvider::Aws, &profile);
+                aws::eks::discover(&self.cloud().cli, &found, regions, &added).await
+            }
+        }
+    }
+
+    pub(crate) async fn aws_profile(&self, name: &str) -> CoreResult<AwsProfile> {
+        validate::profile_name(name)?;
+        let view = self.cloud_aws_config().await?;
+        let missing = format!(
+            "There is no SSO profile named {name} in {}.",
+            view.config_path
+        );
+        view.profiles
+            .into_iter()
+            .find(|profile| profile.name == name)
+            .ok_or_else(|| IpcError::new(ErrorCode::NotFound, missing))
+    }
+
     /// Tests and e2e builds point the cloud CLIs, the portal and the AWS config elsewhere.
     pub fn set_cloud_test_hooks(&self, hooks: CloudTestHooks) {
         self.cloud().cli.set_hooks(hooks);

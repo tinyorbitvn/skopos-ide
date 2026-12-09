@@ -372,6 +372,7 @@ impl AppCore {
             connections.clone(),
         ));
 
+        let cloud = crate::cloud::CloudState::new(&paths, &mut warnings);
         let core = AppCore {
             inner: Arc::new(Inner {
                 prefs,
@@ -416,7 +417,7 @@ impl AppCore {
                 updates,
                 quit: QuitWatch::default(),
                 agent_probes: AgentProbes::default(),
-                cloud: crate::cloud::CloudState::new(&paths),
+                cloud,
             }),
         };
         // Before anything connects (tunnels spec §5.4).

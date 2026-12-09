@@ -8,6 +8,7 @@ use cloud_support::until_finished;
 use cloud_support::{fake_portal, start_core, write_token, FakeCloud};
 use serde_json::json;
 use skopos_core::cloud::CloudRunEvent;
+use skopos_core::cloud::DiscoverRequest;
 use skopos_core::cloud::{
     AwsProfileSave, AwsSsoSession, CloudProvider, CloudTestHooks, SignInTarget,
 };
@@ -362,4 +363,95 @@ async fn stop_owned_ends_the_run_and_frees_the_window() {
     let again = core.cloud_sign_in(target, "main".into(), tx).await.unwrap();
     core.cloud_run_cancel(&again);
     until_finished(&mut rx).await;
+}
+
+/// A core with the `corp` session and the `prod-admin` profile (account 111122223333,
+/// region eu-west-1).
+async fn core_with_profile(
+    root: &tempfile::TempDir,
+    fake: &FakeCloud,
+) -> skopos_core::app_core::AppCore {
+    let core = core_with_corp(root, fake).await;
+    fake.script(
+        json!([{ "tool": "aws", "args": ["configure", "set"], "builtin": "awsConfigureSet" }]),
+    );
+    core.cloud_aws_profile_save(prod_admin()).await.unwrap();
+    core
+}
+
+#[tokio::test]
+async fn invalid_names_from_the_cli_never_reach_a_command() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["aws"]);
+    let core = core_with_profile(&root, &fake).await;
+    fake.script(json!([
+        { "tool": "aws", "args": ["ec2", "describe-regions"],
+          "stdout": "{\"Regions\":[{\"RegionName\":\"us-east-1\"},{\"RegionName\":\"../x\"},{\"RegionName\":\"eu-west-1\"}]}" },
+        { "tool": "aws", "args": ["eks", "list-clusters", "--profile", "prod-admin", "--region", "us-east-1"],
+          "stdout": "{\"clusters\":[\"web\",\"web app\",\"../x\"]}" },
+        { "tool": "aws", "args": ["eks", "list-clusters", "--profile", "prod-admin", "--region", "eu-west-1"],
+          "stderr": "An error occurred (AccessDeniedException) when calling the ListClusters operation\n", "exit": 254 }
+    ]));
+    let regions = core.cloud_aws_regions("prod-admin".into()).await.unwrap();
+    assert_eq!(regions, ["eu-west-1", "us-east-1"]);
+    let regions_call = &fake.calls_to("aws", &["ec2", "describe-regions"])[0];
+    assert_eq!(
+        regions_call["args"],
+        json!([
+            "ec2",
+            "describe-regions",
+            "--profile",
+            "prod-admin",
+            "--region",
+            "eu-west-1",
+            "--output",
+            "json"
+        ])
+    );
+
+    let found = core
+        .cloud_discover(DiscoverRequest::Aws {
+            profile: "prod-admin".into(),
+            regions,
+        })
+        .await
+        .unwrap();
+    assert_eq!(found.clusters.len(), 1);
+    let web = &found.clusters[0];
+    assert_eq!(
+        web.identity,
+        "arn:aws:eks:us-east-1:111122223333:cluster/web"
+    );
+    assert_eq!(web.context_name, "prod-admin/web");
+    assert_eq!(web.location, "us-east-1");
+    assert!(!web.already_added);
+    assert_eq!(found.failures.len(), 3);
+    assert_eq!(found.failures[0].location, "eu-west-1");
+    assert_eq!(
+        found.failures[0].message,
+        "An error occurred (AccessDeniedException) when calling the ListClusters operation"
+    );
+    assert!(found
+        .failures
+        .iter()
+        .any(|f| f.location == "us-east-1" && f.message.contains("web app")));
+
+    // A bad region from the window is refused before anything runs.
+    let before = fake.calls().len();
+    let bad = core
+        .cloud_discover(DiscoverRequest::Aws {
+            profile: "prod-admin".into(),
+            regions: vec!["../x".into()],
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(bad.code, ErrorCode::InvalidInput);
+    assert_eq!(fake.calls().len(), before);
+    for call in fake.calls() {
+        let args = call["args"].to_string();
+        assert!(
+            !args.contains("web app") && !args.contains("../x"),
+            "{args}"
+        );
+    }
 }

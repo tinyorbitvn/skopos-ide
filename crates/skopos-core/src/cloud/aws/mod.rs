@@ -2,6 +2,7 @@
 
 pub(crate) mod cache;
 pub(crate) mod config;
+pub(crate) mod eks;
 pub(crate) mod portal;
 
 use std::ffi::OsString;
