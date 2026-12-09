@@ -7,6 +7,7 @@ import type { ConnectionState } from "../../ipc/generated/ConnectionState";
 import type { FailureKind } from "../../ipc/generated/FailureKind";
 import { useSignInPrompt } from "../../stores/clusters";
 import { TUNNELS_ANCHOR } from "../prefs/TunnelsSection";
+import { CloudSignIn, useClusterSignIn } from "./CloudSignIn";
 import styles from "./ClusterScreen.module.css";
 import { SignInPromptCard } from "./SignInPromptCard";
 
@@ -80,6 +81,8 @@ export function ConnectionPanel(props: {
   const navigate = useNavigate();
   const log = useConnectionLog(props.id, state);
   const signIn = useSignInPrompt(props.id);
+  const expired = state.status === "failed" && state.kind === "signInRequired";
+  const cloud = useClusterSignIn(props.id, expired);
   const again = state.status === "failed" || props.reconnect;
   // The kubeconfig waits for permission to run a program: connecting again asks.
   const review = state.status === "failed" && state.kind === "execNotAllowed";
@@ -115,10 +118,13 @@ export function ConnectionPanel(props: {
         <>
           <h3 className={styles.heading}>{HEADINGS[state.kind]}</h3>
           <p className={styles.message}>{state.message}</p>
-          {state.kind === "signInRequired" ? (
+          {state.kind === "signInRequired" && cloud === null ? (
             <p className={styles.message} data-testid="cluster-sign-in-hint">
               {SIGN_IN_HINT}
             </p>
+          ) : null}
+          {state.kind === "signInRequired" && cloud ? (
+            <CloudSignIn id={props.id} target={cloud} />
           ) : null}
         </>
       ) : null}

@@ -8,7 +8,9 @@ Specs (Milestone A and one per later feature) are kept locally, not in git. Late
 ## Product
 
 - **Catalog and clusters:** kubeconfig files are watched and synced into a catalog with folders
-  and a hotbar; several clusters connect at once, one failing never affects another. A cluster can reach its API server through a named proxy or SSH tunnel.
+  and a hotbar; several clusters connect at once, one failing never affects another. A cluster can reach its API server through a named proxy or SSH tunnel. A wizard adds EKS clusters
+  from an AWS IAM Identity Center account, and a cluster whose CLI sign-in expired offers Sign in
+  again.
 - **Shell:** sidebar, tabs across several windows (restored on restart), command palette, dock.
 - **Resources:** live tables per kind (columns, status badges, filter by any column), a detail
   drawer with actions, a YAML editor to edit and create, cluster and section overviews, a
@@ -82,6 +84,13 @@ Specs (Milestone A and one per later feature) are kept locally, not in git. Late
   ends the connection as `FailureKind::SignInRequired` until the user reconnects. A sign-in prompt
   it prints on stderr (a device code) reaches the windows as `cluster://sign-in` (`cluster/sign_in.rs`),
   sanitized, in memory only and never in the connection log, and gives that run `ConnectTimeouts::sign_in`.
+- Cloud (`skopos-core/src/cloud/`): the wizard runs the cloud CLIs (`aws` in this version) with an
+  argument array. The one config write the app makes itself is an appended `[sso-session]` block;
+  profiles go through `aws configure set`. The SSO token is read from the CLI's cache only for the
+  portal API and is never logged, serialised or sent over IPC. Imports are staged per window, then
+  written to the pasted folder with exec consent from the stored file's fingerprint.
+  `cloud/recognize.rs` maps a failed `aws`, `kubelogin` (azurecli) or `gke-gcloud-auth-plugin`
+  entry to its CLI sign-in for Sign in again.
 - Argo CD actions write the Application through the Kubernetes API, not the Argo CD API server.
 - Tunnels (`skopos-core/src/tunnels/`): named proxy tunnels behind one local CONNECT gateway on
   `127.0.0.1`, with a per-run token per tunnel and an allowlist of each cluster's API server and
@@ -108,8 +117,8 @@ Specs (Milestone A and one per later feature) are kept locally, not in git. Late
   app binary's hidden `--agent-mcp` and askpass modes are parsed in `main.rs` before Tauri starts.
 - Test doubles: `skopos-fakekube` is a fake API server for core tests and the smoke e2e;
   `skopos-fakeagent` is a scripted ACP agent, `skopos-agent-host` stands in for the app
-  binary as `--agent-mcp` and as `SSH_ASKPASS` in tests, `skopos-fakessh` is a scripted `ssh`,
-  and `skopos-fakesshd` is an SSH server (russh) for the real `ssh`. None ship.
+  binary as `--agent-mcp` and as `SSH_ASKPASS` in tests, `skopos-fakessh` is a scripted `ssh`, `skopos-fakecloud` plays the cloud CLI its file is
+  named after (`aws`, `az`, `gcloud`, …), and `skopos-fakesshd` is an SSH server (russh) for the real `ssh`. None ship.
 - E2E: WebdriverIO with `tauri-plugin-wdio-webdriver`, compiled only under the Cargo feature
   `e2e`; `SKOPOS_E2E_SPEC_SET` picks `full`, `smoke` or `screens`.
 - UI: TinyOrbit tokens (`ui/src/design/tinyorbit.css`), semantic tokens only in product CSS, CSS

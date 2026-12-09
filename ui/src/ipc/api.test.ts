@@ -4,6 +4,7 @@ import { mockBackend } from "../test/ipc";
 import { api } from "./api";
 import type { ChatEvent } from "./generated/ChatEvent";
 import type { ChatScope } from "./generated/ChatScope";
+import type { CloudRunEvent } from "./generated/CloudRunEvent";
 import type { GraphEvent } from "./generated/GraphEvent";
 import type { HelmInstallRequest } from "./generated/HelmInstallRequest";
 import type { HelmReleasesEvent } from "./generated/HelmReleasesEvent";
@@ -771,4 +772,36 @@ test("chat_start gets the scope, the agent, the chat to continue and a channel, 
     { type: "working", working: true },
     { type: "closed", reason: null },
   ]);
+});
+
+test("a cloud sign-in hands its events over and the wrappers send camelCase arguments", async () => {
+  const seen: CloudRunEvent[] = [];
+  const backend = mockBackend({
+    cloud_sign_in: () => "cloud-run-1",
+    cloud_aws_roles: () => ["ReadOnly"],
+    cloud_import_add: () => [],
+  });
+  await expect(
+    api.cloudSignIn({ kind: "awsSession", name: "corp" }, (event) =>
+      seen.push(event),
+    ),
+  ).resolves.toBe("cloud-run-1");
+  const sent = backend.callsTo("cloud_sign_in")[0] ?? {};
+  expect(sent.target).toEqual({ kind: "awsSession", name: "corp" });
+  const onEvent = sent.onEvent as Channel<CloudRunEvent>;
+  onEvent.onmessage({ type: "line", text: "Then enter the code:" });
+  onEvent.onmessage({ type: "finished", ok: true, message: null });
+  expect(seen).toEqual([
+    { type: "line", text: "Then enter the code:" },
+    { type: "finished", ok: true, message: null },
+  ]);
+  await api.cloudAwsRoles("corp", "111122223333");
+  expect(backend.callsTo("cloud_aws_roles")[0]).toEqual({
+    session: "corp",
+    accountId: "111122223333",
+  });
+  await api.cloudImportAdd([{ prepareId: "p1", contextName: "prod/web" }]);
+  expect(backend.callsTo("cloud_import_add")[0]).toEqual({
+    items: [{ prepareId: "p1", contextName: "prod/web" }],
+  });
 });

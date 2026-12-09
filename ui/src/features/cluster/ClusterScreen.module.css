@@ -43,6 +43,31 @@
   gap: var(--space-5);
 }
 
+.cloudSignIn {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.cloudLines {
+  margin: 0;
+  padding: var(--space-5) var(--space-7);
+  max-height: 160px;
+  overflow: auto;
+  background: var(--surface-sunken);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  font: var(--type-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.cloudCommand {
+  font: var(--type-mono);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
 .log {
   margin: 0;
   padding: var(--space-5) var(--space-7);

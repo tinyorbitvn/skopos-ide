@@ -1,3 +1,4 @@
+import type { Channel } from "@tauri-apps/api/core";
 import {
   act,
   fireEvent,
@@ -8,6 +9,7 @@ import {
 import { MemoryRouter, Route, Routes } from "react-router";
 import { beforeEach, expect, test } from "vitest";
 import { TabView } from "../../app/tabs/TabView";
+import type { CloudRunEvent } from "../../ipc/generated/CloudRunEvent";
 import type { ConnectionLogEntry } from "../../ipc/generated/ConnectionLogEntry";
 import type { ConnectionState } from "../../ipc/generated/ConnectionState";
 import type { SignInPrompt } from "../../ipc/generated/SignInPrompt";
@@ -277,11 +279,11 @@ test("an expired sign-in says to sign in again and reconnect", async () => {
     message:
       'auth plugin "aws" failed with status 255: Error when retrieving token from sso: Token has expired and refresh failed',
   } as const;
-  const ipc = await show(expired);
+  const ipc = await show(expired, { cluster_cloud_sign_in_target: () => null });
 
   expect(await screen.findByText("Sign-in needed")).toBeTruthy();
   expect(screen.getByText(expired.message)).toBeTruthy();
-  expect(screen.getByTestId("cluster-sign-in-hint").textContent).toBe(
+  expect((await screen.findByTestId("cluster-sign-in-hint")).textContent).toBe(
     "The credential plugin failed, which usually means its sign-in expired. It does not run again until you reconnect. Sign in again with the tool that set up this kubeconfig, then reconnect.",
   );
   // Nothing runs the plugin again on its own.
@@ -372,4 +374,103 @@ test("a prompt without a page the app may open shows its lines only", async () =
   expect(prompt.textContent).toContain("http://login.example.com/device");
   expect(screen.queryByTestId("cluster-sign-in-open")).toBeNull();
   expect(screen.queryByTestId("cluster-sign-in-code")).toBeNull();
+});
+
+const EXPIRED = {
+  status: "failed",
+  kind: "signInRequired",
+  message:
+    'auth plugin "aws" failed with status 255: Error when retrieving token from sso: Token has expired and refresh failed',
+} as const;
+
+const AWS_SIGN_IN = {
+  tool: "aws",
+  display: "aws sso login --profile prod-admin",
+  toolFound: true,
+  installUrl:
+    "https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html",
+} as const;
+
+test("a recognised plugin offers Sign in again and streams the run", async () => {
+  let channel: Channel<CloudRunEvent> | undefined;
+  const ipc = await show(EXPIRED, {
+    cluster_cloud_sign_in_target: () => AWS_SIGN_IN,
+    cluster_cloud_sign_in: (args: { onEvent: Channel<CloudRunEvent> }) => {
+      channel = args.onEvent;
+      return "run-1";
+    },
+  });
+  expect(
+    (await screen.findByTestId("cluster-cloud-sign-in-command")).textContent,
+  ).toBe("aws sso login --profile prod-admin");
+  expect(screen.queryByTestId("cluster-sign-in-hint")).toBeNull();
+  expect(ipc.callsTo("cluster_cloud_sign_in_target")[0]).toEqual({
+    id: "id-x",
+  });
+  fireEvent.click(screen.getByTestId("cluster-cloud-sign-in"));
+  await waitFor(() => expect(channel).toBeDefined());
+  expect(ipc.callsTo("cluster_cloud_sign_in")[0]?.id).toBe("id-x");
+  expect(screen.getByTestId("cluster-cloud-sign-in-lines").textContent).toBe(
+    "Running aws sso login --profile prod-admin",
+  );
+  await act(async () => channel?.onmessage({ type: "prompt", prompt: PROMPT }));
+  expect(screen.getByTestId("cluster-sign-in-prompt")).toBeTruthy();
+  expect(screen.getByTestId("cluster-cloud-sign-in-cancel")).toBeTruthy();
+  await act(async () =>
+    channel?.onmessage({
+      type: "finished",
+      ok: false,
+      message: "Error: the token was refused",
+    }),
+  );
+  expect(screen.getByText("Error: the token was refused")).toBeTruthy();
+  expect(screen.getByTestId("cluster-cloud-sign-in")).toBeTruthy();
+  // Nothing reconnects on a failed sign-in.
+  expect(ipc.callsTo("cluster_connect")).toHaveLength(0);
+});
+
+test("Cancel sign-in stops the cluster's run", async () => {
+  const ipc = await show(EXPIRED, {
+    cluster_cloud_sign_in_target: () => AWS_SIGN_IN,
+    cluster_cloud_sign_in: () => "run-1",
+    cloud_run_cancel: () => null,
+  });
+  fireEvent.click(await screen.findByTestId("cluster-cloud-sign-in"));
+  fireEvent.click(await screen.findByTestId("cluster-cloud-sign-in-cancel"));
+  await waitFor(() =>
+    expect(ipc.callsTo("cloud_run_cancel")[0]).toEqual({ runId: "run-1" }),
+  );
+});
+
+test("a recognised plugin whose tool is missing names it and links the install guide", async () => {
+  const ipc = await show(EXPIRED, {
+    cluster_cloud_sign_in_target: () => ({
+      tool: "az",
+      display: "az login",
+      toolFound: false,
+      installUrl: "https://learn.microsoft.com/cli/azure/install-azure-cli",
+    }),
+    open_external: () => null,
+  });
+  expect(
+    (await screen.findByTestId("cluster-cloud-tool-missing")).textContent,
+  ).toBe("az was not found on the PATH.");
+  expect(screen.queryByTestId("cluster-cloud-sign-in")).toBeNull();
+  expect(screen.queryByTestId("cluster-sign-in-hint")).toBeNull();
+  fireEvent.click(screen.getByTestId("cluster-cloud-install"));
+  await waitFor(() =>
+    expect(ipc.callsTo("open_external")[0]).toEqual({
+      url: "https://learn.microsoft.com/cli/azure/install-azure-cli",
+    }),
+  );
+});
+
+test("a failed target call keeps the plain hint", async () => {
+  await show(EXPIRED, {
+    cluster_cloud_sign_in_target: () => {
+      throw new Error("no such cluster");
+    },
+  });
+  expect(await screen.findByTestId("cluster-sign-in-hint")).toBeTruthy();
+  expect(screen.queryByTestId("cluster-cloud-sign-in")).toBeNull();
 });

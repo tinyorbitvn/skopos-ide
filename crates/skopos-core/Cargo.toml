@@ -16,6 +16,10 @@ path = "src/bin/skopos-fakeagent.rs"
 name = "skopos-fakessh"
 path = "src/bin/skopos-fakessh.rs"
 
+[[bin]]
+name = "skopos-fakecloud"
+path = "src/bin/skopos-fakecloud.rs"
+
 [dependencies]
 agent-client-protocol = { workspace = true, features = ["stdio"] }
 base64 = "0.22"
@@ -42,6 +46,7 @@ serde.workspace = true
 serde-saphyr = "2.0"
 serde_json.workspace = true
 serde_yaml_ng.workspace = true
+sha1.workspace = true
 sha2.workspace = true
 shell-words = "1.1.1"
 tar = { version = "0.4", default-features = false }

@@ -146,6 +146,9 @@ test("dialogs sit on a scrim without blur, at 28 % from the top, with the third 
     "0",
     "var(--type-heading)",
   ]);
+  // The cloud wizard's dialog: wider, everything else the same.
+  expect(decls(".wide").width).toBe("min(760px, calc(100vw - 32px))");
+  expect(Object.keys(decls(".wide"))).toEqual(["width"]);
   expect(decls(".footer")["margin-top"]).toBeUndefined();
   expect(CSS_FILES["/src/design/Dialog.module.css"]).not.toMatch(
     /data-state="closed"[^{]*\{[^}]*animation/,

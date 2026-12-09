@@ -11,12 +11,12 @@ mod sign_in;
 mod state;
 
 pub use connect::ConnectTimeouts;
-pub(crate) use connect::{with_proxy_url, write_proxy_url, ProxyOrigin};
+pub(crate) use connect::{prepare_kubeconfig, with_proxy_url, write_proxy_url, ProxyOrigin};
 pub use control_plane::{
     ApiServer, ControlPlane, ControlPlaneComponent, HealthCheck, HealthState, Leader, PodCounts,
 };
 pub use distribution::detect_distribution;
-pub(crate) use exec_command::{exec_command, ExecConsent};
+pub(crate) use exec_command::{exec_command, ExecCommand, ExecConsent};
 pub use exec_command::{ExecCommandKind, ExecEnvVar, ExecRequest, ExecRequestDetails};
 pub(crate) use manager::{ClusterManager, HeldExec};
 pub use manager::{ConnectionLogEntry, LogLevel};

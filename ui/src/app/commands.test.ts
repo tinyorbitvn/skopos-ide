@@ -19,6 +19,7 @@ import type { ApiResourceInfo } from "../ipc/generated/ApiResourceInfo";
 import type { ClusterInfo } from "../ipc/generated/ClusterInfo";
 import type { ConnectionState } from "../ipc/generated/ConnectionState";
 import { resetAgentChatForTest, useAgentChat } from "../stores/agentChat";
+import { resetCloudWizardForTest, useCloudWizard } from "../stores/cloudWizard";
 import { resetPrefsForTest } from "../stores/prefs";
 import { resetShellForTest, useShell } from "../stores/shell";
 import {
@@ -101,6 +102,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.restoreAllMocks();
   resetShellForTest();
+  resetCloudWizardForTest();
   resetUpdatesForTest();
   resetPrefsForTest();
   resetWindowLayoutForTest();
@@ -115,6 +117,7 @@ test("the registry lists the spec's commands in order", () => {
       ["catalog", "Go to the catalog", null],
       ["preferences", "Open Preferences", "preferences"],
       ["add-cluster", "Add a cluster", null],
+      ["add-cloud-clusters", "Add clusters from a cloud account…", null],
       ["install-chart", "Install a Helm chart", null],
       ["terminal", "Open a terminal in prod", "terminal"],
       ["disconnect", "Disconnect prod", null],
@@ -291,6 +294,13 @@ test("add a cluster goes to the catalog and opens the dialog", () => {
   runCommand("add-cluster", ctx);
   expect(ctx.navigate).toHaveBeenCalledWith("/catalog");
   expect(useShell.getState().addClusterOpen).toBe(true);
+});
+
+test("add clusters from a cloud account opens the wizard over the current page", () => {
+  const ctx = context({ pathname: "/cluster/c1" });
+  runCommand("add-cloud-clusters", ctx);
+  expect(ctx.navigate).not.toHaveBeenCalled();
+  expect(useCloudWizard.getState().open).toBe(true);
 });
 
 test("shortcuts and about open their dialogs", () => {

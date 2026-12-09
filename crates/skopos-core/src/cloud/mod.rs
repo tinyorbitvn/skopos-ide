@@ -1,0 +1,387 @@
+//! Cloud sign-in: a wizard that adds EKS clusters from an AWS IAM Identity Center account to
+//! the catalog, and Sign in again for clusters whose exec plugin's sign-in has expired.
+//!
+//! Core drives the cloud CLIs the person installed (`aws`, `az`, `gcloud`) with
+//! non-interactive commands through `process.rs`. The only cloud config write core makes itself
+//! is appending an `[sso-session]` section to the AWS config file. The AWS SSO access token is
+//! read from the CLI's cache only to list accounts and roles, and never leaves core.
+
+pub mod validate;
+
+mod api;
+pub(crate) mod aws;
+pub(crate) mod cli;
+pub(crate) mod import;
+pub(crate) mod imports;
+pub(crate) mod recognize;
+pub(crate) mod runs;
+
+pub use cli::CloudTestHooks;
+
+use crate::paths::AppPaths;
+use crate::store::StoreWarning;
+
+/// What the cloud features keep for the life of the app.
+pub(crate) struct CloudState {
+    pub(crate) cli: cli::Cli,
+    pub(crate) runs: runs::CloudRuns,
+    pub(crate) imports: imports::CloudImports,
+    pub(crate) staging: import::Staging,
+}
+
+impl CloudState {
+    pub(crate) fn new(paths: &AppPaths, warnings: &mut Vec<StoreWarning>) -> CloudState {
+        CloudState {
+            cli: cli::Cli::new(&paths.home),
+            runs: runs::CloudRuns::default(),
+            imports: imports::CloudImports::open(&paths.config, warnings),
+            staging: import::Staging::open(&paths.data),
+        }
+    }
+}
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::cluster::SignInPrompt;
+
+/// A cloud the wizard can add clusters from. Phase 1 offers `Aws`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum CloudProvider {
+    Aws,
+    Azure,
+    Gcp,
+}
+
+/// A CLI the wizard or Sign in again runs, or an exec plugin a kubeconfig names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub enum CloudTool {
+    Aws,
+    Az,
+    Gcloud,
+    Kubelogin,
+    GkeGcloudAuthPlugin,
+}
+
+impl CloudTool {
+    /// The program name looked up on the search path.
+    pub fn binary(self) -> &'static str {
+        match self {
+            CloudTool::Aws => "aws",
+            CloudTool::Az => "az",
+            CloudTool::Gcloud => "gcloud",
+            CloudTool::Kubelogin => "kubelogin",
+            CloudTool::GkeGcloudAuthPlugin => "gke-gcloud-auth-plugin",
+        }
+    }
+
+    /// The official install page.
+    pub fn install_url(self) -> &'static str {
+        match self {
+            CloudTool::Aws => {
+                "https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html"
+            }
+            CloudTool::Az => "https://learn.microsoft.com/en-us/cli/azure/install-azure-cli",
+            CloudTool::Gcloud => "https://cloud.google.com/sdk/docs/install",
+            CloudTool::Kubelogin => "https://azure.github.io/kubelogin/install.html",
+            CloudTool::GkeGcloudAuthPlugin => {
+                "https://cloud.google.com/kubernetes-engine/docs/how-to/cluster-access-for-kubectl"
+            }
+        }
+    }
+
+    /// The tools a provider's wizard needs (spec §5.1).
+    pub fn for_provider(provider: CloudProvider) -> &'static [CloudTool] {
+        match provider {
+            CloudProvider::Aws => &[CloudTool::Aws],
+            CloudProvider::Azure => &[CloudTool::Az, CloudTool::Kubelogin],
+            CloudProvider::Gcp => &[CloudTool::Gcloud, CloudTool::GkeGcloudAuthPlugin],
+        }
+    }
+}
+
+/// One tool as found on the search path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct CloudToolStatus {
+    pub tool: CloudTool,
+    pub binary: String,
+    /// `None` when it is not on the search path.
+    pub path: Option<String>,
+    pub version: Option<String>,
+    /// Why a found tool cannot be used, such as a version that is too old.
+    pub problem: Option<String>,
+    pub install_url: String,
+}
+
+/// An `[sso-session NAME]` section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AwsSsoSession {
+    pub name: String,
+    pub start_url: String,
+    pub region: String,
+}
+
+/// A complete SSO profile: an account and a role behind a session or a legacy start URL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AwsProfile {
+    pub name: String,
+    /// `None` for a legacy profile, which keeps `sso_start_url` itself.
+    pub sso_session: Option<String>,
+    /// The session's or the legacy profile's start URL.
+    pub start_url: String,
+    /// The session's or the legacy profile's SSO region.
+    pub sso_region: String,
+    pub account_id: String,
+    pub role_name: String,
+    /// The profile's default region, if it has one.
+    pub region: Option<String>,
+}
+
+/// What `~/.aws/config` (or `AWS_CONFIG_FILE`) holds for the wizard.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AwsConfigView {
+    pub config_path: String,
+    pub sessions: Vec<AwsSsoSession>,
+    /// The complete SSO profiles.
+    pub profiles: Vec<AwsProfile>,
+    /// Every profile name in the file, SSO or not, so a new profile can avoid them.
+    pub profile_names: Vec<String>,
+    /// "Some lines of … could not be read and were skipped." when lines were skipped.
+    pub note: Option<String>,
+}
+
+/// The profile the Clusters step saves.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AwsProfileSave {
+    pub name: String,
+    pub session: String,
+    pub account_id: String,
+    pub role_name: String,
+    pub region: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AwsAccount {
+    pub id: String,
+    pub name: String,
+    pub email: Option<String>,
+}
+
+/// What the wizard signs in to.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+#[ts(export)]
+pub enum SignInTarget {
+    AwsSession { name: String },
+    AwsProfile { name: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SignInStatus {
+    pub signed_in: bool,
+    /// RFC 3339, when signed in.
+    pub expires_at: Option<String>,
+}
+
+/// One event of a sign-in run, sent to the window that started it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(tag = "type", rename_all = "camelCase")]
+#[ts(export)]
+pub enum CloudRunEvent {
+    /// One sanitized output line, at most 400 characters.
+    Line {
+        text: String,
+    },
+    /// A page to open, and a code when the CLI printed one.
+    Prompt {
+        prompt: SignInPrompt,
+    },
+    Finished {
+        ok: bool,
+        message: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, TS)]
+#[serde(tag = "provider", rename_all = "camelCase")]
+#[ts(export)]
+pub enum DiscoverRequest {
+    Aws {
+        profile: String,
+        regions: Vec<String>,
+    },
+}
+
+/// A cluster the account can see.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct CloudCluster {
+    pub provider: CloudProvider,
+    /// `arn:<partition>:eks:<region>:<account>:cluster/<name>` for EKS.
+    pub identity: String,
+    pub name: String,
+    /// The region (EKS).
+    pub location: String,
+    pub profile: String,
+    /// The default context name, `<profile>/<name>`.
+    pub context_name: String,
+    pub already_added: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct LocationFailure {
+    pub location: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct Discovery {
+    pub clusters: Vec<CloudCluster>,
+    pub failures: Vec<LocationFailure>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct CloudEnvVar {
+    pub name: String,
+    pub value: String,
+}
+
+/// The credential a prepared kubeconfig uses, exactly as staged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+#[ts(export)]
+pub enum PreparedCredential {
+    Exec {
+        program: String,
+        args: Vec<String>,
+        env: Vec<CloudEnvVar>,
+    },
+    /// A client certificate (an AKS local account, phase 2).
+    Certificate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct PreparedCluster {
+    pub prepare_id: String,
+    pub identity: String,
+    pub name: String,
+    pub location: String,
+    pub context_name: String,
+    /// `None` when preparing failed.
+    pub credential: Option<PreparedCredential>,
+    pub failure: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ImportItem {
+    pub prepare_id: String,
+    pub context_name: String,
+}
+
+/// `cluster_id` is set when the cluster was added, `message` when it was not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ImportOutcome {
+    pub prepare_id: String,
+    pub cluster_id: Option<String>,
+    pub context_name: String,
+    pub message: Option<String>,
+}
+
+/// What Sign in again would run for a cluster.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct ClusterSignIn {
+    pub tool: CloudTool,
+    /// The command as shown, such as `aws sso login --profile prod-admin`.
+    pub display: String,
+    pub tool_found: bool,
+    pub install_url: String,
+}
+
+/// One cluster the wizard added (`cloud-imports.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudImport {
+    pub provider: CloudProvider,
+    pub identity: String,
+    pub profile: String,
+    /// The catalog id the import got. The import counts as added while the catalog has it.
+    pub cluster_id: String,
+    /// RFC 3339.
+    pub imported_at: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wire_shapes() {
+        let target: SignInTarget =
+            serde_json::from_str(r#"{"kind":"awsSession","name":"corp"}"#).unwrap();
+        assert_eq!(
+            target,
+            SignInTarget::AwsSession {
+                name: "corp".into()
+            }
+        );
+        let request: DiscoverRequest =
+            serde_json::from_str(r#"{"provider":"aws","profile":"p","regions":["us-east-1"]}"#)
+                .unwrap();
+        assert_eq!(
+            request,
+            DiscoverRequest::Aws {
+                profile: "p".into(),
+                regions: vec!["us-east-1".into()]
+            }
+        );
+        let finished = CloudRunEvent::Finished {
+            ok: true,
+            message: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&finished).unwrap(),
+            r#"{"type":"finished","ok":true,"message":null}"#
+        );
+        assert_eq!(
+            CloudTool::GkeGcloudAuthPlugin.binary(),
+            "gke-gcloud-auth-plugin"
+        );
+        assert_eq!(
+            serde_json::to_string(&CloudTool::GkeGcloudAuthPlugin).unwrap(),
+            r#""gkeGcloudAuthPlugin""#
+        );
+    }
+}

@@ -9,6 +9,8 @@ export function Dialog(props: {
   children: ReactNode;
   footer?: ReactNode;
   testId?: string;
+  /** 760 px instead of 440 px, for a dialog with a table or a stepper (the cloud wizard). */
+  wide?: boolean;
   /** Radix's Escape handler; `event.preventDefault()` keeps the dialog open. */
   onEscapeKeyDown?(event: KeyboardEvent): void;
 }) {
@@ -17,7 +19,9 @@ export function Dialog(props: {
       <RD.Portal>
         <RD.Overlay className={styles.overlay} />
         <RD.Content
-          className={styles.content}
+          className={
+            props.wide ? `${styles.content} ${styles.wide}` : styles.content
+          }
           aria-describedby={undefined}
           data-testid={props.testId}
           onEscapeKeyDown={props.onEscapeKeyDown}

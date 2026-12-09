@@ -8,6 +8,11 @@ import type { AppInfo } from "./generated/AppInfo";
 import type { ApplyResult } from "./generated/ApplyResult";
 import type { ArgoRollbackOptions } from "./generated/ArgoRollbackOptions";
 import type { ArgoSyncOptions } from "./generated/ArgoSyncOptions";
+import type { AwsAccount } from "./generated/AwsAccount";
+import type { AwsConfigView } from "./generated/AwsConfigView";
+import type { AwsProfile } from "./generated/AwsProfile";
+import type { AwsProfileSave } from "./generated/AwsProfileSave";
+import type { AwsSsoSession } from "./generated/AwsSsoSession";
 import type { BindingRef } from "./generated/BindingRef";
 import type { CatalogFolder } from "./generated/CatalogFolder";
 import type { CatalogFolders } from "./generated/CatalogFolders";
@@ -21,15 +26,22 @@ import type { ChatEvent } from "./generated/ChatEvent";
 import type { ChatInfo } from "./generated/ChatInfo";
 import type { ChatScope } from "./generated/ChatScope";
 import type { ChatSummary } from "./generated/ChatSummary";
+import type { CloudCluster } from "./generated/CloudCluster";
+import type { CloudProvider } from "./generated/CloudProvider";
+import type { CloudRunEvent } from "./generated/CloudRunEvent";
+import type { CloudToolStatus } from "./generated/CloudToolStatus";
 import type { ClusterAgentSettings } from "./generated/ClusterAgentSettings";
 import type { ClusterEntry } from "./generated/ClusterEntry";
 import type { ClusterSettings } from "./generated/ClusterSettings";
+import type { ClusterSignIn } from "./generated/ClusterSignIn";
 import type { ConnectionLogEntry } from "./generated/ConnectionLogEntry";
 import type { ConnectionState } from "./generated/ConnectionState";
 import type { ControlPlane } from "./generated/ControlPlane";
 import type { CsrDecision } from "./generated/CsrDecision";
 import type { CsrReview } from "./generated/CsrReview";
 import type { DataChange } from "./generated/DataChange";
+import type { DiscoverRequest } from "./generated/DiscoverRequest";
+import type { Discovery } from "./generated/Discovery";
 import type { DrainEvent } from "./generated/DrainEvent";
 import type { DrainOptions } from "./generated/DrainOptions";
 import type { EditorTab } from "./generated/EditorTab";
@@ -46,6 +58,8 @@ import type { HelmRepo } from "./generated/HelmRepo";
 import type { HelmRepoAdd } from "./generated/HelmRepoAdd";
 import type { HelmRevision } from "./generated/HelmRevision";
 import type { HelmUpgradeRequest } from "./generated/HelmUpgradeRequest";
+import type { ImportItem } from "./generated/ImportItem";
+import type { ImportOutcome } from "./generated/ImportOutcome";
 import type { InvolvedRef } from "./generated/InvolvedRef";
 import type { KindSchema } from "./generated/KindSchema";
 import type { LogDownload } from "./generated/LogDownload";
@@ -68,6 +82,7 @@ import type { ObjectRef } from "./generated/ObjectRef";
 import type { PortForward } from "./generated/PortForward";
 import type { PortForwardSpec } from "./generated/PortForwardSpec";
 import type { Prefs } from "./generated/Prefs";
+import type { PreparedCluster } from "./generated/PreparedCluster";
 import type { Propagation } from "./generated/Propagation";
 import type { ReachEvent } from "./generated/ReachEvent";
 import type { ResourceRef } from "./generated/ResourceRef";
@@ -76,6 +91,8 @@ import type { SecretChange } from "./generated/SecretChange";
 import type { SecretValue } from "./generated/SecretValue";
 import type { SessionEvent } from "./generated/SessionEvent";
 import type { SignInPrompt } from "./generated/SignInPrompt";
+import type { SignInStatus } from "./generated/SignInStatus";
+import type { SignInTarget } from "./generated/SignInTarget";
 import type { SshHostSuggestions } from "./generated/SshHostSuggestions";
 import type { StoredChat } from "./generated/StoredChat";
 import type { SubjectRef } from "./generated/SubjectRef";
@@ -123,6 +140,45 @@ export const api = {
   /** `folder` null: to the top level. */
   catalogClusterPlace: (cluster: string, folder: string | null) =>
     call<void>("catalog_cluster_place", { cluster, folder }),
+  cloudTools: (provider: CloudProvider) =>
+    call<CloudToolStatus[]>("cloud_tools", { provider }),
+  cloudAwsConfig: () => call<AwsConfigView>("cloud_aws_config"),
+  cloudAwsSessionSave: (session: AwsSsoSession) =>
+    call<AwsConfigView>("cloud_aws_session_save", { session }),
+  cloudSignInStatus: (target: SignInTarget) =>
+    call<SignInStatus>("cloud_sign_in_status", { target }),
+  /** Starts the CLI's sign-in; events end with `finished`. Returns the run id. */
+  cloudSignIn: (
+    target: SignInTarget,
+    onEvent: (event: CloudRunEvent) => void,
+  ) =>
+    call<string>("cloud_sign_in", {
+      target,
+      onEvent: new Channel<CloudRunEvent>(onEvent),
+    }),
+  cloudRunCancel: (runId: string) => call<void>("cloud_run_cancel", { runId }),
+  cloudAwsAccounts: (session: string) =>
+    call<AwsAccount[]>("cloud_aws_accounts", { session }),
+  cloudAwsRoles: (session: string, accountId: string) =>
+    call<string[]>("cloud_aws_roles", { session, accountId }),
+  cloudAwsProfileSave: (profile: AwsProfileSave) =>
+    call<AwsProfile>("cloud_aws_profile_save", { profile }),
+  cloudAwsRegions: (profile: string) =>
+    call<string[]>("cloud_aws_regions", { profile }),
+  cloudDiscover: (request: DiscoverRequest) =>
+    call<Discovery>("cloud_discover", { request }),
+  cloudImportPrepare: (clusters: CloudCluster[]) =>
+    call<PreparedCluster[]>("cloud_import_prepare", { clusters }),
+  cloudImportAdd: (items: ImportItem[]) =>
+    call<ImportOutcome[]>("cloud_import_add", { items }),
+  cloudImportDiscard: () => call<void>("cloud_import_discard"),
+  clusterCloudSignInTarget: (id: string) =>
+    call<ClusterSignIn | null>("cluster_cloud_sign_in_target", { id }),
+  clusterCloudSignIn: (id: string, onEvent: (event: CloudRunEvent) => void) =>
+    call<string>("cluster_cloud_sign_in", {
+      id,
+      onEvent: new Channel<CloudRunEvent>(onEvent),
+    }),
   clusterConnect: (id: string) =>
     call<ConnectionState>("cluster_connect", { id }),
   clusterDisconnect: (id: string) => call<void>("cluster_disconnect", { id }),

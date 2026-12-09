@@ -20,7 +20,7 @@ use crate::catalog::folders::CatalogFolders;
 use crate::catalog::{build_entries, ClusterEntry, PastedConfigs};
 use crate::cluster::{
     exec_command, ClusterManager, ConnectTimeouts, ConnectionLogEntry, ConnectionState,
-    ExecConsent, ExecRequest, ExecRequestDetails, HeldExec, SignInPrompt,
+    ExecCommand, ExecConsent, ExecRequest, ExecRequestDetails, HeldExec, SignInPrompt,
 };
 use crate::error::{CoreResult, ErrorCode, IpcError};
 use crate::graph::GraphHub;
@@ -179,6 +179,7 @@ struct Inner {
     quit: QuitWatch,
     /// The agents' probe results of this app run (agents spec §4.2).
     agent_probes: AgentProbes,
+    cloud: crate::cloud::CloudState,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -371,6 +372,7 @@ impl AppCore {
             connections.clone(),
         ));
 
+        let cloud = crate::cloud::CloudState::new(&paths, &mut warnings);
         let core = AppCore {
             inner: Arc::new(Inner {
                 prefs,
@@ -415,6 +417,7 @@ impl AppCore {
                 updates,
                 quit: QuitWatch::default(),
                 agent_probes: AgentProbes::default(),
+                cloud,
             }),
         };
         // Before anything connects (tunnels spec §5.4).
@@ -783,6 +786,18 @@ impl AppCore {
         self.inner.connections.kubeconfig_path(id)
     }
 
+    /// The catalog's context entry for `id`, with its source file.
+    pub(crate) fn context_entry(&self, id: &ClusterId) -> CoreResult<ContextEntry> {
+        self.inner
+            .snapshots
+            .borrow()
+            .entries
+            .iter()
+            .find(|entry| entry.id == *id)
+            .cloned()
+            .ok_or_else(|| IpcError::new(ErrorCode::NotFound, format!("no cluster {id}")))
+    }
+
     /// Writes a single-context kubeconfig for a catalog cluster from its source file, for a
     /// chat's kubeconfig. It needs no connection, so a chat can start while the cluster is
     /// offline. A kubeconfig that runs a command for its credentials is kept only when the
@@ -822,23 +837,37 @@ impl AppCore {
                 return Err(e);
             }
         }
-        // The approval covers the tunnel's target, not this run's gateway URL (spec §5.7).
-        let trust = tunnel
-            .as_ref()
-            .map(|def| crate::cluster::with_proxy_url(&kubeconfig, &def.kind.trust_marker()));
-        let Some(command) = exec_command(trust.as_ref().unwrap_or(&kubeconfig)) else {
+        let Some(command) = self.consent_exec_command(id, &kubeconfig) else {
             return Ok(true);
         };
-        let allowed = self
-            .inner
-            .exec_consents
-            .get()
-            .get(id)
-            .is_some_and(|consent| consent.fingerprint == command.fingerprint);
+        let allowed = self.exec_allowed(id, &command);
         if !allowed {
             let _ = std::fs::remove_file(dest);
         }
         Ok(allowed)
+    }
+
+    /// The exec command of a cluster's kubeconfig as its consent sees it. `kubeconfig` is the
+    /// cluster's context as its source file has it: the approval covers the tunnel's target,
+    /// not this run's gateway URL (spec §5.7).
+    pub(crate) fn consent_exec_command(
+        &self,
+        id: &ClusterId,
+        kubeconfig: &Kubeconfig,
+    ) -> Option<ExecCommand> {
+        let trust = self
+            .cluster_tunnel(id)
+            .map(|def| crate::cluster::with_proxy_url(kubeconfig, &def.kind.trust_marker()));
+        exec_command(trust.as_ref().unwrap_or(kubeconfig))
+    }
+
+    /// Whether the person allowed exactly `command` for the cluster, as a connect requires.
+    pub(crate) fn exec_allowed(&self, id: &ClusterId, command: &ExecCommand) -> bool {
+        self.inner
+            .exec_consents
+            .get()
+            .get(id)
+            .is_some_and(|consent| consent.fingerprint == command.fingerprint)
     }
 
     pub fn cluster_cancel_token(&self, id: &ClusterId) -> CoreResult<CancellationToken> {
@@ -891,8 +920,20 @@ impl AppCore {
         &self.inner.portforwards
     }
 
+    pub(crate) fn pasted(&self) -> &PastedConfigs {
+        &self.inner.pasted
+    }
+
+    pub(crate) fn exec_consents(&self) -> &JsonStore<HashMap<ClusterId, ExecConsent>> {
+        &self.inner.exec_consents
+    }
+
     pub(crate) fn home_dir(&self) -> &Path {
         &self.inner.home
+    }
+
+    pub(crate) fn cloud(&self) -> &crate::cloud::CloudState {
+        &self.inner.cloud
     }
 
     /// The app's data folder.

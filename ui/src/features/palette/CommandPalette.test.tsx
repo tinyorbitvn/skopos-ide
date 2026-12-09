@@ -211,9 +211,9 @@ test("without a query: Commands and Clusters at their caps", async () => {
     "palette-command-catalog",
     "palette-command-preferences",
     "palette-command-add-cluster",
+    "palette-command-add-cloud-clusters",
     "palette-command-shortcuts",
     "palette-command-agent-open",
-    "palette-command-agent-new-chat",
   ]);
   expect(rowIds("clusters")).toHaveLength(8);
   expect(screen.getByTestId("palette-count").textContent).toBe("14 results");

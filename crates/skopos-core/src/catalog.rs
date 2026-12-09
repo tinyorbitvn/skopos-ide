@@ -96,6 +96,15 @@ impl PastedConfigs {
     /// Stores `yaml` under a name taken from its content, so pasting it again
     /// changes nothing, and returns the ids of its contexts.
     pub(crate) fn add(&self, yaml: &str) -> CoreResult<Vec<ClusterId>> {
+        Ok(self
+            .add_with_entries(yaml)?
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect())
+    }
+
+    /// As `add`, returning the stored file's contexts.
+    pub(crate) fn add_with_entries(&self, yaml: &str) -> CoreResult<Vec<ContextEntry>> {
         if yaml.len() as u64 > MAX_FILE_BYTES {
             return Err(invalid("the kubeconfig is over the 10 MiB limit"));
         }
@@ -106,7 +115,7 @@ impl PastedConfigs {
         }
         let _writes = self.lock();
         write_private(&path, yaml.as_bytes())?;
-        Ok(entries.into_iter().map(|entry| entry.id).collect())
+        Ok(entries)
     }
 
     /// Returns whether a pasted file held `id`. The files are consulted rather

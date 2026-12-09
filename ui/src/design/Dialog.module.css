@@ -29,6 +29,10 @@
   z-index: 901;
 }
 
+.wide {
+  width: min(760px, calc(100vw - 32px));
+}
+
 .content[data-state="open"] {
   animation: dialog-rise var(--dur-base) var(--ease-out);
 }

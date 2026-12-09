@@ -1,0 +1,160 @@
+//! The fake cloud CLIs for core tests: copies of `skopos-fakecloud` named after each CLI, with
+//! the script and log beside them.
+#![allow(dead_code)]
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Value};
+use skopos_core::app_core::AppCore;
+use skopos_core::cloud::CloudTestHooks;
+use skopos_core::paths::AppPaths;
+use tempfile::TempDir;
+
+pub const FAKE_CLOUD: &str = env!("CARGO_BIN_EXE_skopos-fakecloud");
+
+pub struct FakeCloud {
+    dir: TempDir,
+}
+
+impl FakeCloud {
+    pub fn new(tools: &[&str]) -> FakeCloud {
+        let dir = tempfile::tempdir().unwrap();
+        for tool in tools {
+            let name = format!("{tool}{}", std::env::consts::EXE_SUFFIX);
+            std::fs::copy(FAKE_CLOUD, dir.path().join(name)).unwrap();
+        }
+        FakeCloud { dir }
+    }
+
+    pub fn dir(&self) -> &Path {
+        self.dir.path()
+    }
+
+    pub fn path(&self, tool: &str) -> PathBuf {
+        self.dir
+            .path()
+            .join(format!("{tool}{}", std::env::consts::EXE_SUFFIX))
+    }
+
+    pub fn search_path(&self) -> OsString {
+        self.dir.path().as_os_str().to_owned()
+    }
+
+    /// Replaces the script with these rules.
+    pub fn script(&self, rules: Value) {
+        let text = serde_json::to_vec(&json!({ "rules": rules })).unwrap();
+        std::fs::write(self.dir.path().join("fakecloud.json"), text).unwrap();
+    }
+
+    pub fn calls(&self) -> Vec<Value> {
+        std::fs::read_to_string(self.dir.path().join("fakecloud.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    /// The runs of `tool` whose arguments start with `prefix`.
+    pub fn calls_to(&self, tool: &str, prefix: &[&str]) -> Vec<Value> {
+        self.calls()
+            .into_iter()
+            .filter(|call| call["tool"] == tool)
+            .filter(|call| {
+                let args = call["args"].as_array().cloned().unwrap_or_default();
+                prefix
+                    .iter()
+                    .enumerate()
+                    .all(|(i, part)| args.get(i).and_then(Value::as_str) == Some(*part))
+            })
+            .collect()
+    }
+}
+
+pub fn paths_in(root: &Path) -> AppPaths {
+    AppPaths::under(&root.join("app"), &root.join("home"))
+}
+
+/// A core whose cloud CLIs are `fake`'s and whose AWS config is `<root>/home/.aws/config`.
+pub async fn start_core(root: &TempDir, fake: &FakeCloud) -> AppCore {
+    let core = AppCore::start_with_kubeconfig_env(paths_in(root.path()), None)
+        .await
+        .unwrap();
+    core.set_cloud_test_hooks(CloudTestHooks {
+        search_path: Some(fake.search_path()),
+        aws_portal_base: None,
+        aws_config_file: Some(root.path().join("home").join(".aws").join("config")),
+    });
+    core
+}
+
+/// Writes the token cache file `aws sso login` would write for `session`.
+pub fn write_token(home: &Path, session: &str, token: &str, expires_at: &str) {
+    use sha1::{Digest, Sha1};
+    let key: String = Sha1::digest(session.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let dir = home.join(".aws").join("sso").join("cache");
+    std::fs::create_dir_all(&dir).unwrap();
+    let body = json!({ "accessToken": token, "expiresAt": expires_at, "region": "us-east-1" });
+    std::fs::write(dir.join(format!("{key}.json")), body.to_string()).unwrap();
+}
+
+/// A portal with one account, `111122223333` "Prod", and two roles. Any other token gets 401.
+pub async fn fake_portal(token: &'static str) -> String {
+    use axum::extract::Query;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::get;
+    use axum::{Json, Router};
+    use std::collections::HashMap;
+
+    let ok = move |headers: &HeaderMap| {
+        headers
+            .get("x-amz-sso_bearer_token")
+            .and_then(|v| v.to_str().ok())
+            == Some(token)
+    };
+    let router = Router::new()
+        .route(
+            "/assignment/accounts",
+            get(move |headers: HeaderMap| async move {
+                if !ok(&headers) {
+                    return (StatusCode::UNAUTHORIZED, Json(json!({})));
+                }
+                (StatusCode::OK, Json(json!({ "accountList": [{ "accountId": "111122223333", "accountName": "Prod" }] })))
+            }),
+        )
+        .route(
+            "/assignment/roles",
+            get(move |headers: HeaderMap, Query(_q): Query<HashMap<String, String>>| async move {
+                if !ok(&headers) {
+                    return (StatusCode::UNAUTHORIZED, Json(json!({})));
+                }
+                (StatusCode::OK, Json(json!({ "roleList": [{ "roleName": "ReadOnly" }, { "roleName": "AdministratorAccess" }] })))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    format!("http://{addr}")
+}
+
+use skopos_core::cloud::CloudRunEvent;
+use tokio::sync::mpsc;
+
+/// The run's events up to and including its `Finished`.
+pub async fn until_finished(rx: &mut mpsc::Receiver<CloudRunEvent>) -> Vec<CloudRunEvent> {
+    let mut events = Vec::new();
+    loop {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(20), rx.recv())
+            .await
+            .expect("the run to finish")
+            .expect("a Finished event before the channel closes");
+        let done = matches!(event, CloudRunEvent::Finished { .. });
+        events.push(event);
+        if done {
+            return events;
+        }
+    }
+}

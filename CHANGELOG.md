@@ -6,6 +6,12 @@ release notes (see `docs/releasing.md`).
 
 ## [Unreleased]
 
+- **Clusters from an AWS account:** a wizard sets up an IAM Identity Center profile, signs in with the AWS CLI,
+  lists the EKS clusters in the regions you pick and adds them to the catalog. Open it from Add cluster, the
+  empty catalog or the command palette.
+- **Sign in again:** a cluster whose `aws`, `kubelogin` or `gke-gcloud-auth-plugin` sign-in has expired offers the
+  CLI's sign-in in its connection panel and reconnects afterwards.
+
 ## [0.19.1] - 2026-12-09
 
 - **Credential plugins without console windows:** a kubeconfig's exec plugin (such as `aws eks get-token`,

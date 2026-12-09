@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, EmptyState, Spinner } from "../design";
 import { AboutDialog } from "../features/about/AboutDialog";
 import { AgentPanel } from "../features/agents/AgentPanel";
+import { CloudWizardDialog } from "../features/cloud/CloudWizardDialog";
 import { ExecConsentDialog } from "../features/cluster/ExecConsentDialog";
 import { Dock } from "../features/dock/Dock";
 import { CommandPalette } from "../features/palette/CommandPalette";
@@ -209,6 +210,7 @@ export function Shell() {
       <ShellRouter>
         <ShellEffects />
         <CommandPalette />
+        <CloudWizardDialog />
         <ShortcutsDialog />
         <AboutDialog />
         <UpdateDialog />
