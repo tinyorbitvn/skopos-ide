@@ -36,6 +36,7 @@ e2e: e2e-build
 	cargo build -p skopos-fakekube
 	cargo build -p skopos-fakesshd
 	cargo build -p skopos-core --bin skopos-fakeagent
+	cargo build -p skopos-core --bin skopos-fakecloud
 	SKOPOS_E2E_SPEC_SET=full $(XVFB) pnpm -C e2e exec wdio run wdio.conf.ts
 test-kind:
 	scripts/kind-up.sh
@@ -55,6 +56,7 @@ test-metrics:
 e2e-smoke: e2e-build
 	cargo build -p skopos-fakekube
 	cargo build -p skopos-core --bin skopos-fakeagent
+	cargo build -p skopos-core --bin skopos-fakecloud
 	SKOPOS_E2E_SPEC_SET=smoke $(XVFB) pnpm -C e2e exec wdio run wdio.conf.ts
 e2e-screens: e2e-build
 	scripts/kind-up.sh

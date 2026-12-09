@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fakeAgentPrefs } from "./fakeagent";
+import { startCloudFixture } from "./fakecloud";
 import { SSHD_PASSWORD_VAR, SSHD_PORT_VAR, startFakeSshd } from "./fakesshd";
 import { startFakeKube } from "./fakekube";
 import { findHelm } from "./helmCharts";
@@ -582,6 +583,7 @@ const FIXTURES: Record<string, SpecFixture> = {
   "hotbar-restart-2-verify": { kubeconfigs: {}, envGroup: "hotbar-restart" },
   connection: { kubeconfigs: {}, start: startConnectionFixture },
   smoke: { kubeconfigs: {}, start: startSmokeFixture },
+  "cloud-wizard": { kubeconfigs: {}, start: startCloudFixture },
   "exec-consent": { kubeconfigs: {}, start: startExecConsentFixture },
   resources: { kubeconfigs: {}, start: startKindFixture },
   editor: { kubeconfigs: {}, start: startKindFixture },
