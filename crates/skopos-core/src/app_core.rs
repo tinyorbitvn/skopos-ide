@@ -786,6 +786,18 @@ impl AppCore {
         self.inner.connections.kubeconfig_path(id)
     }
 
+    /// The catalog's context entry for `id`, with its source file.
+    pub(crate) fn context_entry(&self, id: &ClusterId) -> CoreResult<ContextEntry> {
+        self.inner
+            .snapshots
+            .borrow()
+            .entries
+            .iter()
+            .find(|entry| entry.id == *id)
+            .cloned()
+            .ok_or_else(|| IpcError::new(ErrorCode::NotFound, format!("no cluster {id}")))
+    }
+
     /// Writes a single-context kubeconfig for a catalog cluster from its source file, for a
     /// chat's kubeconfig. It needs no connection, so a chat can start while the cluster is
     /// offline. A kubeconfig that runs a command for its credentials is kept only when the

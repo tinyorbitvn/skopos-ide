@@ -15,6 +15,7 @@ pub(crate) mod aws;
 pub(crate) mod cli;
 pub(crate) mod import;
 pub(crate) mod imports;
+pub(crate) mod recognize;
 pub(crate) mod runs;
 
 pub use cli::CloudTestHooks;

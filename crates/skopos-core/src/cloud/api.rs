@@ -25,15 +25,22 @@ use super::{
 use super::{
     CloudCluster, CloudImport, ImportItem, ImportOutcome, PreparedCluster, PreparedCredential,
 };
+use kube::config::Kubeconfig;
+
+use super::recognize::{recognize, Recognized};
+use super::ClusterSignIn;
 use crate::app_core::{AppCore, CoreEvent};
-use crate::cluster::{exec_command, prepare_kubeconfig, ExecConsent};
+use crate::cluster::{exec_command, prepare_kubeconfig, ConnectionState, ExecConsent, FailureKind};
 use crate::error::{CoreResult, ErrorCode, IpcError};
+use crate::kubeconfig::ClusterId;
 use crate::secrets::Secret;
 
 /// What a run that ended well still needs before it counts as signed in.
 pub(crate) enum AfterRun {
     /// The wizard: the CLI's token cache must now hold a fresh token for the target.
     CheckAws(SignInTarget),
+    /// Sign in again: reconnect the cluster and every cluster waiting on the same sign-in.
+    Reconnect { cluster: ClusterId, key: String },
 }
 
 impl AppCore {
@@ -279,6 +286,87 @@ impl AppCore {
         self.cloud_run_spawn(&owner, command, events, AfterRun::CheckAws(target))
     }
 
+    /// What Sign in again would run for cluster `id`, or `None` when its kubeconfig uses no
+    /// sign-in the app knows (spec §9.2).
+    pub async fn cluster_cloud_sign_in_target(
+        &self,
+        id: ClusterId,
+    ) -> CoreResult<Option<ClusterSignIn>> {
+        let Some(found) = self.cluster_recognized(&id).await? else {
+            return Ok(None);
+        };
+        Ok(Some(ClusterSignIn {
+            tool: found.tool,
+            display: found.display,
+            tool_found: self.cloud().cli.find(found.tool).is_some(),
+            install_url: found.tool.install_url().to_owned(),
+        }))
+    }
+
+    /// Runs the cluster's sign-in in window `owner`; when it ends well, reconnects the cluster
+    /// and every cluster waiting on the same sign-in (spec §9.3).
+    pub async fn cluster_cloud_sign_in(
+        &self,
+        id: ClusterId,
+        owner: String,
+        events: mpsc::Sender<CloudRunEvent>,
+    ) -> CoreResult<String> {
+        let Some(found) = self.cluster_recognized(&id).await? else {
+            return Err(IpcError::new(
+                ErrorCode::Unsupported,
+                "This cluster's kubeconfig does not use a sign-in the app knows.",
+            ));
+        };
+        let cli = &self.cloud().cli;
+        let mut env = if found.tool == CloudTool::Aws {
+            cli.aws_env()
+        } else {
+            Vec::new()
+        };
+        // Later entries win, so the plugin's own config file replaces the default.
+        env.extend(
+            found
+                .env
+                .iter()
+                .map(|(name, value)| (name.into(), value.into())),
+        );
+        let command = SignInCommand {
+            program: cli.require(found.tool)?,
+            args: found.args.iter().map(OsString::from).collect(),
+            env,
+            tool: found.display.clone(),
+        };
+        self.cloud_run_spawn(
+            &owner,
+            command,
+            events,
+            AfterRun::Reconnect {
+                cluster: id,
+                key: found.key,
+            },
+        )
+    }
+
+    async fn cluster_recognized(&self, id: &ClusterId) -> CoreResult<Option<Recognized>> {
+        let entry = self.context_entry(id)?;
+        let data = self.data_dir().to_path_buf();
+        crate::blocking::blocking(move || {
+            let scratch = tempfile::tempdir_in(&data)?;
+            let dest = scratch.path().join("kubeconfig");
+            crate::kubeconfig::extract_context(
+                Path::new(&entry.source_path),
+                &entry.context_name,
+                &dest,
+            )?;
+            let Ok(kubeconfig) = Kubeconfig::read_from(&dest) else {
+                return Ok(None);
+            };
+            Ok(exec_command(&kubeconfig)
+                .and_then(|command| recognize(&command.command, &command.args, &command.env)))
+        })
+        .await
+    }
+
     /// Stops a sign-in. Its window gets its `Finished`.
     pub fn cloud_run_cancel(&self, run_id: &str) {
         self.cloud().runs.cancel(run_id);
@@ -325,6 +413,35 @@ impl AppCore {
                     message: Some(error.message),
                 },
             },
+            AfterRun::Reconnect { cluster, key } => {
+                let mut targets = vec![cluster.clone()];
+                for entry in self.catalog_list() {
+                    let waiting = matches!(
+                        entry.state,
+                        ConnectionState::Failed {
+                            kind: FailureKind::SignInRequired,
+                            ..
+                        }
+                    );
+                    if entry.id == cluster || !waiting {
+                        continue;
+                    }
+                    if let Ok(Some(found)) = self.cluster_recognized(&entry.id).await {
+                        if found.key == key {
+                            targets.push(entry.id);
+                        }
+                    }
+                }
+                for id in targets {
+                    if let Err(error) = self.cluster_connect(&id).await {
+                        tracing::warn!("cannot reconnect {id} after a sign-in: {}", error.message);
+                    }
+                }
+                CloudRunEvent::Finished {
+                    ok: true,
+                    message: None,
+                }
+            }
         }
     }
 

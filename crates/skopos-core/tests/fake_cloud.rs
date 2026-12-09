@@ -11,12 +11,13 @@ use cloud_support::until_finished;
 use cloud_support::{fake_portal, start_core, write_token, FakeCloud};
 use serde_json::json;
 use skopos_core::cloud::CloudRunEvent;
+use skopos_core::cloud::CloudTool;
 use skopos_core::cloud::DiscoverRequest;
 use skopos_core::cloud::{
     AwsProfileSave, AwsSsoSession, CloudProvider, CloudTestHooks, SignInTarget,
 };
 use skopos_core::cloud::{CloudCluster, ImportItem, PreparedCredential};
-use skopos_core::cluster::ConnectionState;
+use skopos_core::cluster::{ConnectionState, FailureKind};
 use skopos_core::error::ErrorCode;
 use skopos_fakekube::{FakeKube, FakeKubeConfig};
 use tokio::sync::mpsc;
@@ -674,4 +675,136 @@ async fn stop_owned_removes_prepared_folders() {
     assert_eq!(gone.code, ErrorCode::NotFound);
     core.cloud_import_discard("window-2");
     assert_eq!(entries(&staging(&root)), 0);
+}
+
+fn sign_in_kubeconfig(server: &str, aws: &str) -> String {
+    let user = |cluster: &str, profile: &str| {
+        format!(
+            "  user: {{ exec: {{ apiVersion: client.authentication.k8s.io/v1beta1, command: \"{aws}\", \
+             args: [--region, us-east-1, eks, get-token, --cluster-name, {cluster}], \
+             env: [{{ name: AWS_PROFILE, value: {profile} }}] }} }}\n"
+        )
+    };
+    format!(
+        "apiVersion: v1\nkind: Config\nclusters:\n- {{ name: k, cluster: {{ server: \"{server}\" }} }}\nusers:\n\
+         - name: u1\n{}- name: u2\n{}- name: u3\n{}- name: u4\n  user: {{ token: plain }}\ncontexts:\n\
+         - {{ name: c1, context: {{ cluster: k, user: u1 }} }}\n- {{ name: c2, context: {{ cluster: k, user: u2 }} }}\n\
+         - {{ name: c3, context: {{ cluster: k, user: u3 }} }}\n- {{ name: c4, context: {{ cluster: k, user: u4 }} }}\n\
+         current-context: c1\n",
+        user("c1", "p1"),
+        user("c2", "p1"),
+        user("c3", "p2"),
+    )
+}
+
+#[tokio::test]
+async fn sign_in_again_reconnects_every_cluster_with_the_same_key() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["aws"]);
+    let kube = FakeKube::start(FakeKubeConfig::default()).await.unwrap();
+    let kube_dir = root.path().join("home").join(".kube");
+    std::fs::create_dir_all(&kube_dir).unwrap();
+    std::fs::write(
+        kube_dir.join("config"),
+        sign_in_kubeconfig(&kube.url(), fake.path("aws").to_str().unwrap()),
+    )
+    .unwrap();
+    let signed = root.path().join("signed-in");
+    fake.script(json!([
+        { "tool": "aws", "args": ["--region"], "ifFile": signed,
+          "stdout": "{\"apiVersion\":\"client.authentication.k8s.io/v1beta1\",\"kind\":\"ExecCredential\",\"status\":{\"token\":\"t\",\"expirationTimestamp\":\"2099-01-01T00:00:00Z\"}}\n" },
+        { "tool": "aws", "args": ["--region"], "stderr": "Error when retrieving token from sso: Token has expired and refresh failed\n", "exit": 255 },
+        { "tool": "aws", "args": ["sso", "login"], "writeFiles": [{ "path": signed, "content": "" }],
+          "stdout": "Successfully logged into Start URL: https://example.awsapps.com/start\n" }
+    ]));
+    let core = start_core(&root, &fake).await;
+    wait_until("four clusters", || async { core.catalog_list().len() == 4 }).await;
+    let id_of = |name: &str| {
+        core.catalog_list()
+            .into_iter()
+            .find(|entry| entry.context_name == name)
+            .unwrap()
+            .id
+    };
+    let state_of = |id: &str| {
+        core.catalog_list()
+            .into_iter()
+            .find(|entry| entry.id == id)
+            .unwrap()
+            .state
+    };
+    let (c1, c2, c3, c4) = (id_of("c1"), id_of("c2"), id_of("c3"), id_of("c4"));
+    for id in [&c1, &c2, &c3] {
+        let state = core.cluster_connect(id).await.unwrap();
+        assert!(
+            matches!(
+                state,
+                ConnectionState::Failed {
+                    kind: FailureKind::ExecNotAllowed,
+                    ..
+                }
+            ),
+            "{state:?}"
+        );
+        let request = core.cluster_exec_request(id).unwrap();
+        core.cluster_exec_allow(id, request.request_id).unwrap();
+        core.cluster_connect(id).await.unwrap();
+        wait_until("sign-in required", || async {
+            matches!(
+                state_of(id),
+                ConnectionState::Failed {
+                    kind: FailureKind::SignInRequired,
+                    ..
+                }
+            )
+        })
+        .await;
+    }
+
+    let target = core
+        .cluster_cloud_sign_in_target(c1.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(target.tool, CloudTool::Aws);
+    assert_eq!(target.display, "aws sso login --profile p1");
+    assert!(target.tool_found);
+    assert_eq!(
+        core.cluster_cloud_sign_in_target(c4.clone()).await.unwrap(),
+        None
+    );
+
+    let (tx, mut rx) = mpsc::channel(64);
+    core.cluster_cloud_sign_in(c1.clone(), "main".into(), tx)
+        .await
+        .unwrap();
+    let events = until_finished(&mut rx).await;
+    assert_eq!(
+        events.last(),
+        Some(&CloudRunEvent::Finished {
+            ok: true,
+            message: None
+        })
+    );
+    let login = &fake.calls_to("aws", &["sso", "login"])[0];
+    assert_eq!(login["args"], json!(["sso", "login", "--profile", "p1"]));
+    assert_eq!(
+        login["env"]["AWS_CONFIG_FILE"],
+        root.path().join("home/.aws/config").to_str().unwrap()
+    );
+
+    for id in [&c1, &c2] {
+        wait_until("the reconnect", || async {
+            matches!(state_of(id), ConnectionState::Connected { .. })
+        })
+        .await;
+    }
+    // c3 uses another profile, so it waits for its own sign-in.
+    assert!(matches!(
+        state_of(&c3),
+        ConnectionState::Failed {
+            kind: FailureKind::SignInRequired,
+            ..
+        }
+    ));
 }
