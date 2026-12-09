@@ -18,6 +18,20 @@ const PAGE_SIZE: &str = "100";
 const MAX_BODY: usize = 4 * 1024 * 1024;
 pub(crate) const EXPIRED: &str = "The sign-in has expired or was refused. Sign in again.";
 
+/// The `message` of a portal error body, trimmed and cut to a readable length.
+fn error_message(body: &[u8]) -> Option<String> {
+    #[derive(Deserialize)]
+    struct ErrorBody {
+        message: Option<String>,
+    }
+    let message = serde_json::from_slice::<ErrorBody>(body).ok()?.message?;
+    let message = message.trim();
+    if message.is_empty() {
+        return None;
+    }
+    Some(message.chars().take(300).collect())
+}
+
 /// The portal host of `region`, from the SDK's endpoint rules for the `sso` service.
 pub(crate) fn portal_base(region: &str, hook: Option<&str>) -> String {
     if let Some(base) = hook {
@@ -179,9 +193,18 @@ impl Portal {
             return Err(IpcError::new(ErrorCode::Unauthorized, EXPIRED));
         }
         if !status.is_success() {
+            let detail = response
+                .bytes()
+                .await
+                .ok()
+                .filter(|body| body.len() <= MAX_BODY)
+                .and_then(|body| error_message(&body));
             return Err(IpcError::new(
                 ErrorCode::Unreachable,
-                format!("The AWS portal answered {status}."),
+                match detail {
+                    Some(detail) => format!("The AWS portal answered {status}: {detail}"),
+                    None => format!("The AWS portal answered {status}."),
+                },
             ));
         }
         let body = response.bytes().await.map_err(|e| {
@@ -300,6 +323,35 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(forbidden.code, ErrorCode::Unauthorized);
+    }
+
+    #[tokio::test]
+    async fn a_server_error_carries_status_and_message() {
+        let router = Router::new()
+            .route(
+                "/assignment/accounts",
+                get(|| async {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "message": "Portal is busy" })),
+                    )
+                }),
+            )
+            .route(
+                "/assignment/roles",
+                get(|| async { (StatusCode::BAD_GATEWAY, "not json") }),
+            );
+        let portal = Portal::new(serve(router).await, None, false).unwrap();
+        let token = Secret::new("good-token");
+        let with_message = portal.accounts(&token).await.unwrap_err();
+        assert_eq!(with_message.code, ErrorCode::Unreachable);
+        assert_eq!(
+            with_message.message,
+            "The AWS portal answered 500 Internal Server Error: Portal is busy"
+        );
+        let without = portal.roles(&token, "111122223333").await.unwrap_err();
+        assert_eq!(without.message, "The AWS portal answered 502 Bad Gateway.");
+        assert!(!format!("{with_message:?}").contains("good-token"));
     }
 
     #[test]
