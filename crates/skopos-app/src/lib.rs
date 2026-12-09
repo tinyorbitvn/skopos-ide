@@ -144,6 +144,18 @@ fn run_app(
             });
         }
     }
+    #[cfg(feature = "e2e")]
+    {
+        let search_path = std::env::var_os("SKOPOS_E2E_CLOUD_PATH");
+        let aws_portal_base = std::env::var("SKOPOS_E2E_AWS_PORTAL").ok();
+        if search_path.is_some() || aws_portal_base.is_some() {
+            core.set_cloud_test_hooks(skopos_core::cloud::CloudTestHooks {
+                search_path,
+                aws_portal_base,
+                aws_config_file: None,
+            });
+        }
+    }
     let builder = tauri::Builder::default();
     #[cfg(feature = "e2e")]
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init());
@@ -169,6 +181,22 @@ fn run_app(
             commands::catalog::catalog_folder_move,
             commands::catalog::catalog_folder_delete,
             commands::catalog::catalog_cluster_place,
+            commands::cloud::cloud_tools,
+            commands::cloud::cloud_aws_config,
+            commands::cloud::cloud_aws_session_save,
+            commands::cloud::cloud_sign_in_status,
+            commands::cloud::cloud_sign_in,
+            commands::cloud::cloud_run_cancel,
+            commands::cloud::cloud_aws_accounts,
+            commands::cloud::cloud_aws_roles,
+            commands::cloud::cloud_aws_profile_save,
+            commands::cloud::cloud_aws_regions,
+            commands::cloud::cloud_discover,
+            commands::cloud::cloud_import_prepare,
+            commands::cloud::cloud_import_add,
+            commands::cloud::cloud_import_discard,
+            commands::cloud::cluster_cloud_sign_in_target,
+            commands::cloud::cluster_cloud_sign_in,
             commands::cluster::cluster_connect,
             commands::cluster::cluster_disconnect,
             commands::cluster::cluster_exec_request,
