@@ -307,13 +307,15 @@ mod tests {
 
     #[tokio::test]
     async fn an_unreachable_proxy_names_its_address() {
-        let port = {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            listener.local_addr().unwrap().port()
-        };
+        // Bound but never listening: the dial is refused, and no test running beside this one
+        // can take the port before it, as one could after a released listener.
+        let held = tokio::net::TcpSocket::new_v4().unwrap();
+        held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let port = held.local_addr().unwrap().port();
         let upstream = ProxyUpstream::new(&format!("http://127.0.0.1:{port}"), None).unwrap();
         let reason = upstream.dial("x", 1).await.err().unwrap().reason();
         assert!(reason.contains(&format!("127.0.0.1:{port}")), "{reason}");
+        drop(held);
     }
 
     #[tokio::test]

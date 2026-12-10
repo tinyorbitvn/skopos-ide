@@ -113,11 +113,12 @@ mod tests {
 
     #[test]
     fn nothing_listening_exits_1() {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        // Bound but never listening: the connect is refused, and no test running beside this
+        // one can take the port before it, as one could after a released listener.
+        let held = tokio::net::TcpSocket::new_v4().unwrap();
+        held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let port = held.local_addr().unwrap().port();
         assert_eq!(run_agent_mcp(&format!("127.0.0.1:{port}"), "t0k3n"), FAILED);
+        drop(held);
     }
 }
