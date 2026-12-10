@@ -121,6 +121,7 @@ impl AppCore {
                 }
                 azure::discover(&self.cloud().cli, picked, &added).await
             }
+            DiscoverRequest::Gcp { .. } => Err(IpcError::new(ErrorCode::Unsupported, GCP_LATER)),
         }
     }
 
@@ -241,6 +242,9 @@ impl AppCore {
     /// Whether the target is signed in. AWS: the cache holds a token good for 5 more minutes
     /// (spec §6.1.3). Azure: `az account show` succeeds (spec §6.2).
     pub async fn cloud_sign_in_status(&self, target: SignInTarget) -> CoreResult<SignInStatus> {
+        if let SignInTarget::Gcp { .. } = target {
+            return Err(IpcError::new(ErrorCode::Unsupported, GCP_LATER));
+        }
         if let SignInTarget::Azure {} = target {
             return azure::status(&self.cloud().cli).await;
         }
@@ -334,6 +338,9 @@ impl AppCore {
         owner: String,
         events: mpsc::Sender<CloudRunEvent>,
     ) -> CoreResult<String> {
+        if let SignInTarget::Gcp { .. } = target {
+            return Err(IpcError::new(ErrorCode::Unsupported, GCP_LATER));
+        }
         let cli = &self.cloud().cli;
         let command = match aws_login_flag(&target) {
             None => azure::sign_in_command(cli)?,
@@ -363,6 +370,7 @@ impl AppCore {
         Ok(Some(ClusterSignIn {
             tool: found.tool,
             display: found.display,
+            account: None,
             tool_found: self.cloud().cli.find(found.tool).is_some(),
             install_url: found.tool.install_url().to_owned(),
         }))
@@ -838,11 +846,11 @@ fn refused(item: &ImportItem, message: String) -> ImportOutcome {
     }
 }
 
-/// `aws sso login`'s flag and name for an AWS target; `None` for Azure.
+/// `aws sso login`'s flag and name for an AWS target; `None` for the others.
 fn aws_login_flag(target: &SignInTarget) -> Option<(&'static str, String)> {
     match target {
         SignInTarget::AwsSession { name } => Some(("--sso-session", name.clone())),
         SignInTarget::AwsProfile { name } => Some(("--profile", name.clone())),
-        SignInTarget::Azure {} => None,
+        SignInTarget::Azure {} | SignInTarget::Gcp { .. } => None,
     }
 }

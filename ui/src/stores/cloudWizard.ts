@@ -95,7 +95,14 @@ export const useCloudWizard = create<CloudWizardState>((set, get) => ({
 
 /** A key that changes when the sign-in target does. */
 export function targetKey(target: SignInTarget): string {
-  return target.kind === "azure" ? "azure" : `${target.kind}:${target.name}`;
+  switch (target.kind) {
+    case "azure":
+      return "azure";
+    case "gcp":
+      return `gcp:${target.configuration}`;
+    default:
+      return `${target.kind}:${target.name}`;
+  }
 }
 
 export function signInTarget(choice: WizardChoice): SignInTarget {

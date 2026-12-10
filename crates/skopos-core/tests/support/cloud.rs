@@ -105,8 +105,8 @@ pub fn entries(dir: &Path) -> usize {
         .unwrap_or(0)
 }
 
-/// A core whose cloud CLIs are `fake`'s, whose AWS config is `<root>/home/.aws/config`, and
-/// whose `az` runs use `<root>/home/.azure`.
+/// A core whose cloud CLIs are `fake`'s, whose AWS config is `<root>/home/.aws/config`, whose
+/// `az` runs use `<root>/home/.azure`, and whose `gcloud` runs use `<root>/home/.config/gcloud`.
 pub async fn start_core(root: &TempDir, fake: &FakeCloud) -> AppCore {
     let core = AppCore::start_with_kubeconfig_env(paths_in(root.path()), None)
         .await
@@ -116,6 +116,7 @@ pub async fn start_core(root: &TempDir, fake: &FakeCloud) -> AppCore {
         aws_portal_base: None,
         aws_config_file: Some(root.path().join("home").join(".aws").join("config")),
         azure_config_dir: Some(root.path().join("home").join(".azure")),
+        gcloud_config_dir: Some(root.path().join("home").join(".config").join("gcloud")),
     });
     core
 }

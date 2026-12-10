@@ -28,6 +28,7 @@ const AKS_WEB: CloudCluster = {
   location: "westeurope",
   profile: PROD.id,
   resourceGroup: "rg-web",
+  project: null,
   contextName: "Prod/aks-web",
   alreadyAdded: false,
 };

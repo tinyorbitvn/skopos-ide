@@ -27,8 +27,8 @@ const AWS_MINIMUM: (u64, u64, u64) = (2, 9, 0);
 static AWS_VERSION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"aws-cli/(\d+)\.(\d+)\.(\d+)").expect("a valid pattern"));
 
-/// Where tests put the fake CLIs, the fake portal, the AWS config and the Azure CLI's config
-/// folder. The app sets them only in e2e builds.
+/// Where tests put the fake CLIs, the fake portal, the AWS config, and the Azure CLI's and
+/// gcloud's config folders. The app sets them only in e2e builds.
 #[derive(Debug, Clone, Default)]
 pub struct CloudTestHooks {
     /// Looked up instead of `PATH`.
@@ -40,6 +40,9 @@ pub struct CloudTestHooks {
     /// Set as `AZURE_CONFIG_DIR` on every `az` run core starts for the wizard, instead of
     /// leaving the CLI its own folder (`AZURE_CONFIG_DIR` or `~/.azure`).
     pub azure_config_dir: Option<PathBuf>,
+    /// Set as `CLOUDSDK_CONFIG` on every `gcloud` run core starts, instead of leaving gcloud
+    /// its own folder (`CLOUDSDK_CONFIG` or its default; plan deviation 43).
+    pub gcloud_config_dir: Option<PathBuf>,
 }
 
 pub(crate) struct Cli {

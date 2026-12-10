@@ -37,6 +37,7 @@ const WEB: CloudCluster = {
   location: "us-east-1",
   profile: "Prod-ReadOnly",
   resourceGroup: null,
+  project: null,
   contextName: "Prod-ReadOnly/web",
   alreadyAdded: false,
 };

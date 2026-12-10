@@ -8,4 +8,9 @@ export type ClusterSignIn = { tool: CloudTool,
 /**
  * The command as shown, such as `aws sso login --profile prod-admin`.
  */
-display: string, toolFound: boolean, installUrl: string, };
+display: string, 
+/**
+ * The account the cluster's entry is pinned to, when it names one (GKE, plan deviation
+ * 38). The sign-in must use it.
+ */
+account: string | null, toolFound: boolean, installUrl: string, };

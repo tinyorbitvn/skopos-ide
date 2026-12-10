@@ -111,6 +111,7 @@ fn aks_web(context_name: &str) -> CloudCluster {
         location: "westeurope".into(),
         profile: SUBSCRIPTION.into(),
         resource_group: Some("rg-Web(prod)".into()),
+        project: None,
         context_name: context_name.into(),
         already_added: false,
     }

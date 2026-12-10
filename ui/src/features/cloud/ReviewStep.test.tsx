@@ -18,6 +18,7 @@ const WEB: CloudCluster = {
   location: "us-east-1",
   profile: "prod-admin",
   resourceGroup: null,
+  project: null,
   contextName: "prod-admin/web",
   alreadyAdded: false,
 };
@@ -241,6 +242,7 @@ test("an Azure batch reads Location and shows a local account's certificate", as
     location: "westeurope",
     profile: "0b1f6471-1bf0-4dda-aec3-111122223333",
     resourceGroup: "rg-web",
+    project: null,
     contextName: "Prod/aks-web",
     alreadyAdded: false,
   };

@@ -60,6 +60,7 @@ test("each sign-in target has its own key", () => {
     "awsSession:corp",
   );
   expect(targetKey({ kind: "azure" })).toBe("azure");
+  expect(targetKey({ kind: "gcp", configuration: "work" })).toBe("gcp:work");
 });
 
 test("changing the cloud forgets what the other cloud chose", () => {

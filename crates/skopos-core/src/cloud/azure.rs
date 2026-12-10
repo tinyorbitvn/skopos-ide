@@ -270,6 +270,7 @@ fn listed_cluster(
         location,
         profile: subscription.id.clone(),
         resource_group: Some(group),
+        project: None,
         name,
     })
 }

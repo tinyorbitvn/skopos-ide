@@ -67,7 +67,7 @@ pub(crate) fn session_key(view: &AwsConfigView, target: &SignInTarget) -> CoreRe
                     ),
                 )
             }),
-        SignInTarget::Azure {} => Err(IpcError::new(
+        SignInTarget::Azure {} | SignInTarget::Gcp { .. } => Err(IpcError::new(
             ErrorCode::InvalidInput,
             "An Azure sign-in has no AWS token cache.",
         )),
