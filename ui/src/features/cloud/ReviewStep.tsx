@@ -66,6 +66,7 @@ function credentialLines(cluster: PreparedCluster): string[] {
  */
 export function ReviewStep(props: { onCancel(): void }) {
   const selected = useCloudWizard((s) => s.selected);
+  const provider = useCloudWizard((s) => s.provider);
   const goTo = useCloudWizard((s) => s.goTo);
   const close = useCloudWizard((s) => s.close);
   const catalog = useCatalog((s) => s.clusters);
@@ -149,7 +150,7 @@ export function ReviewStep(props: { onCancel(): void }) {
               <tr>
                 <th className={styles.checkCol} aria-label="Add" />
                 <th>Context name</th>
-                <th>Region</th>
+                <th>{provider === "azure" ? "Location" : "Region"}</th>
                 <th>Credential</th>
               </tr>
             </thead>

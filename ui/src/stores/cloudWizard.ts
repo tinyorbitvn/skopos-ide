@@ -68,7 +68,9 @@ export const useCloudWizard = create<CloudWizardState>((set, get) => ({
     set({ step, failed: false });
   },
   setProvider(provider) {
-    set({ provider });
+    if (provider === get().provider) return;
+    // What one cloud chose means nothing to another.
+    set({ provider, choice: null, profile: null, selected: [], failed: false });
   },
   choose(choice) {
     set({
@@ -90,6 +92,11 @@ export const useCloudWizard = create<CloudWizardState>((set, get) => ({
     set({ failed });
   },
 }));
+
+/** A key that changes when the sign-in target does. */
+export function targetKey(target: SignInTarget): string {
+  return target.kind === "azure" ? "azure" : `${target.kind}:${target.name}`;
+}
 
 export function signInTarget(choice: WizardChoice): SignInTarget {
   return choice.kind === "session"

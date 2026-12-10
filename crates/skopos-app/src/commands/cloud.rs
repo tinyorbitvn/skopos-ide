@@ -2,9 +2,9 @@
 //! runs and prepared imports belong to the calling window.
 
 use skopos_core::cloud::{
-    AwsAccount, AwsConfigView, AwsProfile, AwsProfileSave, AwsSsoSession, CloudCluster,
-    CloudProvider, CloudRunEvent, CloudToolStatus, ClusterSignIn, DiscoverRequest, Discovery,
-    ImportItem, ImportOutcome, PreparedCluster, SignInStatus, SignInTarget,
+    AwsAccount, AwsConfigView, AwsProfile, AwsProfileSave, AwsSsoSession, AzureSubscription,
+    CloudCluster, CloudProvider, CloudRunEvent, CloudToolStatus, ClusterSignIn, DiscoverRequest,
+    Discovery, ImportItem, ImportOutcome, PreparedCluster, SignInStatus, SignInTarget,
 };
 use skopos_core::error::IpcError;
 use skopos_core::kubeconfig::ClusterId;
@@ -110,6 +110,13 @@ pub async fn cloud_aws_regions(
     profile: String,
 ) -> Result<Vec<String>, IpcError> {
     state.core.cloud_aws_regions(profile).await
+}
+
+#[tauri::command]
+pub async fn cloud_azure_subscriptions(
+    state: State<'_, AppState>,
+) -> Result<Vec<AzureSubscription>, IpcError> {
+    state.core.cloud_azure_subscriptions().await
 }
 
 #[tauri::command]

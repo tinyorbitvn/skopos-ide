@@ -13,7 +13,7 @@ import {
   useCloudWizard,
 } from "../../stores/cloudWizard";
 import { mockBackend } from "../../test/ipc";
-import { SignInStep, signedInText } from "./SignInStep";
+import { SignInStep, signedInText, statusText } from "./SignInStep";
 
 const NOT_SIGNED_IN = { signedIn: false, expiresAt: null };
 
@@ -169,4 +169,60 @@ test("leaving the step during a run cancels it", async () => {
   );
   // A done step of the stepper unmounts this one: closing later must not ask about a dead run.
   expect(useCloudWizard.getState().runId).toBeNull();
+});
+
+test("the status names the Azure account when the CLI gives one", () => {
+  expect(
+    statusText({ signedIn: true, expiresAt: null, account: "dev@example.com" }),
+  ).toBe("Signed in as dev@example.com");
+  expect(statusText({ signedIn: true, expiresAt: null, account: null })).toBe(
+    "Signed in",
+  );
+  expect(statusText({ signedIn: false, expiresAt: null, account: null })).toBe(
+    "Not signed in",
+  );
+});
+
+test("Azure runs az login, streams its prompt and shows its failure", async () => {
+  useCloudWizard.getState().setProvider("azure");
+  useCloudWizard.getState().goTo(3);
+  let channel: Channel<CloudRunEvent> | undefined;
+  const ipc = mockBackend({
+    cloud_sign_in_status: () => ({
+      signedIn: false,
+      expiresAt: null,
+      account: null,
+    }),
+    cloud_sign_in: (args: { onEvent: Channel<CloudRunEvent> }) => {
+      channel = args.onEvent;
+      return "run-1";
+    },
+  });
+  render(<SignInStep onCancel={() => undefined} />);
+  expect((await screen.findByTestId("cloud-sign-in-status")).textContent).toBe(
+    "Not signed in",
+  );
+  expect(ipc.callsTo("cloud_sign_in_status")[0]).toEqual({
+    target: { kind: "azure" },
+  });
+  expect(screen.getByText("az login")).toBeTruthy();
+  fireEvent.click(screen.getByTestId("cloud-sign-in"));
+  await waitFor(() => expect(useCloudWizard.getState().runId).toBe("run-1"));
+  expect(ipc.callsTo("cloud_sign_in")[0]?.target).toEqual({ kind: "azure" });
+  act(() =>
+    channel?.onmessage({
+      type: "prompt",
+      prompt: {
+        lines: ["Open the page and enter the code ABCD1234."],
+        url: "https://login.example/device",
+        code: "ABCD1234",
+      },
+    }),
+  );
+  expect(
+    screen.getByText("az login waits until you sign in. Its instructions:"),
+  ).toBeTruthy();
+  act(() => channel?.onmessage({ type: "finished", ok: false, message: null }));
+  expect(screen.getByText("az login failed.")).toBeTruthy();
+  expect(useCloudWizard.getState().failed).toBe(true);
 });

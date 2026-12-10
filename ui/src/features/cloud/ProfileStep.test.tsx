@@ -134,3 +134,48 @@ test("a config that cannot be read shows the message and retries", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   expect(await screen.findByText("No SSO sessions or profiles")).toBeTruthy();
 });
+
+test("Azure shows the signed-in account and goes on to Sign in", async () => {
+  useCloudWizard.getState().setProvider("azure");
+  const ipc = mockBackend({
+    cloud_sign_in_status: () => ({
+      signedIn: true,
+      expiresAt: null,
+      account: "dev@example.com",
+    }),
+  });
+  render(<ProfileStep onCancel={() => undefined} />);
+  expect((await screen.findByTestId("cloud-azure-account")).textContent).toBe(
+    "Signed in as dev@example.com",
+  );
+  expect(ipc.callsTo("cloud_sign_in_status")[0]).toEqual({
+    target: { kind: "azure" },
+  });
+  expect(ipc.callsTo("cloud_aws_config")).toHaveLength(0);
+  fireEvent.click(screen.getByTestId("cloud-next"));
+  expect(useCloudWizard.getState().step).toBe(3);
+});
+
+test("Azure says Not signed in, and a failed check can be retried", async () => {
+  useCloudWizard.getState().setProvider("azure");
+  let calls = 0;
+  mockBackend({
+    cloud_sign_in_status: () => {
+      calls += 1;
+      if (calls === 1) throw new Error("az was not found on PATH.");
+      return { signedIn: false, expiresAt: null, account: null };
+    },
+  });
+  render(<ProfileStep onCancel={() => undefined} />);
+  expect(await screen.findByText("az was not found on PATH.")).toBeTruthy();
+  expect((screen.getByTestId("cloud-next") as HTMLButtonElement).disabled).toBe(
+    true,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect((await screen.findByTestId("cloud-azure-account")).textContent).toBe(
+    "Not signed in",
+  );
+  expect((screen.getByTestId("cloud-next") as HTMLButtonElement).disabled).toBe(
+    false,
+  );
+});

@@ -3,4 +3,4 @@
 /**
  * What the wizard signs in to.
  */
-export type SignInTarget = { "kind": "awsSession", name: string, } | { "kind": "awsProfile", name: string, };
+export type SignInTarget = { "kind": "awsSession", name: string, } | { "kind": "awsProfile", name: string, } | { "kind": "azure", };

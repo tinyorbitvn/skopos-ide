@@ -2,6 +2,7 @@ import { Channel } from "@tauri-apps/api/core";
 import { expect, test } from "vitest";
 import { mockBackend } from "../test/ipc";
 import { api } from "./api";
+import type { AzureSubscription } from "./generated/AzureSubscription";
 import type { ChatEvent } from "./generated/ChatEvent";
 import type { ChatScope } from "./generated/ChatScope";
 import type { CloudRunEvent } from "./generated/CloudRunEvent";
@@ -804,4 +805,34 @@ test("a cloud sign-in hands its events over and the wrappers send camelCase argu
   expect(backend.callsTo("cloud_import_add")[0]).toEqual({
     items: [{ prepareId: "p1", contextName: "prod/web" }],
   });
+});
+
+test("the Azure wrappers send what core reads", async () => {
+  const subscription: AzureSubscription = {
+    id: "0b1f6471-1bf0-4dda-aec3-111122223333",
+    name: "Prod",
+    tenantId: "00000000-0000-0000-0000-0000000000cc",
+    isDefault: true,
+  };
+  const backend = mockBackend({
+    cloud_azure_subscriptions: () => [subscription],
+    cloud_sign_in_status: () => ({
+      signedIn: true,
+      expiresAt: null,
+      account: "dev@example.com",
+    }),
+    cloud_discover: () => ({ clusters: [], failures: [] }),
+  });
+  await expect(api.cloudAzureSubscriptions()).resolves.toEqual([subscription]);
+  expect(backend.callsTo("cloud_azure_subscriptions")).toHaveLength(1);
+  await api.cloudSignInStatus({ kind: "azure" });
+  expect(backend.callsTo("cloud_sign_in_status")[0]).toEqual({
+    target: { kind: "azure" },
+  });
+  const request = {
+    provider: "azure" as const,
+    subscriptions: [{ id: subscription.id, name: "Prod" }],
+  };
+  await api.cloudDiscover(request);
+  expect(backend.callsTo("cloud_discover")[0]).toEqual({ request });
 });

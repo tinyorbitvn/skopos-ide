@@ -8,9 +8,10 @@ Specs (Milestone A and one per later feature) are kept locally, not in git. Late
 ## Product
 
 - **Catalog and clusters:** kubeconfig files are watched and synced into a catalog with folders
-  and a hotbar; several clusters connect at once, one failing never affects another. A cluster can reach its API server through a named proxy or SSH tunnel. A wizard adds EKS clusters
-  from an AWS IAM Identity Center account, and a cluster whose CLI sign-in expired offers Sign in
-  again.
+  and a hotbar; several clusters connect at once, one failing never affects another. A cluster can
+  reach its API server through a named proxy or SSH tunnel. A wizard adds EKS clusters from an AWS
+  IAM Identity Center account and AKS clusters from the Azure CLI's subscriptions, and a cluster
+  whose CLI sign-in expired offers Sign in again.
 - **Shell:** sidebar, tabs across several windows (restored on restart), command palette, dock.
 - **Resources:** live tables per kind (columns, status badges, filter by any column), a detail
   drawer with actions, a YAML editor to edit and create, cluster and section overviews, a
@@ -84,13 +85,16 @@ Specs (Milestone A and one per later feature) are kept locally, not in git. Late
   ends the connection as `FailureKind::SignInRequired` until the user reconnects. A sign-in prompt
   it prints on stderr (a device code) reaches the windows as `cluster://sign-in` (`cluster/sign_in.rs`),
   sanitized, in memory only and never in the connection log, and gives that run `ConnectTimeouts::sign_in`.
-- Cloud (`skopos-core/src/cloud/`): the wizard runs the cloud CLIs (`aws` in this version) with an
-  argument array. The one config write the app makes itself is an appended `[sso-session]` block;
-  profiles go through `aws configure set`. The SSO token is read from the CLI's cache only for the
-  portal API and is never logged, serialised or sent over IPC. Imports are staged per window, then
-  written to the pasted folder with exec consent from the stored file's fingerprint.
-  `cloud/recognize.rs` maps a failed `aws`, `kubelogin` (azurecli) or `gke-gcloud-auth-plugin`
-  entry to its CLI sign-in for Sign in again.
+- Cloud (`skopos-core/src/cloud/`): the wizard runs the cloud CLIs (`aws`, `az` and `kubelogin`)
+  with an argument array. The one config write the app makes itself is an appended `[sso-session]`
+  block; profiles go through `aws configure set`. The SSO token is read from the CLI's cache only
+  for the portal API and is never logged, serialised or sent over IPC. Core never reads `~/.azure`:
+  `az` keeps its own config folder, and an AKS kubeconfig is converted with
+  `kubelogin convert-kubeconfig -l azurecli` unless its user already runs
+  `kubelogin get-token --login azurecli` or is a local account's certificate. Imports are staged
+  per window, then written to the pasted folder with exec consent from the stored file's
+  fingerprint. `cloud/recognize.rs` maps a failed `aws`, `kubelogin` (azurecli) or
+  `gke-gcloud-auth-plugin` entry to its CLI sign-in for Sign in again.
 - Argo CD actions write the Application through the Kubernetes API, not the Argo CD API server.
 - Tunnels (`skopos-core/src/tunnels/`): named proxy tunnels behind one local CONNECT gateway on
   `127.0.0.1`, with a per-run token per tunnel and an allowlist of each cluster's API server and

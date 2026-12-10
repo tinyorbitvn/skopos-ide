@@ -2,6 +2,10 @@
 
 export type SignInStatus = { signedIn: boolean, 
 /**
- * RFC 3339, when signed in.
+ * RFC 3339, when signed in (AWS).
  */
-expiresAt: string | null, };
+expiresAt: string | null, 
+/**
+ * The signed-in account, when the CLI names one (Azure).
+ */
+account: string | null, };

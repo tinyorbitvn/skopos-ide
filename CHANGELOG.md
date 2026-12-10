@@ -9,6 +9,9 @@ release notes (see `docs/releasing.md`).
 - **Clusters from an AWS account:** a wizard sets up an IAM Identity Center profile, signs in with the AWS CLI,
   lists the EKS clusters in the regions you pick and adds them to the catalog. Open it from Add cluster, the
   empty catalog or the command palette.
+- **Clusters from Azure subscriptions:** the cloud wizard also signs in with the Azure CLI, lists the AKS clusters in
+  the subscriptions you pick and adds them to the catalog. Entra ID clusters connect with `kubelogin` and the Azure
+  CLI's sign-in, and clusters with local accounts keep their certificate.
 - **Sign in again:** a cluster whose `aws`, `kubelogin` or `gke-gcloud-auth-plugin` sign-in has expired offers the
   CLI's sign-in in its connection panel and reconnects afterwards.
 

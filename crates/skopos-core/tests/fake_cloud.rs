@@ -4,10 +4,8 @@
 #[path = "support/cloud.rs"]
 mod cloud_support;
 
-use std::future::Future;
-use std::time::{Duration, Instant};
-
 use cloud_support::until_finished;
+use cloud_support::{entries, staging, wait_until};
 use cloud_support::{fake_portal, start_core, write_token, FakeCloud};
 use serde_json::json;
 use skopos_core::cloud::CloudRunEvent;
@@ -119,6 +117,7 @@ async fn sign_in_status_accounts_and_roles_use_the_token_cache() {
         search_path: Some(fake.search_path()),
         aws_portal_base: Some(portal),
         aws_config_file: Some(root.path().join("home/.aws/config")),
+        ..CloudTestHooks::default()
     });
     core.cloud_aws_session_save(corp_session()).await.unwrap();
     let home = root.path().join("home");
@@ -171,6 +170,7 @@ async fn china_and_govcloud_sessions_never_reach_the_portal() {
         search_path: Some(fake.search_path()),
         aws_portal_base: Some("http://127.0.0.1:9".into()),
         aws_config_file: Some(root.path().join("home/.aws/config")),
+        ..CloudTestHooks::default()
     });
     let home = root.path().join("home");
     for (name, region) in [("cn", "cn-north-1"), ("gov", "us-gov-west-1")] {
@@ -206,6 +206,7 @@ async fn a_session_region_that_is_not_a_region_never_reaches_the_portal() {
         search_path: Some(fake.search_path()),
         aws_portal_base: Some("http://127.0.0.1:9".into()),
         aws_config_file: Some(config.clone()),
+        ..CloudTestHooks::default()
     });
     std::fs::create_dir_all(config.parent().unwrap()).unwrap();
     // Written by hand: the app's own form refuses such a region.
@@ -500,21 +501,6 @@ async fn invalid_names_from_the_cli_never_reach_a_command() {
     }
 }
 
-async fn wait_until<F, Fut>(what: &str, mut check: F)
-where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = bool>,
-{
-    let started = Instant::now();
-    while !check().await {
-        assert!(
-            started.elapsed() < Duration::from_secs(15),
-            "timed out waiting for {what}"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
-
 /// `aws eks update-kubeconfig` writing a kubeconfig for `server` whose exec command is the
 /// fake itself, and `aws eks get-token` printing a credential.
 fn eks_rules(server: &str, command: &str) -> serde_json::Value {
@@ -540,19 +526,10 @@ fn web(context_name: &str) -> CloudCluster {
         name: "web".into(),
         location: "us-east-1".into(),
         profile: "prod-admin".into(),
+        resource_group: None,
         context_name: context_name.into(),
         already_added: false,
     }
-}
-
-fn staging(root: &tempfile::TempDir) -> std::path::PathBuf {
-    root.path().join("app").join("data").join("cloud-staging")
-}
-
-fn entries(dir: &std::path::Path) -> usize {
-    std::fs::read_dir(dir)
-        .map(|items| items.count())
-        .unwrap_or(0)
 }
 
 #[tokio::test]
@@ -923,4 +900,22 @@ async fn sign_in_again_reconnects_every_cluster_with_the_same_key() {
             ..
         }
     ));
+}
+
+#[tokio::test]
+async fn a_region_listed_twice_is_asked_once() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["aws"]);
+    let core = core_with_profile(&root, &fake).await;
+    fake.script(json!([{ "tool": "aws", "args": ["eks", "list-clusters"],
+        "stdout": "{\"clusters\":[\"web\"]}" }]));
+    let found = core
+        .cloud_discover(DiscoverRequest::Aws {
+            profile: "prod-admin".into(),
+            regions: vec!["us-east-1".into(), "us-east-1".into()],
+        })
+        .await
+        .unwrap();
+    assert_eq!(found.clusters.len(), 1);
+    assert_eq!(fake.calls_to("aws", &["eks", "list-clusters"]).len(), 1);
 }

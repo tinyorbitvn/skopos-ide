@@ -13,14 +13,15 @@ use super::aws::cache;
 use super::aws::eks;
 use super::aws::portal::{self, Portal};
 use super::aws::{self, os_args};
+use super::azure;
 use super::cli::{capture, succeeded, QUICK_TIMEOUT};
 use super::import::{self, Staged};
 use super::runs::{self, SignInCommand};
 use super::CloudRunEvent;
 use super::{
-    validate, AwsAccount, AwsConfigView, AwsProfile, AwsProfileSave, AwsSsoSession, CloudProvider,
-    CloudTestHooks, CloudTool, CloudToolStatus, DiscoverRequest, Discovery, SignInStatus,
-    SignInTarget,
+    validate, AwsAccount, AwsConfigView, AwsProfile, AwsProfileSave, AwsSsoSession,
+    AzureSubscription, AzureSubscriptionRef, CloudProvider, CloudTestHooks, CloudTool,
+    CloudToolStatus, DiscoverRequest, Discovery, SignInStatus, SignInTarget,
 };
 use super::{
     CloudCluster, CloudImport, ImportItem, ImportOutcome, PreparedCluster, PreparedCredential,
@@ -38,10 +39,18 @@ use crate::secrets::Secret;
 /// What a run that ended well still needs before it counts as signed in.
 pub(crate) enum AfterRun {
     /// The wizard: the CLI's token cache must now hold a fresh token for the target.
-    CheckAws(SignInTarget),
+    Check(SignInTarget),
     /// Sign in again: reconnect the cluster and every cluster waiting on the same sign-in.
     Reconnect { cluster: ClusterId, key: String },
 }
+
+/// The CLIs one prepare batch runs (plan deviation 30).
+enum Programs {
+    Aws(PathBuf),
+    Azure { az: PathBuf, kubelogin: PathBuf },
+}
+
+const GCP_LATER: &str = "Google Cloud clusters cannot be added in this version.";
 
 impl AppCore {
     /// The regions enabled for `profile`'s account.
@@ -50,8 +59,18 @@ impl AppCore {
         aws::eks::regions(&self.cloud().cli, &found).await
     }
 
-    /// The clusters the request's profile can see in its locations (spec §6.1.6).
+    /// The enabled subscriptions the Azure CLI is signed in to (spec §6.2).
+    pub async fn cloud_azure_subscriptions(&self) -> CoreResult<Vec<AzureSubscription>> {
+        azure::subscriptions(&self.cloud().cli).await
+    }
+
+    /// The clusters the request can see in its locations (spec §6.1.6, §6.2).
     pub async fn cloud_discover(&self, request: DiscoverRequest) -> CoreResult<Discovery> {
+        let catalog: HashSet<String> = self
+            .catalog_list()
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect();
         match request {
             DiscoverRequest::Aws { profile, regions } => {
                 if regions.is_empty() || regions.len() > 40 {
@@ -60,20 +79,47 @@ impl AppCore {
                         "Pick between 1 and 40 regions.",
                     ));
                 }
-                for region in &regions {
-                    validate::aws_region(region)?;
+                let mut unique: Vec<String> = Vec::new();
+                for region in regions {
+                    validate::aws_region(&region)?;
+                    if !unique.contains(&region) {
+                        unique.push(region);
+                    }
                 }
                 let found = self.aws_profile(&profile).await?;
-                let catalog: HashSet<String> = self
-                    .catalog_list()
-                    .into_iter()
-                    .map(|entry| entry.id)
-                    .collect();
                 let added = self
                     .cloud()
                     .imports
                     .added(&catalog, CloudProvider::Aws, &profile);
-                aws::eks::discover(&self.cloud().cli, &found, regions, &added).await
+                aws::eks::discover(&self.cloud().cli, &found, unique, &added).await
+            }
+            DiscoverRequest::Azure { subscriptions } => {
+                if subscriptions.is_empty() || subscriptions.len() > 40 {
+                    return Err(IpcError::new(
+                        ErrorCode::InvalidInput,
+                        "Pick between 1 and 40 subscriptions.",
+                    ));
+                }
+                let mut picked: Vec<AzureSubscriptionRef> = Vec::new();
+                for subscription in subscriptions {
+                    validate::azure_subscription_id(&subscription.id)?;
+                    let id = subscription.id.to_ascii_lowercase();
+                    if picked.iter().all(|seen| seen.id != id) {
+                        picked.push(AzureSubscriptionRef {
+                            id,
+                            name: subscription.name,
+                        });
+                    }
+                }
+                let mut added = HashSet::new();
+                for subscription in &picked {
+                    added.extend(self.cloud().imports.added(
+                        &catalog,
+                        CloudProvider::Azure,
+                        &subscription.id,
+                    ));
+                }
+                azure::discover(&self.cloud().cli, picked, &added).await
             }
         }
     }
@@ -192,8 +238,12 @@ impl AppCore {
             })
     }
 
-    /// Whether the target has a token that is good for 5 more minutes (spec §6.1.3).
+    /// Whether the target is signed in. AWS: the cache holds a token good for 5 more minutes
+    /// (spec §6.1.3). Azure: `az account show` succeeds (spec §6.2).
     pub async fn cloud_sign_in_status(&self, target: SignInTarget) -> CoreResult<SignInStatus> {
+        if let SignInTarget::Azure {} = target {
+            return azure::status(&self.cloud().cli).await;
+        }
         let view = self.cloud_aws_config().await?;
         let key = cache::cache_key(&aws::session_key(&view, &target)?);
         let dir = self.cloud().cli.aws_cache_dir();
@@ -203,10 +253,12 @@ impl AppCore {
                 Some(token) => SignInStatus {
                     signed_in: true,
                     expires_at: Some(token.expires_at.to_string()),
+                    account: None,
                 },
                 None => SignInStatus {
                     signed_in: false,
                     expires_at: None,
+                    account: None,
                 },
             },
         )
@@ -274,27 +326,29 @@ impl AppCore {
         Ok((portal, token.token))
     }
 
-    /// Starts `aws sso login` for the wizard's session or profile in window `owner`.
+    /// Starts the wizard's sign-in in window `owner`: `aws sso login` for an AWS session or
+    /// profile, `az login` for Azure.
     pub async fn cloud_sign_in(
         &self,
         target: SignInTarget,
         owner: String,
         events: mpsc::Sender<CloudRunEvent>,
     ) -> CoreResult<String> {
-        let view = self.cloud_aws_config().await?;
-        aws::session_key(&view, &target)?;
-        let (flag, name) = match &target {
-            SignInTarget::AwsSession { name } => ("--sso-session", name.clone()),
-            SignInTarget::AwsProfile { name } => ("--profile", name.clone()),
-        };
         let cli = &self.cloud().cli;
-        let command = SignInCommand {
-            program: cli.require(CloudTool::Aws)?,
-            args: os_args(&["sso", "login", flag, &name]),
-            env: cli.aws_env(),
-            tool: "aws sso login".to_owned(),
+        let command = match aws_login_flag(&target) {
+            None => azure::sign_in_command(cli)?,
+            Some((flag, name)) => {
+                let view = self.cloud_aws_config().await?;
+                aws::session_key(&view, &target)?;
+                SignInCommand {
+                    program: cli.require(CloudTool::Aws)?,
+                    args: os_args(&["sso", "login", flag, &name]),
+                    env: cli.aws_env(),
+                    tool: "aws sso login".to_owned(),
+                }
+            }
         };
-        self.cloud_run_spawn(&owner, command, events, AfterRun::CheckAws(target))
+        self.cloud_run_spawn(&owner, command, events, AfterRun::Check(target))
     }
 
     /// What Sign in again would run for cluster `id`, or `None` when its kubeconfig uses no
@@ -415,23 +469,31 @@ impl AppCore {
 
     async fn cloud_after_run(&self, after: AfterRun) -> CloudRunEvent {
         match after {
-            AfterRun::CheckAws(target) => match self.cloud_sign_in_status(target).await {
-                Ok(status) if status.signed_in => CloudRunEvent::Finished {
-                    ok: true,
-                    message: None,
-                },
-                Ok(_) => CloudRunEvent::Finished {
-                    ok: false,
-                    message: Some(format!(
-                        "aws sso login finished, but no sign-in was found in {}.",
-                        self.cloud().cli.aws_cache_dir().display()
-                    )),
-                },
-                Err(error) => CloudRunEvent::Finished {
-                    ok: false,
-                    message: Some(error.message),
-                },
-            },
+            AfterRun::Check(target) => {
+                let azure = matches!(target, SignInTarget::Azure {});
+                match self.cloud_sign_in_status(target).await {
+                    Ok(status) if status.signed_in => CloudRunEvent::Finished {
+                        ok: true,
+                        message: None,
+                    },
+                    Ok(_) => CloudRunEvent::Finished {
+                        ok: false,
+                        message: Some(if azure {
+                            "az login finished, but az account show still finds no sign-in."
+                                .to_owned()
+                        } else {
+                            format!(
+                                "aws sso login finished, but no sign-in was found in {}.",
+                                self.cloud().cli.aws_cache_dir().display()
+                            )
+                        }),
+                    },
+                    Err(error) => CloudRunEvent::Finished {
+                        ok: false,
+                        message: Some(error.message),
+                    },
+                }
+            }
             AfterRun::Reconnect { cluster, key } => {
                 let mut targets = vec![cluster.clone()];
                 for entry in self.catalog_list() {
@@ -469,7 +531,7 @@ impl AppCore {
     pub async fn cloud_import_prepare(
         &self,
         owner: String,
-        clusters: Vec<CloudCluster>,
+        mut clusters: Vec<CloudCluster>,
     ) -> CoreResult<Vec<PreparedCluster>> {
         if clusters.is_empty() || clusters.len() > 100 {
             return Err(IpcError::new(
@@ -477,11 +539,29 @@ impl AppCore {
                 "Pick between 1 and 100 clusters.",
             ));
         }
-        // Every value is checked before anything runs.
-        for cluster in &clusters {
-            self.check_cluster(cluster).await?;
+        let provider = clusters[0].provider;
+        if clusters.iter().any(|cluster| cluster.provider != provider) {
+            return Err(IpcError::new(
+                ErrorCode::InvalidInput,
+                "Pick clusters from one cloud at a time.",
+            ));
         }
-        let program = self.cloud().cli.require(CloudTool::Aws)?;
+        // Every value is checked before anything runs.
+        for cluster in &mut clusters {
+            self.check_cluster(cluster).await?;
+            if cluster.provider == CloudProvider::Azure {
+                cluster.profile = cluster.profile.to_ascii_lowercase();
+            }
+        }
+        let cli = &self.cloud().cli;
+        let programs = match provider {
+            CloudProvider::Aws => Programs::Aws(cli.require(CloudTool::Aws)?),
+            CloudProvider::Azure => Programs::Azure {
+                az: cli.require(CloudTool::Az)?,
+                kubelogin: cli.require(CloudTool::Kubelogin)?,
+            },
+            CloudProvider::Gcp => return Err(IpcError::new(ErrorCode::Unsupported, GCP_LATER)),
+        };
         let mut taken: HashSet<String> = self
             .catalog_list()
             .into_iter()
@@ -492,13 +572,22 @@ impl AppCore {
         let mut items = HashMap::new();
         for (index, cluster) in clusters.into_iter().enumerate() {
             let prepare_id = format!("p{}", index + 1);
-            let context_name =
-                import::unique_name(&cluster.context_name, &cluster.location, &taken);
+            let context_name = import::unique_name(
+                &cluster.context_name,
+                &import::clash_suffix(&cluster),
+                &taken,
+            );
             taken.insert(context_name.clone());
             let file = staging.join(&prepare_id).join("kubeconfig");
-            let outcome = self
-                .prepare_eks(&program, &cluster, &context_name, &file)
-                .await;
+            let outcome = match &programs {
+                Programs::Aws(program) => {
+                    self.prepare_eks(program, &cluster, &context_name, &file)
+                        .await
+                }
+                Programs::Azure { az, kubelogin } => {
+                    azure::prepare(cli, az, kubelogin, &cluster, &context_name, &file).await
+                }
+            };
             let (credential, failure) = match outcome {
                 Ok(credential) => (Some(credential), None),
                 Err(message) => (None, Some(message)),
@@ -527,24 +616,44 @@ impl AppCore {
     }
 
     async fn check_cluster(&self, cluster: &CloudCluster) -> CoreResult<()> {
-        if cluster.provider != CloudProvider::Aws {
-            return Err(IpcError::new(
-                ErrorCode::Unsupported,
-                "Only AWS clusters can be added in this version.",
-            ));
+        match cluster.provider {
+            CloudProvider::Aws => {
+                validate::eks_cluster_name(&cluster.name)?;
+                validate::aws_region(&cluster.location)?;
+                validate::context_name(&cluster.context_name)?;
+                let profile = self.aws_profile(&cluster.profile).await?;
+                if cluster.identity
+                    != eks::identity(&cluster.location, &profile.account_id, &cluster.name)
+                {
+                    return Err(IpcError::new(
+                        ErrorCode::InvalidInput,
+                        "The cluster does not belong to its profile's account.",
+                    ));
+                }
+                Ok(())
+            }
+            CloudProvider::Azure => {
+                validate::aks_cluster_name(&cluster.name)?;
+                validate::azure_location(&cluster.location)?;
+                validate::context_name(&cluster.context_name)?;
+                validate::azure_subscription_id(&cluster.profile)?;
+                let group = cluster.resource_group.as_deref().ok_or_else(|| {
+                    IpcError::new(
+                        ErrorCode::InvalidInput,
+                        "The cluster has no resource group.",
+                    )
+                })?;
+                validate::azure_resource_group(group)?;
+                if cluster.identity != azure::identity(&cluster.profile, group, &cluster.name) {
+                    return Err(IpcError::new(
+                        ErrorCode::InvalidInput,
+                        "The cluster does not match its subscription and resource group.",
+                    ));
+                }
+                Ok(())
+            }
+            CloudProvider::Gcp => Err(IpcError::new(ErrorCode::Unsupported, GCP_LATER)),
         }
-        validate::eks_cluster_name(&cluster.name)?;
-        validate::aws_region(&cluster.location)?;
-        validate::context_name(&cluster.context_name)?;
-        let profile = self.aws_profile(&cluster.profile).await?;
-        if cluster.identity != eks::identity(&cluster.location, &profile.account_id, &cluster.name)
-        {
-            return Err(IpcError::new(
-                ErrorCode::InvalidInput,
-                "The cluster does not belong to its profile's account.",
-            ));
-        }
-        Ok(())
     }
 
     async fn prepare_eks(
@@ -581,9 +690,11 @@ impl AppCore {
             return Err(error.message);
         }
         let (file, name) = (file.to_path_buf(), context_name.to_owned());
-        crate::blocking::blocking(move || Ok(import::post_process(&file, &name)))
-            .await
-            .map_err(|error| error.message)?
+        crate::blocking::blocking(move || {
+            Ok(import::post_process(&file, &name, CloudProvider::Aws))
+        })
+        .await
+        .map_err(|error| error.message)?
     }
 
     /// Adds the prepared clusters the window kept, under the names it gave (spec §7.3), and
@@ -724,5 +835,14 @@ fn refused(item: &ImportItem, message: String) -> ImportOutcome {
         cluster_id: None,
         context_name: item.context_name.clone(),
         message: Some(message),
+    }
+}
+
+/// `aws sso login`'s flag and name for an AWS target; `None` for Azure.
+fn aws_login_flag(target: &SignInTarget) -> Option<(&'static str, String)> {
+    match target {
+        SignInTarget::AwsSession { name } => Some(("--sso-session", name.clone())),
+        SignInTarget::AwsProfile { name } => Some(("--profile", name.clone())),
+        SignInTarget::Azure {} => None,
     }
 }

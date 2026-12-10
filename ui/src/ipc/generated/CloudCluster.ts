@@ -6,14 +6,24 @@ import type { CloudProvider } from "./CloudProvider";
  */
 export type CloudCluster = { provider: CloudProvider, 
 /**
- * `arn:<partition>:eks:<region>:<account>:cluster/<name>` for EKS.
+ * `arn:<partition>:eks:<region>:<account>:cluster/<name>` for EKS; the AKS resource id in
+ * lowercase for AKS (plan deviation 21).
  */
 identity: string, name: string, 
 /**
- * The region (EKS).
+ * The region (EKS) or the location (AKS).
  */
-location: string, profile: string, 
+location: string, 
 /**
- * The default context name, `<profile>/<name>`.
+ * The AWS profile, or the Azure subscription id in lowercase.
+ */
+profile: string, 
+/**
+ * The resource group, as the CLI spelled it (AKS only).
+ */
+resourceGroup: string | null, 
+/**
+ * The default context name: `<profile>/<name>` (EKS) or `<subscription segment>/<name>`
+ * (AKS, plan deviation 23).
  */
 contextName: string, alreadyAdded: boolean, };

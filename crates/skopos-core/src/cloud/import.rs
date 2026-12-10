@@ -14,12 +14,16 @@ use serde_yaml_ng::Value;
 use tempfile::TempDir;
 
 use super::cli::program_stem;
-use super::{CloudCluster, CloudEnvVar, PreparedCredential};
+use super::recognize::is_azurecli_token;
+use super::{validate, CloudCluster, CloudEnvVar, CloudProvider, PreparedCredential};
 use crate::cluster::{exec_command, ExecCommandKind};
 use crate::error::{CoreResult, ErrorCode, IpcError};
 
 pub(crate) const STAGING_DIR: &str = "cloud-staging";
 pub(crate) const UNEXPECTED: &str = "The CLI wrote an unexpected credential command.";
+const UNREADABLE: &str = "The CLI wrote a kubeconfig that could not be read.";
+/// The longest context name `validate::context_name` accepts.
+const CONTEXT_LIMIT: usize = 253;
 
 /// One prepared cluster.
 pub(crate) struct Staged {
@@ -99,18 +103,28 @@ impl Staging {
     }
 }
 
-/// `base` when free, else with the location added, else with `-2`, `-3` … (spec §7.5).
-pub(crate) fn unique_name(base: &str, location: &str, taken: &HashSet<String>) -> String {
+/// `base` when free, else with `/<suffix>` added, else with `-2`, `-3` … (spec §7.5). An empty
+/// suffix goes straight to the counter. `base` is cut so the result stays a valid context name
+/// (plan deviation 23).
+pub(crate) fn unique_name(base: &str, suffix: &str, taken: &HashSet<String>) -> String {
     if !taken.contains(base) {
         return base.to_owned();
     }
-    let located = format!("{base}/{location}");
-    if !taken.contains(&located) {
-        return located;
+    let located = if suffix.is_empty() {
+        String::new()
+    } else {
+        format!("/{suffix}")
+    };
+    let with = |tail: &str| format!("{}{tail}", fit(base, tail.len()));
+    if !located.is_empty() {
+        let candidate = with(&located);
+        if !taken.contains(&candidate) {
+            return candidate;
+        }
     }
     let mut n = 2;
     loop {
-        let candidate = format!("{located}-{n}");
+        let candidate = with(&format!("{located}-{n}"));
         if !taken.contains(&candidate) {
             return candidate;
         }
@@ -118,9 +132,28 @@ pub(crate) fn unique_name(base: &str, location: &str, taken: &HashSet<String>) -
     }
 }
 
+/// The start of `base` that leaves `room` bytes within a context name. Context names are ASCII,
+/// so the boundary loop only guards a caller that skipped the check.
+fn fit(base: &str, room: usize) -> &str {
+    let mut end = base.len().min(CONTEXT_LIMIT.saturating_sub(room));
+    while !base.is_char_boundary(end) {
+        end -= 1;
+    }
+    &base[..end]
+}
+
+/// What tells two clusters with the same default name apart: the region (EKS), or the resource
+/// group's segment (AKS, plan deviation 23).
+pub(crate) fn clash_suffix(cluster: &CloudCluster) -> String {
+    match (cluster.provider, &cluster.resource_group) {
+        (CloudProvider::Azure, Some(group)) => validate::context_segment(group),
+        _ => cluster.location.clone(),
+    }
+}
+
 /// The kubeconfig with its only context named `name` and made current.
 pub(crate) fn rename_context(text: &str, name: &str) -> Result<String, String> {
-    let unreadable = || "The CLI wrote a kubeconfig that could not be read.".to_owned();
+    let unreadable = || UNREADABLE.to_owned();
     let mut doc: Value = serde_yaml_ng::from_str(text).map_err(|_| unreadable())?;
     let root = doc.as_mapping_mut().ok_or_else(unreadable)?;
     let contexts = root
@@ -141,12 +174,20 @@ pub(crate) fn rename_context(text: &str, name: &str) -> Result<String, String> {
 
 /// The exec command an EKS kubeconfig must run: `aws … eks get-token …` (spec §7.2).
 pub(crate) fn aws_credential(kubeconfig: &Kubeconfig) -> Result<PreparedCredential, String> {
+    exec_credential(kubeconfig, |program, args| {
+        program_stem(program) == "aws"
+            && args.iter().any(|arg| arg == "eks")
+            && args.iter().any(|arg| arg == "get-token")
+    })
+}
+
+/// The first user's exec command, if `accept` takes it.
+fn exec_credential(
+    kubeconfig: &Kubeconfig,
+    accept: impl Fn(&str, &[String]) -> bool,
+) -> Result<PreparedCredential, String> {
     let command = exec_command(kubeconfig).ok_or_else(|| UNEXPECTED.to_owned())?;
-    let is_token = command.kind == ExecCommandKind::Exec
-        && program_stem(&command.command) == "aws"
-        && command.args.iter().any(|arg| arg == "eks")
-        && command.args.iter().any(|arg| arg == "get-token");
-    if !is_token {
+    if command.kind != ExecCommandKind::Exec || !accept(&command.command, &command.args) {
         return Err(UNEXPECTED.to_owned());
     }
     Ok(PreparedCredential::Exec {
@@ -160,19 +201,89 @@ pub(crate) fn aws_credential(kubeconfig: &Kubeconfig) -> Result<PreparedCredenti
     })
 }
 
-/// Renames and checks a file the CLI wrote.
-pub(crate) fn post_process(file: &Path, context_name: &str) -> Result<PreparedCredential, String> {
+/// The user `az aks get-credentials` wrote (plan deviation 27).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AksUser {
+    /// `kubelogin get-token` in `azurecli` mode: ready.
+    Azurecli,
+    /// A client certificate and key (a local account): ready, and nothing runs.
+    Certificate,
+    /// Another kubelogin mode, or the legacy `azure` auth provider:
+    /// `kubelogin convert-kubeconfig -l azurecli` rewrites it.
+    Convert,
+}
+
+/// What the first user is, or why the wizard cannot add it.
+pub(crate) fn aks_user(kubeconfig: &Kubeconfig) -> Result<AksUser, String> {
+    let user = kubeconfig
+        .auth_infos
+        .iter()
+        .find_map(|named| named.auth_info.as_ref())
+        .ok_or_else(|| UNEXPECTED.to_owned())?;
+    if let Some(provider) = &user.auth_provider {
+        if provider.name == "azure" && user.exec.is_none() {
+            return Ok(AksUser::Convert);
+        }
+        return Err(UNEXPECTED.to_owned());
+    }
+    if let Some(exec) = &user.exec {
+        let command = exec.command.as_deref().unwrap_or_default();
+        if program_stem(command) != "kubelogin" {
+            return Err(UNEXPECTED.to_owned());
+        }
+        let args = exec.args.as_deref().unwrap_or_default();
+        return Ok(if is_azurecli_token(command, args) {
+            AksUser::Azurecli
+        } else {
+            AksUser::Convert
+        });
+    }
+    if user.client_certificate_data.is_some() && user.client_key_data.is_some() {
+        return Ok(AksUser::Certificate);
+    }
+    Err(UNEXPECTED.to_owned())
+}
+
+/// The credential an AKS kubeconfig may carry once converted (spec §7.2).
+pub(crate) fn azure_credential(kubeconfig: &Kubeconfig) -> Result<PreparedCredential, String> {
+    match aks_user(kubeconfig)? {
+        AksUser::Certificate => Ok(PreparedCredential::Certificate),
+        AksUser::Azurecli => exec_credential(kubeconfig, is_azurecli_token),
+        AksUser::Convert => Err(UNEXPECTED.to_owned()),
+    }
+}
+
+/// A kubeconfig the CLI wrote into staging, as text.
+fn read_staged(file: &Path) -> Result<String, String> {
     let meta = std::fs::metadata(file).map_err(|_| "The CLI wrote no kubeconfig.".to_owned())?;
     if meta.len() > crate::kubeconfig::MAX_FILE_BYTES {
         return Err("The CLI wrote a kubeconfig over 10 MiB.".to_owned());
     }
-    let text = std::fs::read_to_string(file)
-        .map_err(|_| "The CLI wrote a kubeconfig that could not be read.".to_owned())?;
+    std::fs::read_to_string(file).map_err(|_| UNREADABLE.to_owned())
+}
+
+/// The user in a staged AKS kubeconfig.
+pub(crate) fn aks_user_in(file: &Path) -> Result<AksUser, String> {
+    let text = read_staged(file)?;
+    let kubeconfig = Kubeconfig::from_yaml(&text).map_err(|_| UNREADABLE.to_owned())?;
+    aks_user(&kubeconfig)
+}
+
+/// Renames and checks a file the CLI wrote.
+pub(crate) fn post_process(
+    file: &Path,
+    context_name: &str,
+    provider: CloudProvider,
+) -> Result<PreparedCredential, String> {
+    let text = read_staged(file)?;
     let renamed = rename_context(&text, context_name)?;
     crate::kubeconfig::write_private(file, renamed.as_bytes()).map_err(|e| e.message)?;
-    let kubeconfig = Kubeconfig::from_yaml(&renamed)
-        .map_err(|_| "The CLI wrote a kubeconfig that could not be read.".to_owned())?;
-    aws_credential(&kubeconfig)
+    let kubeconfig = Kubeconfig::from_yaml(&renamed).map_err(|_| UNREADABLE.to_owned())?;
+    match provider {
+        CloudProvider::Aws => aws_credential(&kubeconfig),
+        CloudProvider::Azure => azure_credential(&kubeconfig),
+        CloudProvider::Gcp => Err(UNEXPECTED.to_owned()),
+    }
 }
 
 pub(crate) fn not_prepared() -> IpcError {
@@ -200,6 +311,8 @@ mod tests {
             unique_name("p/web", "us-east-1", &taken),
             "p/web/us-east-1-3"
         );
+        // A resource group in another script leaves no suffix: straight to the counter.
+        assert_eq!(unique_name("p/web", "", &taken), "p/web-2");
     }
 
     const STAGED: &str = "apiVersion: v1\nkind: Config\nclusters:\n- name: c\n  cluster:\n    server: https://x.example\n\
@@ -252,5 +365,99 @@ mod tests {
             aws_credential(&Kubeconfig::from_yaml(&no_get_token).unwrap()).unwrap_err(),
             UNEXPECTED
         );
+    }
+
+    #[test]
+    fn unique_names_stay_within_the_limit() {
+        let base = format!("p/{}", "a".repeat(251));
+        assert_eq!(base.len(), 253);
+        let taken: HashSet<String> = [base.clone()].into();
+        let located = unique_name(&base, "rg-web", &taken);
+        assert_eq!(located.len(), 253);
+        assert!(located.ends_with("/rg-web"), "{located}");
+        assert!(crate::cloud::validate::context_name(&located).is_ok());
+        let taken: HashSet<String> = [base.clone(), located].into();
+        let counted = unique_name(&base, "rg-web", &taken);
+        assert_eq!(counted.len(), 253);
+        assert!(counted.ends_with("/rg-web-2"), "{counted}");
+        assert!(crate::cloud::validate::context_name(&counted).is_ok());
+    }
+
+    const AKS: &str = "apiVersion: v1\nkind: Config\nclusters:\n- name: aks\n  cluster:\n    server: https://aks.example\n\
+        contexts:\n- name: aks\n  context:\n    cluster: aks\n    user: u\ncurrent-context: aks\nusers:\n- name: u\n  user:\n";
+
+    fn with_user(user: &str) -> Kubeconfig {
+        Kubeconfig::from_yaml(&format!("{AKS}{user}")).unwrap()
+    }
+
+    fn kubelogin(command: &str, args: &str) -> String {
+        format!(
+            "    exec:\n      apiVersion: client.authentication.k8s.io/v1beta1\n      command: {command}\n      args: [{args}]\n"
+        )
+    }
+
+    const CERTIFICATE: &str = "    client-certificate-data: Y2VydA==\n    client-key-data: a2V5\n";
+
+    #[test]
+    fn aks_users_are_told_apart() {
+        for args in [
+            "get-token, --login, azurecli, --server-id, s",
+            "get-token, -l, azurecli, --server-id, s",
+            "get-token, --login=azurecli, --server-id, s",
+        ] {
+            let config = with_user(&kubelogin("/usr/local/bin/kubelogin", args));
+            assert_eq!(aks_user(&config), Ok(AksUser::Azurecli), "{args}");
+        }
+        let device = kubelogin(
+            "kubelogin",
+            "get-token, --login, devicecode, --server-id, s, --client-id, c, --tenant-id, t",
+        );
+        assert_eq!(aks_user(&with_user(&device)), Ok(AksUser::Convert));
+        let legacy = "    auth-provider:\n      name: azure\n      config:\n        apiserver-id: s\n        config-mode: '1'\n";
+        assert_eq!(aks_user(&with_user(legacy)), Ok(AksUser::Convert));
+        assert_eq!(aks_user(&with_user(CERTIFICATE)), Ok(AksUser::Certificate));
+        let with_token = format!("{CERTIFICATE}    token: t\n");
+        assert_eq!(aks_user(&with_user(&with_token)), Ok(AksUser::Certificate));
+        for bad in [
+            kubelogin("/bin/sh", "get-token, --login, azurecli"),
+            kubelogin("kubectl", "get-token"),
+            "    token: t\n".to_owned(),
+            "    client-certificate-data: Y2VydA==\n".to_owned(),
+            "    auth-provider:\n      name: gcp\n".to_owned(),
+        ] {
+            assert_eq!(aks_user(&with_user(&bad)).unwrap_err(), UNEXPECTED, "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_an_azurecli_command_or_a_certificate_passes() {
+        let ready = with_user(&format!(
+            "{}      env:\n      - name: AZURE_CONFIG_DIR\n        value: /az\n",
+            kubelogin("kubelogin", "get-token, --login, azurecli, --server-id, s")
+        ));
+        let Ok(PreparedCredential::Exec { program, args, env }) = azure_credential(&ready) else {
+            panic!("an exec credential");
+        };
+        assert_eq!(program, "kubelogin");
+        assert_eq!(args[..3], ["get-token", "--login", "azurecli"]);
+        assert_eq!(
+            env,
+            vec![CloudEnvVar {
+                name: "AZURE_CONFIG_DIR".into(),
+                value: "/az".into()
+            }]
+        );
+        assert_eq!(
+            azure_credential(&with_user(CERTIFICATE)),
+            Ok(PreparedCredential::Certificate)
+        );
+        // A user the converter should have rewritten is not accepted as it is.
+        let device = with_user(&kubelogin("kubelogin", "get-token, --login, devicecode"));
+        assert_eq!(azure_credential(&device).unwrap_err(), UNEXPECTED);
+        // An AWS command is not an Azure credential, nor the other way round.
+        let aws = Kubeconfig::from_yaml(&STAGED.replace("COMMAND", "aws")).unwrap();
+        assert_eq!(azure_credential(&aws).unwrap_err(), UNEXPECTED);
+        let ready_azure = with_user(&kubelogin("kubelogin", "get-token, -l, azurecli"));
+        assert_eq!(aws_credential(&ready_azure).unwrap_err(), UNEXPECTED);
     }
 }

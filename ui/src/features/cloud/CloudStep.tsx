@@ -9,7 +9,7 @@ import styles from "./CloudWizardDialog.module.css";
 import { useLoad } from "./useLoad";
 import { WizardFooter } from "./WizardFooter";
 
-/** Phase 1 offers AWS only; Azure and Google Cloud come in their phases. */
+/** AWS and Azure; Google Cloud comes in its phase. */
 const PROVIDERS: {
   value: CloudProvider;
   label: string;
@@ -19,6 +19,11 @@ const PROVIDERS: {
     value: "aws",
     label: "AWS",
     description: "IAM Identity Center (SSO) profiles and EKS clusters",
+  },
+  {
+    value: "azure",
+    label: "Azure",
+    description: "The Azure CLI's sign-in and AKS clusters",
   },
 ];
 
