@@ -148,10 +148,13 @@ fn run_app(
     {
         let search_path = std::env::var_os("SKOPOS_E2E_CLOUD_PATH");
         let aws_portal_base = std::env::var("SKOPOS_E2E_AWS_PORTAL").ok();
-        if search_path.is_some() || aws_portal_base.is_some() {
+        let azure_config_dir =
+            std::env::var_os("SKOPOS_E2E_AZURE_CONFIG_DIR").map(std::path::PathBuf::from);
+        if search_path.is_some() || aws_portal_base.is_some() || azure_config_dir.is_some() {
             core.set_cloud_test_hooks(skopos_core::cloud::CloudTestHooks {
                 search_path,
                 aws_portal_base,
+                azure_config_dir,
                 ..Default::default()
             });
         }
@@ -191,6 +194,7 @@ fn run_app(
             commands::cloud::cloud_aws_roles,
             commands::cloud::cloud_aws_profile_save,
             commands::cloud::cloud_aws_regions,
+            commands::cloud::cloud_azure_subscriptions,
             commands::cloud::cloud_discover,
             commands::cloud::cloud_import_prepare,
             commands::cloud::cloud_import_add,

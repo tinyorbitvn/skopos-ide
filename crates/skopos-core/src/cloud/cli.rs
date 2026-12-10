@@ -27,8 +27,8 @@ const AWS_MINIMUM: (u64, u64, u64) = (2, 9, 0);
 static AWS_VERSION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"aws-cli/(\d+)\.(\d+)\.(\d+)").expect("a valid pattern"));
 
-/// Where tests put the fake CLIs, the fake portal and the AWS config. The app sets them only
-/// in e2e builds.
+/// Where tests put the fake CLIs, the fake portal, the AWS config and the Azure CLI's config
+/// folder. The app sets them only in e2e builds.
 #[derive(Debug, Clone, Default)]
 pub struct CloudTestHooks {
     /// Looked up instead of `PATH`.

@@ -13,6 +13,7 @@ import type { AwsConfigView } from "./generated/AwsConfigView";
 import type { AwsProfile } from "./generated/AwsProfile";
 import type { AwsProfileSave } from "./generated/AwsProfileSave";
 import type { AwsSsoSession } from "./generated/AwsSsoSession";
+import type { AzureSubscription } from "./generated/AzureSubscription";
 import type { BindingRef } from "./generated/BindingRef";
 import type { CatalogFolder } from "./generated/CatalogFolder";
 import type { CatalogFolders } from "./generated/CatalogFolders";
@@ -165,6 +166,8 @@ export const api = {
     call<AwsProfile>("cloud_aws_profile_save", { profile }),
   cloudAwsRegions: (profile: string) =>
     call<string[]>("cloud_aws_regions", { profile }),
+  cloudAzureSubscriptions: () =>
+    call<AzureSubscription[]>("cloud_azure_subscriptions"),
   cloudDiscover: (request: DiscoverRequest) =>
     call<Discovery>("cloud_discover", { request }),
   cloudImportPrepare: (clusters: CloudCluster[]) =>
