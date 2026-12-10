@@ -7,11 +7,12 @@ mod cloud_support;
 
 use cloud_support::{staging, start_core, until_finished, wait_until, FakeCloud};
 use serde_json::json;
+use skopos_core::app_core::AppCore;
 use skopos_core::cloud::{
-    CloudCluster, CloudProvider, CloudRunEvent, CloudTestHooks, DiscoverRequest, GcpConfiguration,
-    GcpProject, ImportItem, PreparedCredential, SignInTarget,
+    CloudCluster, CloudProvider, CloudRunEvent, CloudTestHooks, CloudTool, DiscoverRequest,
+    GcpConfiguration, GcpProject, ImportItem, PreparedCredential, SignInTarget,
 };
-use skopos_core::cluster::ConnectionState;
+use skopos_core::cluster::{ConnectionState, FailureKind};
 use skopos_core::error::ErrorCode;
 use skopos_fakekube::{FakeKube, FakeKubeConfig};
 use std::path::Path;
@@ -746,4 +747,194 @@ async fn prepare_refuses_gke_values_the_rules_refuse() {
         .unwrap_err();
     assert_eq!(missing.code, ErrorCode::ToolMissing);
     assert!(gcloud_only.calls().is_empty());
+}
+
+/// One GKE user, pinned as the wizard pins it.
+fn pinned_kubeconfig(server: &str, plugin: &Path) -> String {
+    let plugin = plugin.to_str().unwrap();
+    format!(
+        "apiVersion: v1\nkind: Config\nclusters:\n- {{ name: k, cluster: {{ server: \"{server}\" }} }}\nusers:\n\
+         - name: u\n  user: {{ exec: {{ apiVersion: client.authentication.k8s.io/v1beta1, command: \"{plugin}\", \
+         args: [\"--account={ACCOUNT}\"], provideClusterInfo: true, \
+         env: [{{ name: CLOUDSDK_ACTIVE_CONFIG_NAME, value: work }}, \
+         {{ name: GKE_AUTH_PLUGIN_STRICT_CACHE_INVALIDATION, value: \"true\" }}] }} }}\n\
+         contexts:\n- {{ name: work/gke-web, context: {{ cluster: k, user: u }} }}\ncurrent-context: work/gke-web\n"
+    )
+}
+
+/// A core whose one cluster runs the pinned plugin, allowed, and now needs a sign-in. `rules`
+/// must make the plugin fail.
+async fn waiting_for_sign_in(
+    root: &TempDir,
+    fake: &FakeCloud,
+    server: &str,
+    rules: serde_json::Value,
+) -> (AppCore, String) {
+    let kube_dir = root.path().join("home").join(".kube");
+    std::fs::create_dir_all(&kube_dir).unwrap();
+    let plugin = fake.path("gke-gcloud-auth-plugin");
+    std::fs::write(kube_dir.join("config"), pinned_kubeconfig(server, &plugin)).unwrap();
+    fake.script(rules);
+    let core = start_core(root, fake).await;
+    wait_until("one cluster", || async { core.catalog_list().len() == 1 }).await;
+    let id = core.catalog_list()[0].id.clone();
+    core.cluster_connect(&id).await.unwrap();
+    let request = core.cluster_exec_request(&id).unwrap();
+    core.cluster_exec_allow(&id, request.request_id).unwrap();
+    core.cluster_connect(&id).await.unwrap();
+    wait_until("sign-in required", || async {
+        matches!(
+            core.catalog_list()[0].state,
+            ConnectionState::Failed {
+                kind: FailureKind::SignInRequired,
+                ..
+            }
+        )
+    })
+    .await;
+    (core, id)
+}
+
+#[tokio::test]
+async fn sign_in_again_for_a_gke_cluster_names_its_account_and_reconnects() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["gcloud", "gke-gcloud-auth-plugin"]);
+    let kube = FakeKube::start(FakeKubeConfig::default()).await.unwrap();
+    let marker = root.path().join("gcloud-signed-in").display().to_string();
+    // Until `gcloud auth login` runs, gcloud refuses the pinned account (facts §5).
+    let rules = json!([
+        configurations_rule(),
+        { "tool": "gke-gcloud-auth-plugin", "builtin": "gkePlugin" },
+        { "tool": "gcloud",
+          "args": ["config", "config-helper", "--format=json", format!("--account={ACCOUNT}")],
+          "ifFile": marker,
+          "stdout": "{\"credential\":{\"access_token\":\"fake-token\",\"token_expiry\":\"2099-01-01T00:00:00Z\"}}" },
+        { "tool": "gcloud", "args": ["config", "config-helper"],
+          "stderr": format!("ERROR: (gcloud.config.config-helper) Your current active account [{ACCOUNT}] does not have any valid credentials\n"),
+          "exit": 1 },
+        { "tool": "gcloud", "args": ["auth", "login"],
+          "writeFiles": [{ "path": marker, "content": "1" }] }
+    ]);
+    let (core, id) = waiting_for_sign_in(&root, &fake, &kube.url(), rules).await;
+
+    let target = core
+        .cluster_cloud_sign_in_target(id.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(target.tool, CloudTool::Gcloud);
+    assert_eq!(
+        target.display,
+        format!("gcloud auth login --force {ACCOUNT}")
+    );
+    assert_eq!(target.account.as_deref(), Some(ACCOUNT));
+    assert!(target.tool_found);
+
+    let (tx, mut rx) = mpsc::channel(64);
+    core.cluster_cloud_sign_in(id.clone(), "main".into(), tx)
+        .await
+        .unwrap();
+    let events = until_finished(&mut rx).await;
+    assert_eq!(
+        events.last(),
+        Some(&CloudRunEvent::Finished {
+            ok: true,
+            message: None
+        })
+    );
+    // `gcloud auth login --force <account>` in the entry's configuration (plan deviation 38),
+    // with prompts on (plan deviation 41), after the configuration was found (plan deviation
+    // 39).
+    let login = &fake.calls_to("gcloud", &["auth", "login"])[0];
+    assert_eq!(login["args"], json!(["auth", "login", "--force", ACCOUNT]));
+    assert_eq!(login["env"]["CLOUDSDK_ACTIVE_CONFIG_NAME"], "work");
+    assert_eq!(login["env"]["CLOUDSDK_CONFIG"], gcloud_dir(&root));
+    assert!(login["env"].get("CLOUDSDK_CORE_DISABLE_PROMPTS").is_none());
+    let listed = fake.calls_to("gcloud", &["config", "configurations", "list"]);
+    assert!(!listed.is_empty());
+    wait_until("the reconnect", || async {
+        matches!(
+            core.catalog_list()[0].state,
+            ConnectionState::Connected { .. }
+        )
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn sign_in_again_as_another_account_fails_with_gclouds_message() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["gcloud", "gke-gcloud-auth-plugin"]);
+    let kube = FakeKube::start(FakeKubeConfig::default()).await.unwrap();
+    // `ExtractAndValidateAccount`'s `WrongAccountError` (plan deviation 38; read from source,
+    // `command_lib/auth/auth_util.py:451-464`), as gcloud prints it.
+    let wrong = format!(
+        "ERROR: (gcloud.auth.login) You attempted to log in as account [{ACCOUNT}] but the \
+         received credentials were for account [ops@example.com].\n\nPlease check that your \
+         browser is logged in as account [{ACCOUNT}] and that you are using the correct browser \
+         profile.\n"
+    );
+    let rules = json!([
+        configurations_rule(),
+        { "tool": "gke-gcloud-auth-plugin", "builtin": "gkePlugin" },
+        { "tool": "gcloud", "args": ["config", "config-helper"],
+          "stderr": format!("ERROR: (gcloud.config.config-helper) Your current active account [{ACCOUNT}] does not have any valid credentials\n"),
+          "exit": 1 },
+        { "tool": "gcloud", "args": ["auth", "login"], "stderr": wrong, "exit": 1 }
+    ]);
+    let (core, id) = waiting_for_sign_in(&root, &fake, &kube.url(), rules).await;
+    let (tx, mut rx) = mpsc::channel(64);
+    core.cluster_cloud_sign_in(id, "main".into(), tx)
+        .await
+        .unwrap();
+    let events = until_finished(&mut rx).await;
+    match events.last() {
+        Some(CloudRunEvent::Finished {
+            ok: false,
+            message: Some(message),
+        }) => assert!(
+            message.contains(&format!(
+                "You attempted to log in as account [{ACCOUNT}] but the received credentials \
+                 were for account [ops@example.com]."
+            )),
+            "{message}"
+        ),
+        other => panic!("unexpected end: {other:?}"),
+    }
+    // A failed sign-in never reconnects: the panel keeps Sign in again.
+    assert!(matches!(
+        core.catalog_list()[0].state,
+        ConnectionState::Failed {
+            kind: FailureKind::SignInRequired,
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn sign_in_again_refuses_a_configuration_that_is_gone() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["gcloud", "gke-gcloud-auth-plugin"]);
+    let kube = FakeKube::start(FakeKubeConfig::default()).await.unwrap();
+    let only_default = json!([{ "is_active": true, "name": "default", "properties": {} }]);
+    let rules = json!([
+        { "tool": "gcloud", "args": ["config", "configurations", "list"],
+          "stdout": only_default.to_string() },
+        { "tool": "gke-gcloud-auth-plugin", "builtin": "gkePlugin" },
+        { "tool": "gcloud", "args": ["config", "config-helper"],
+          "stderr": "ERROR: (gcloud.config.config-helper) You do not currently have an active account selected.\n",
+          "exit": 1 }
+    ]);
+    let (core, id) = waiting_for_sign_in(&root, &fake, &kube.url(), rules).await;
+    let (tx, _rx) = mpsc::channel(64);
+    let error = core
+        .cluster_cloud_sign_in(id, "main".into(), tx)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound);
+    assert_eq!(
+        error.message,
+        "gcloud has no configuration named work. Pick another one, or create it again."
+    );
+    assert!(fake.calls_to("gcloud", &["auth", "login"]).is_empty());
 }

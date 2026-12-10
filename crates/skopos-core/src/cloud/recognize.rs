@@ -1,6 +1,6 @@
 //! Sign in again (spec §9): which sign-in a cluster's exec plugin needs. Only these are
 //! known: `aws … eks get-token`, `kubelogin get-token` in `azurecli` mode, and
-//! `gke-gcloud-auth-plugin`. Only the variables that pick the CLI's account or config are kept.
+//! `gke-gcloud-auth-plugin`. Only the variables that pick the CLI's account or config are kept, and the account a GKE entry is pinned to.
 
 use super::cli::program_stem;
 use super::{validate, CloudTool};
@@ -15,6 +15,9 @@ pub(crate) struct Recognized {
     pub(crate) display: String,
     /// Clusters with the same key share one sign-in.
     pub(crate) key: String,
+    /// The account the entry is pinned to (GKE, plan deviation 38), when it passes
+    /// `validate::gcloud_account`: the sign-in runs `gcloud auth login --force <account>`.
+    pub(crate) account: Option<String>,
 }
 
 /// The value after `name`, as `name value` or `name=value`.
@@ -93,6 +96,7 @@ pub(crate) fn recognize(
                 key: format!("aws\n{}\n{config}", profile.unwrap_or_default()),
                 args: sign_in,
                 env,
+                account: None,
             })
         }
         "kubelogin" if is_azurecli_token(command, args) => {
@@ -112,26 +116,46 @@ pub(crate) fn recognize(
                 display: "az login".to_owned(),
                 key: format!("az\n{}", dir.unwrap_or_default()),
                 env,
+                account: None,
             })
         }
         "gke-gcloud-auth-plugin" => {
+            // ADC ignores the account, and `gcloud auth login` does not refresh it (plan
+            // deviation 50): the plugin's own message shows instead.
+            if uses_adc(args) {
+                return None;
+            }
             let env = kept(env, &["CLOUDSDK_ACTIVE_CONFIG_NAME", "CLOUDSDK_CONFIG"]);
             if var(&env, "CLOUDSDK_ACTIVE_CONFIG_NAME")
                 .is_some_and(|name| validate::profile_name(&name).is_err())
             {
                 return None;
             }
+            // An account the rule refuses is neither shown nor passed on: the entry signs in
+            // plainly, like one without a pin (plan deviation 38).
+            let account =
+                flag(args, "--account").filter(|account| validate::gcloud_account(account).is_ok());
             let key = format!(
-                "gcloud\n{}\n{}",
+                "gcloud\n{}\n{}\n{}",
                 var(&env, "CLOUDSDK_CONFIG").unwrap_or_default(),
-                var(&env, "CLOUDSDK_ACTIVE_CONFIG_NAME").unwrap_or_default()
+                var(&env, "CLOUDSDK_ACTIVE_CONFIG_NAME").unwrap_or_default(),
+                account.as_deref().unwrap_or_default()
             );
+            // `--force` runs the web flow even when gcloud holds the account's credentials, with
+            // the account as the login hint, and gcloud refuses another account (plan deviation
+            // 38). The rule starts the account with a letter, digit or `_`, so it is never read
+            // as a flag.
+            let mut login = vec!["auth".to_owned(), "login".to_owned()];
+            if let Some(account) = &account {
+                login.extend(["--force".to_owned(), account.clone()]);
+            }
             Some(Recognized {
                 tool: CloudTool::Gcloud,
-                args: vec!["auth".to_owned(), "login".to_owned()],
-                display: "gcloud auth login".to_owned(),
+                display: format!("gcloud {}", login.join(" ")),
+                args: login,
                 key,
                 env,
+                account,
             })
         }
         _ => None,
@@ -263,6 +287,126 @@ mod tests {
                 ("CLOUDSDK_CONFIG", "/g")
             ])
         );
+        assert_eq!(found.account, None);
         assert!(recognize("/bin/sh", &[], &[]).is_none());
+    }
+
+    fn gke_env() -> Vec<(String, String)> {
+        pairs(&[
+            ("CLOUDSDK_ACTIVE_CONFIG_NAME", "work"),
+            ("GKE_AUTH_PLUGIN_STRICT_CACHE_INVALIDATION", "true"),
+        ])
+    }
+
+    #[test]
+    fn gke_accounts_split_the_key_and_adc_is_not_recognised() {
+        let env = gke_env();
+        let pinned = recognize(
+            "gke-gcloud-auth-plugin",
+            &strings(&["--account=dev@example.com"]),
+            &env,
+        )
+        .unwrap();
+        // Another account never shares the sign-in (plan deviation 38).
+        let other = recognize(
+            "gke-gcloud-auth-plugin",
+            &strings(&["--account", "ops@example.com"]),
+            &env,
+        )
+        .unwrap();
+        assert_eq!(other.account.as_deref(), Some("ops@example.com"));
+        assert_ne!(pinned.key, other.key);
+        let unpinned = recognize("gke-gcloud-auth-plugin", &[], &env).unwrap();
+        assert_ne!(unpinned.key, pinned.key);
+        // Application default credentials ignore the account, and gcloud auth login does not
+        // refresh them (plan deviation 50).
+        for adc in [
+            "--use_application_default_credentials",
+            "--use_application_default_credentials=true",
+        ] {
+            assert!(recognize("gke-gcloud-auth-plugin", &strings(&[adc]), &env).is_none());
+        }
+        assert!(recognize(
+            "gke-gcloud-auth-plugin",
+            &strings(&["--use_application_default_credentials=false"]),
+            &env
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn a_pinned_gke_entry_signs_in_with_force_as_its_account() {
+        // What the wizard writes: gcloud's args, then the pin (plan deviation 37).
+        let pinned = recognize(
+            "/opt/sdk/bin/gke-gcloud-auth-plugin",
+            &strings(&[
+                "--impersonate_service_account=sa@p.iam.gserviceaccount.com",
+                "--account=dev@example.com",
+            ]),
+            &gke_env(),
+        )
+        .unwrap();
+        assert_eq!(pinned.tool, CloudTool::Gcloud);
+        // `--force` runs the web flow with the account as the hint (plan deviation 38), and the
+        // panel shows the exact command.
+        assert_eq!(
+            pinned.args,
+            strings(&["auth", "login", "--force", "dev@example.com"])
+        );
+        assert_eq!(pinned.display, "gcloud auth login --force dev@example.com");
+        assert_eq!(pinned.account.as_deref(), Some("dev@example.com"));
+        assert_eq!(
+            pinned.env,
+            pairs(&[("CLOUDSDK_ACTIVE_CONFIG_NAME", "work")])
+        );
+        // Workforce accounts pass the rule too (plan deviation 36).
+        let principal =
+            "principal://iam.googleapis.com/locations/global/workforcePools/p/subject/u";
+        let arg = format!("--account={principal}");
+        let workforce = recognize(
+            "gke-gcloud-auth-plugin",
+            &strings(&[arg.as_str()]),
+            &gke_env(),
+        )
+        .unwrap();
+        assert_eq!(
+            workforce.args,
+            strings(&["auth", "login", "--force", principal])
+        );
+    }
+
+    #[test]
+    fn a_gke_entry_without_an_account_signs_in_plainly() {
+        let unpinned = recognize(
+            "gke-gcloud-auth-plugin",
+            &strings(&["--project=my-proj"]),
+            &gke_env(),
+        )
+        .unwrap();
+        assert_eq!(unpinned.args, strings(&["auth", "login"]));
+        assert_eq!(unpinned.display, "gcloud auth login");
+        assert_eq!(unpinned.account, None);
+        assert_eq!(unpinned.key, "gcloud\n\nwork\n");
+    }
+
+    #[test]
+    fn a_refused_gke_account_falls_back_to_a_plain_sign_in() {
+        let env = gke_env();
+        let unpinned = recognize("gke-gcloud-auth-plugin", &[], &env).unwrap();
+        // The rule's refusals (plan deviation 36) are neither shown nor passed on: the entry
+        // signs in plainly, under the unpinned key (plan deviation 38).
+        for refused in [
+            "--account=-x",
+            "--account=a b",
+            "--account=a&calc@x.com",
+            "--account=a%PATH%@x.com",
+        ] {
+            let found = recognize("gke-gcloud-auth-plugin", &strings(&[refused]), &env)
+                .unwrap_or_else(|| panic!("{refused}"));
+            assert_eq!(found.args, strings(&["auth", "login"]), "{refused}");
+            assert_eq!(found.display, "gcloud auth login", "{refused}");
+            assert_eq!(found.account, None, "{refused}");
+            assert_eq!(found.key, unpinned.key, "{refused}");
+        }
     }
 }

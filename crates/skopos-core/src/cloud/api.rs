@@ -437,10 +437,10 @@ impl AppCore {
         };
         Ok(Some(ClusterSignIn {
             tool: found.tool,
-            display: found.display,
-            account: None,
             tool_found: self.cloud().cli.find(found.tool).is_some(),
             install_url: found.tool.install_url().to_owned(),
+            display: found.display,
+            account: found.account,
         }))
     }
 
@@ -459,18 +459,39 @@ impl AppCore {
             ));
         };
         let cli = &self.cloud().cli;
-        let mut env = if found.tool == CloudTool::Aws {
-            cli.aws_env()
-        } else {
-            Vec::new()
+        let mut env = match found.tool {
+            CloudTool::Aws => cli.aws_env(),
+            // Prompts stay on: the sign-in may ask (plan deviation 41).
+            CloudTool::Gcloud => cli.gcloud_folder_env(),
+            _ => Vec::new(),
         };
-        // Later entries win, so the plugin's own config file replaces the default.
+        // Later entries win, so the plugin's own config file or folder replaces the default.
         env.extend(
             found
                 .env
                 .iter()
                 .map(|(name, value)| (name.into(), value.into())),
         );
+        // gcloud auth login writes the account into the entry's configuration, which must
+        // still exist (plan deviation 39). An entry without one signs in to the active
+        // configuration, as its plugin runs in it.
+        let configuration = found
+            .env
+            .iter()
+            .rev()
+            .find(|(name, _)| name == gcp::CONFIG_VAR)
+            .map(|(_, value)| value.clone());
+        if let (CloudTool::Gcloud, Some(configuration)) = (found.tool, configuration) {
+            let mut listing = cli.gcloud_env();
+            listing.extend(
+                found
+                    .env
+                    .iter()
+                    .filter(|(name, _)| name == "CLOUDSDK_CONFIG")
+                    .map(|(name, value)| (name.into(), value.into())),
+            );
+            gcp::require_configuration(cli, listing, &configuration).await?;
+        }
         let command = SignInCommand {
             program: cli.require(found.tool)?,
             args: found.args.iter().map(OsString::from).collect(),
