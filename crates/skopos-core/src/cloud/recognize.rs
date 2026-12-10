@@ -48,6 +48,24 @@ fn var(env: &[(String, String)], name: &str) -> Option<String> {
         .map(|(_, value)| value.clone())
 }
 
+/// The plugin's flag for application default credentials (read from source, `cred.go:116`).
+const ADC_FLAG: &str = "--use_application_default_credentials";
+
+/// Whether the plugin's args turn on application default credentials, which ignore
+/// `--account` (plan deviation 50): the flag alone, or with any value Go does not read as
+/// false.
+pub(crate) fn uses_adc(args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        arg == ADC_FLAG
+            || arg
+                .strip_prefix(ADC_FLAG)
+                .and_then(|rest| rest.strip_prefix('='))
+                .is_some_and(|value| {
+                    !matches!(value, "0" | "f" | "F" | "false" | "FALSE" | "False")
+                })
+    })
+}
+
 pub(crate) fn recognize(
     command: &str,
     args: &[String],

@@ -5,12 +5,16 @@
 #[path = "support/cloud.rs"]
 mod cloud_support;
 
-use cloud_support::{start_core, until_finished, FakeCloud};
+use cloud_support::{staging, start_core, until_finished, wait_until, FakeCloud};
 use serde_json::json;
 use skopos_core::cloud::{
-    CloudProvider, CloudRunEvent, DiscoverRequest, GcpConfiguration, GcpProject, SignInTarget,
+    CloudCluster, CloudProvider, CloudRunEvent, CloudTestHooks, DiscoverRequest, GcpConfiguration,
+    GcpProject, ImportItem, PreparedCredential, SignInTarget,
 };
+use skopos_core::cluster::ConnectionState;
 use skopos_core::error::ErrorCode;
+use skopos_fakekube::{FakeKube, FakeKubeConfig};
+use std::path::Path;
 use tempfile::TempDir;
 use tokio::sync::mpsc;
 
@@ -56,6 +60,59 @@ fn sign_in_rules(marker: &std::path::Path) -> serde_json::Value {
         { "tool": "gcloud", "args": ["auth", "list"], "ifFile": marker,
           "stdout": json!([{ "account": ACCOUNT, "status": "ACTIVE" }]).to_string() },
         { "tool": "gcloud", "args": ["auth", "list"], "stdout": "[]" }
+    ])
+}
+
+/// `gke-web` in `my-proj`, as discovery lists it for `work`.
+fn gke_web(context_name: &str) -> CloudCluster {
+    CloudCluster {
+        provider: CloudProvider::Gcp,
+        identity: format!("projects/{PROJECT}/locations/us-central1/clusters/gke-web"),
+        name: "gke-web".into(),
+        location: "us-central1".into(),
+        profile: "work".into(),
+        resource_group: None,
+        project: Some(PROJECT.into()),
+        context_name: context_name.into(),
+        already_added: false,
+    }
+}
+
+fn add_item(prepare_id: &str, context_name: &str) -> Vec<ImportItem> {
+    vec![ImportItem {
+        prepare_id: prepare_id.to_owned(),
+        context_name: context_name.to_owned(),
+    }]
+}
+
+/// What `gcloud container clusters get-credentials` writes for `server` (facts §8): one
+/// context, cluster and user named `gke_<project>_<location>_<name>`, and an exec user running
+/// `plugin`, with `extra` lines (args, env) under `exec`.
+fn gke_kubeconfig(server: &str, plugin: &str, extra: &str) -> String {
+    let name = format!("gke_{PROJECT}_us-central1_gke-web");
+    format!(
+        "apiVersion: v1\nkind: Config\nclusters:\n- name: {name}\n  cluster:\n    server: {server}\n\
+         contexts:\n- name: {name}\n  context:\n    cluster: {name}\n    user: {name}\ncurrent-context: {name}\n\
+         users:\n- name: {name}\n  user:\n    exec:\n      apiVersion: client.authentication.k8s.io/v1beta1\n\
+         \x20     command: '{plugin}'\n      installHint: Install gke-gcloud-auth-plugin for use with kubectl\n\
+         \x20     provideClusterInfo: true\n{extra}"
+    )
+}
+
+/// The configuration is signed in as `ACCOUNT`; get-credentials writes the plugin's user;
+/// the fake plugin runs the fake gcloud, which answers only for the pinned account.
+fn import_rules(server: &str, plugin: &Path, extra: &str) -> serde_json::Value {
+    let plugin = plugin.to_str().unwrap();
+    json!([
+        configurations_rule(),
+        { "tool": "gcloud", "args": ["auth", "list"],
+          "stdout": json!([{ "account": ACCOUNT, "status": "ACTIVE" }]).to_string() },
+        { "tool": "gcloud", "args": ["container", "clusters", "get-credentials"],
+          "kubeconfig": gke_kubeconfig(server, plugin, extra) },
+        { "tool": "gcloud",
+          "args": ["config", "config-helper", "--format=json", format!("--account={ACCOUNT}")],
+          "stdout": "{\"credential\":{\"access_token\":\"fake-token\",\"token_expiry\":\"2099-01-01T00:00:00Z\"}}" },
+        { "tool": "gke-gcloud-auth-plugin", "builtin": "gkePlugin" }
     ])
 }
 
@@ -417,4 +474,276 @@ async fn discovery_refuses_values_the_rules_refuse() {
     assert_eq!(error.code, ErrorCode::NotFound);
     assert!(fake.calls_to("gcloud", &["container"]).is_empty());
     assert!(fake.calls_to("gcloud", &["projects"]).is_empty());
+}
+
+#[tokio::test]
+async fn a_gke_cluster_is_pinned_added_and_connects_through_the_plugin() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["gcloud", "gke-gcloud-auth-plugin"]);
+    let kube = FakeKube::start(FakeKubeConfig::default()).await.unwrap();
+    let core = start_core(&root, &fake).await;
+    let plugin = fake.path("gke-gcloud-auth-plugin");
+    fake.script(import_rules(&kube.url(), &plugin, ""));
+
+    let prepared = core
+        .cloud_import_prepare("main".into(), vec![gke_web("work/gke-web")])
+        .await
+        .unwrap();
+    assert_eq!(prepared[0].failure, None, "{prepared:?}");
+    assert_eq!(prepared[0].context_name, "work/gke-web");
+    let Some(PreparedCredential::Exec { program, args, env }) = &prepared[0].credential else {
+        panic!("{prepared:?}");
+    };
+    assert_eq!(program, plugin.to_str().unwrap());
+    assert_eq!(args, &vec![format!("--account={ACCOUNT}")]);
+    let env: Vec<(&str, &str)> = env
+        .iter()
+        .map(|var| (var.name.as_str(), var.value.as_str()))
+        .collect();
+    assert_eq!(
+        env,
+        [
+            ("CLOUDSDK_ACTIVE_CONFIG_NAME", "work"),
+            ("GKE_AUTH_PLUGIN_STRICT_CACHE_INVALIDATION", "true")
+        ]
+    );
+    let get = &fake.calls_to("gcloud", &["container", "clusters", "get-credentials"])[0];
+    assert_eq!(
+        get["args"],
+        json!([
+            "container",
+            "clusters",
+            "get-credentials",
+            "gke-web",
+            "--location",
+            "us-central1",
+            "--project",
+            PROJECT
+        ])
+    );
+    assert_eq!(get["env"]["CLOUDSDK_ACTIVE_CONFIG_NAME"], "work");
+    assert_eq!(get["env"]["CLOUDSDK_CORE_DISABLE_PROMPTS"], "1");
+    assert_eq!(get["env"]["CLOUDSDK_CONFIG"], gcloud_dir(&root));
+    assert!(Path::new(get["env"]["KUBECONFIG"].as_str().unwrap()).starts_with(staging(&root)));
+    // The account came from the configuration's own sign-in.
+    let listed = &fake.calls_to("gcloud", &["auth", "list"])[0];
+    assert_eq!(listed["env"]["CLOUDSDK_ACTIVE_CONFIG_NAME"], "work");
+
+    let outcomes = core
+        .cloud_import_add(
+            "main".into(),
+            add_item(&prepared[0].prepare_id, "work/gke-web"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcomes[0].message, None);
+    let id = outcomes[0].cluster_id.clone().unwrap();
+    wait_until("the added cluster", || async {
+        core.catalog_list()
+            .iter()
+            .any(|entry| entry.id == id && entry.exec_allowed)
+    })
+    .await;
+    core.cluster_connect(&id).await.unwrap();
+    wait_until("the connection", || async {
+        core.catalog_list()
+            .iter()
+            .any(|entry| entry.id == id && matches!(entry.state, ConnectionState::Connected { .. }))
+    })
+    .await;
+
+    // Spec §12.3: the plugin ran with the pinned args and env, and gcloud got the
+    // configuration and the account (plan deviation 49).
+    let runs = fake.calls_to("gke-gcloud-auth-plugin", &[]);
+    assert!(!runs.is_empty());
+    assert_eq!(runs[0]["args"], json!([format!("--account={ACCOUNT}")]));
+    assert_eq!(runs[0]["env"]["CLOUDSDK_ACTIVE_CONFIG_NAME"], "work");
+    assert_eq!(
+        runs[0]["env"]["GKE_AUTH_PLUGIN_STRICT_CACHE_INVALIDATION"],
+        "true"
+    );
+    let helper = &fake.calls_to("gcloud", &["config", "config-helper"])[0];
+    assert_eq!(
+        helper["args"],
+        json!([
+            "config",
+            "config-helper",
+            "--format=json",
+            format!("--account={ACCOUNT}")
+        ])
+    );
+    assert_eq!(helper["env"]["CLOUDSDK_ACTIVE_CONFIG_NAME"], "work");
+
+    // Listing again marks it (plan deviation 48).
+    let listed = json!([{ "name": "gke-web", "location": "us-central1" }]);
+    fake.script(json!([
+        configurations_rule(),
+        { "tool": "gcloud", "args": ["container", "clusters", "list"], "stdout": listed.to_string() }
+    ]));
+    let found = core
+        .cloud_discover(DiscoverRequest::Gcp {
+            configuration: "work".into(),
+            projects: vec![PROJECT.into()],
+        })
+        .await
+        .unwrap();
+    assert!(found.clusters[0].already_added);
+}
+
+#[tokio::test]
+async fn a_cluster_without_an_account_to_pin_fails_its_row() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["gcloud", "gke-gcloud-auth-plugin"]);
+    let core = start_core(&root, &fake).await;
+    let plugin = fake.path("gke-gcloud-auth-plugin");
+    let prepare = || core.cloud_import_prepare("main".into(), vec![gke_web("work/gke-web")]);
+
+    // No active account: the row fails and get-credentials never runs.
+    fake.script(json!([
+        configurations_rule(),
+        { "tool": "gcloud", "args": ["auth", "list"], "stdout": "[]" }
+    ]));
+    let prepared = prepare().await.unwrap();
+    assert_eq!(prepared[0].credential, None);
+    assert_eq!(
+        prepared[0].failure.as_deref(),
+        Some("gcloud auth list shows no active account for the configuration work. Go back to Sign in.")
+    );
+    assert!(fake.calls_to("gcloud", &["container"]).is_empty());
+
+    // An account the rule refuses (plan deviation 36).
+    fake.script(json!([
+        configurations_rule(),
+        { "tool": "gcloud", "args": ["auth", "list"],
+          "stdout": json!([{ "account": "-x", "status": "ACTIVE" }]).to_string() }
+    ]));
+    let prepared = prepare().await.unwrap();
+    assert!(prepared[0]
+        .failure
+        .as_deref()
+        .is_some_and(|message| message.contains("is not an account gcloud can sign in as")));
+    assert!(fake.calls_to("gcloud", &["container"]).is_empty());
+
+    // Application default credentials (plan deviation 50).
+    fake.script(import_rules(
+        "https://127.0.0.1:9",
+        &plugin,
+        "      args: ['--use_application_default_credentials']\n",
+    ));
+    let prepared = prepare().await.unwrap();
+    assert_eq!(
+        prepared[0].failure.as_deref(),
+        Some(
+            "gcloud wrote a credential that uses application default credentials \
+             (container/use_application_default_credentials), which the wizard cannot pin to \
+             an account."
+        )
+    );
+
+    // An `--account` gcloud wrote is never replaced (plan deviation 37).
+    fake.script(import_rules(
+        "https://127.0.0.1:9",
+        &plugin,
+        "      args: ['--account=other@example.com']\n",
+    ));
+    let prepared = prepare().await.unwrap();
+    assert_eq!(
+        prepared[0].failure.as_deref(),
+        Some("The CLI wrote an unexpected credential command.")
+    );
+
+    // Impersonation stays, with the pin after it.
+    fake.script(import_rules(
+        "https://127.0.0.1:9",
+        &plugin,
+        "      args: ['--impersonate_service_account=sa@my-proj.iam.gserviceaccount.com']\n",
+    ));
+    let prepared = prepare().await.unwrap();
+    let Some(PreparedCredential::Exec { args, .. }) = &prepared[0].credential else {
+        panic!("{prepared:?}");
+    };
+    assert_eq!(
+        args[..],
+        [
+            "--impersonate_service_account=sa@my-proj.iam.gserviceaccount.com".to_owned(),
+            format!("--account={ACCOUNT}")
+        ]
+    );
+
+    // gcloud's own failure is the row's message.
+    fake.script(json!([
+        configurations_rule(),
+        { "tool": "gcloud", "args": ["auth", "list"],
+          "stdout": json!([{ "account": ACCOUNT, "status": "ACTIVE" }]).to_string() },
+        { "tool": "gcloud", "args": ["container", "clusters", "get-credentials"],
+          "stderr": "ERROR: (gcloud.container.clusters.get-credentials) ResponseError: code=404, message=Not found: projects/my-proj/locations/us-central1/clusters/gke-web.\n",
+          "exit": 1 }
+    ]));
+    let prepared = prepare().await.unwrap();
+    assert!(prepared[0]
+        .failure
+        .as_deref()
+        .is_some_and(|message| message.contains("code=404")));
+}
+
+#[tokio::test]
+async fn prepare_refuses_gke_values_the_rules_refuse() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["gcloud", "gke-gcloud-auth-plugin"]);
+    let core = start_core(&root, &fake).await;
+    let plugin = fake.path("gke-gcloud-auth-plugin");
+    fake.script(import_rules("https://127.0.0.1:9", &plugin, ""));
+    let mut cases = Vec::new();
+    let mut bad_name = gke_web("work/x");
+    bad_name.name = "Web".into();
+    cases.push(bad_name);
+    let mut bad_location = gke_web("work/x");
+    bad_location.location = "--zone=x".into();
+    cases.push(bad_location);
+    let mut no_project = gke_web("work/x");
+    no_project.project = None;
+    cases.push(no_project);
+    let mut bad_project = gke_web("work/x");
+    bad_project.project = Some("--project=x".into());
+    cases.push(bad_project);
+    let mut bad_configuration = gke_web("work/x");
+    bad_configuration.profile = "Work".into();
+    cases.push(bad_configuration);
+    let mut elsewhere = gke_web("work/x");
+    elsewhere.project = Some("other-proj".into());
+    cases.push(elsewhere);
+    cases.push(gke_web("work x"));
+    for cluster in cases {
+        let refused = core
+            .cloud_import_prepare("main".into(), vec![cluster.clone()])
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::InvalidInput, "{cluster:?}");
+    }
+    assert!(fake.calls().is_empty());
+
+    // A configuration gcloud does not list: nothing runs in it.
+    let mut gone = gke_web("gone/gke-web");
+    gone.profile = "gone".into();
+    let error = core
+        .cloud_import_prepare("main".into(), vec![gone])
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound);
+    assert!(fake.calls_to("gcloud", &["auth"]).is_empty());
+    assert!(fake.calls_to("gcloud", &["container"]).is_empty());
+
+    // Without the plugin nothing runs (plan deviation 54).
+    let gcloud_only = FakeCloud::new(&["gcloud"]);
+    core.set_cloud_test_hooks(CloudTestHooks {
+        search_path: Some(gcloud_only.search_path()),
+        gcloud_config_dir: Some(root.path().join("home").join(".config").join("gcloud")),
+        ..CloudTestHooks::default()
+    });
+    let missing = core
+        .cloud_import_prepare("main".into(), vec![gke_web("work/gke-web")])
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code, ErrorCode::ToolMissing);
+    assert!(gcloud_only.calls().is_empty());
 }

@@ -49,10 +49,16 @@ pub(crate) enum AfterRun {
 /// The CLIs one prepare batch runs (plan deviation 30).
 enum Programs {
     Aws(PathBuf),
-    Azure { az: PathBuf, kubelogin: PathBuf },
+    Azure {
+        az: PathBuf,
+        kubelogin: PathBuf,
+    },
+    /// gcloud, and each configuration's pinned account or the message its rows show.
+    Gcp {
+        gcloud: PathBuf,
+        accounts: HashMap<String, Result<String, String>>,
+    },
 }
-
-const GCP_LATER: &str = "Google Cloud clusters cannot be added in this version.";
 
 impl AppCore {
     /// The regions enabled for `profile`'s account.
@@ -622,7 +628,21 @@ impl AppCore {
                 az: cli.require(CloudTool::Az)?,
                 kubelogin: cli.require(CloudTool::Kubelogin)?,
             },
-            CloudProvider::Gcp => return Err(IpcError::new(ErrorCode::Unsupported, GCP_LATER)),
+            CloudProvider::Gcp => {
+                let gcloud = cli.require(CloudTool::Gcloud)?;
+                // Every entry runs the plugin, so none is added without it (plan deviation 54).
+                cli.require(CloudTool::GkeGcloudAuthPlugin)?;
+                let mut accounts = HashMap::new();
+                for cluster in &clusters {
+                    if accounts.contains_key(&cluster.profile) {
+                        continue;
+                    }
+                    gcp::require_configuration(cli, cli.gcloud_env(), &cluster.profile).await?;
+                    let account = gcp::pinned_account(cli, &cluster.profile).await;
+                    accounts.insert(cluster.profile.clone(), account);
+                }
+                Programs::Gcp { gcloud, accounts }
+            }
         };
         let mut taken: HashSet<String> = self
             .catalog_list()
@@ -649,6 +669,13 @@ impl AppCore {
                 Programs::Azure { az, kubelogin } => {
                     azure::prepare(cli, az, kubelogin, &cluster, &context_name, &file).await
                 }
+                Programs::Gcp { gcloud, accounts } => match accounts.get(&cluster.profile) {
+                    Some(Ok(account)) => {
+                        gcp::prepare(cli, gcloud, account, &cluster, &context_name, &file).await
+                    }
+                    Some(Err(message)) => Err(message.clone()),
+                    None => Err(import::UNEXPECTED.to_owned()),
+                },
             };
             let (credential, failure) = match outcome {
                 Ok(credential) => (Some(credential), None),
@@ -714,7 +741,23 @@ impl AppCore {
                 }
                 Ok(())
             }
-            CloudProvider::Gcp => Err(IpcError::new(ErrorCode::Unsupported, GCP_LATER)),
+            CloudProvider::Gcp => {
+                validate::gke_cluster_name(&cluster.name)?;
+                validate::gcp_location(&cluster.location)?;
+                validate::context_name(&cluster.context_name)?;
+                validate::gcloud_configuration(&cluster.profile)?;
+                let project = cluster.project.as_deref().ok_or_else(|| {
+                    IpcError::new(ErrorCode::InvalidInput, "The cluster has no project.")
+                })?;
+                validate::gcp_project_id(project)?;
+                if cluster.identity != gcp::identity(project, &cluster.location, &cluster.name) {
+                    return Err(IpcError::new(
+                        ErrorCode::InvalidInput,
+                        "The cluster does not match its project and location.",
+                    ));
+                }
+                Ok(())
+            }
         }
     }
 

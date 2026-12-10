@@ -6,17 +6,19 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
+use std::path::Path;
 use std::time::Duration;
 
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::aws::os_args;
-use super::cli::{cap, capture_with_limit, succeeded, Cli, LISTING_LIMIT};
+use super::cli::{cap, capture, capture_with_limit, succeeded, Cli, LISTING_LIMIT};
+use super::import;
 use super::runs::SignInCommand;
 use super::{
     validate, CloudCluster, CloudProvider, CloudTool, Discovery, GcpConfiguration, GcpProject,
-    LocationFailure, SignInStatus,
+    LocationFailure, PreparedCredential, SignInStatus,
 };
 use crate::error::{sanitize_text, CoreResult, ErrorCode, IpcError};
 use crate::process::ProcessOutput;
@@ -198,6 +200,80 @@ fn parse_active_account(stdout: &[u8]) -> Result<Option<String>, String> {
         .and_then(|item| text(item, "/account")))
 }
 
+/// The account a configuration's GKE entries are pinned to (plan deviation 36): the one
+/// `gcloud auth list` marks active, if the rule takes it. `Err` is the message each of the
+/// configuration's rows shows. The caller checked that the configuration exists.
+pub(crate) async fn pinned_account(cli: &Cli, configuration: &str) -> Result<String, String> {
+    let account = active_account(cli, configuration)
+        .await
+        .map_err(|error| error.message)?
+        .ok_or_else(|| {
+            format!(
+                "gcloud auth list shows no active account for the configuration \
+                 {configuration}. Go back to Sign in."
+            )
+        })?;
+    validate::gcloud_account(&account).map_err(|error| error.message)?;
+    Ok(account)
+}
+
+/// Writes `cluster`'s kubeconfig to `file` with `gcloud container clusters get-credentials`
+/// in its configuration, pins its user to `account` (plan deviation 35), then renames and
+/// checks it (spec §6.3, §7.2). `cluster` passed `check_cluster`.
+pub(crate) async fn prepare(
+    cli: &Cli,
+    gcloud: &Path,
+    account: &str,
+    cluster: &CloudCluster,
+    context_name: &str,
+    file: &Path,
+) -> Result<PreparedCredential, String> {
+    let project = cluster.project.as_deref().unwrap_or_default();
+    // gcloud splits `KUBECONFIG` on the path-list separator and writes to the first entry
+    // (facts §8, `kubeconfig.py:296-304`), so a staging path holding one would send the write
+    // elsewhere. Not `std::env::join_paths`: it quotes on Windows, and gcloud does not unquote.
+    if has_path_separator(file) {
+        return Err(
+            "The app's data folder path contains the path-list separator, which gcloud \
+                    cannot use."
+                .into(),
+        );
+    }
+    let mut env = env_for(cli, &cluster.profile);
+    env.push(("KUBECONFIG".into(), file.as_os_str().to_owned()));
+    let args = os_args(&[
+        "container",
+        "clusters",
+        "get-credentials",
+        &cluster.name,
+        "--location",
+        &cluster.location,
+        "--project",
+        project,
+    ]);
+    let ran = capture(gcloud, args, env, GCLOUD_TIMEOUT, CancellationToken::new())
+        .await
+        .and_then(|output| succeeded("gcloud", output));
+    if let Err(error) = ran {
+        return Err(error.message);
+    }
+    let (file, name) = (file.to_path_buf(), context_name.to_owned());
+    let (account, configuration) = (account.to_owned(), cluster.profile.clone());
+    crate::blocking::blocking(move || {
+        Ok(import::pin_gke_user_in(&file, &account, &configuration)
+            .and_then(|()| import::post_process(&file, &name, CloudProvider::Gcp)))
+    })
+    .await
+    .map_err(|error| error.message)?
+}
+
+/// Whether `file` holds the path-list separator (`:` on unix, `;` on Windows), which gcloud
+/// splits `KUBECONFIG` on.
+fn has_path_separator(file: &Path) -> bool {
+    let separator = if cfg!(windows) { ';' } else { ':' };
+    file.to_string_lossy().contains(separator)
+}
+
 /// The wizard's `gcloud auth login` in the configuration (plan deviation 42). Prompts stay on:
 /// the sign-in is the one run that may ask (plan deviation 41).
 pub(crate) async fn sign_in_command(cli: &Cli, configuration: &str) -> CoreResult<SignInCommand> {
@@ -356,6 +432,13 @@ fn listed_cluster(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_staging_path_with_the_separator_is_refused() {
+        assert!(has_path_separator(Path::new("/home/a:b/staging/x.yaml")));
+        assert!(!has_path_separator(Path::new("/home/ab/staging/x.yaml")));
+    }
     use serde_json::json;
 
     #[test]
