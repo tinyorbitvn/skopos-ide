@@ -15,17 +15,10 @@ fn run(fake: &FakeCloud, tool: &str, args: &[&str], env: &[(&str, &str)]) -> std
     for (name, value) in env {
         command.env(name, value);
     }
-    // Another test thread may be forking while this one's fake is still being copied, which
-    // leaves the new file open for writing for a moment: retry that one error.
-    for _ in 0..50 {
-        match command.output() {
-            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            result => return result.unwrap(),
-        }
-    }
-    command.output().unwrap()
+    // The fakes are links (support/cloud.rs), so no test thread holds one open for writing.
+    command
+        .output()
+        .unwrap_or_else(|error| panic!("cannot run the fake {tool}: {error}"))
 }
 
 #[test]
@@ -35,6 +28,11 @@ fn plays_the_cli_it_is_named_after_and_logs_each_run() {
         { "tool": "aws", "args": ["--version"], "stdout": "aws-cli/2.34.13 Python/3.14.3\n" },
         { "tool": "gcloud", "args": ["--version"], "stdout": "Google Cloud SDK 589.0.0\n" }
     ]));
+    // Links, not copies: nothing is written, so no forked test can hold a fake open (ETXTBSY).
+    let kind = std::fs::symlink_metadata(fake.path("aws"))
+        .unwrap()
+        .file_type();
+    assert!(kind.is_symlink());
     let out = run(&fake, "aws", &["--version"], &[("AWS_PROFILE", "p1")]);
     assert!(out.status.success());
     assert_eq!(
@@ -225,5 +223,114 @@ fn configure_set_edits_the_profile_section() {
     assert_eq!(
         std::fs::read_to_string(&config).unwrap(),
         "[sso-session corp]\nsso_region = us-east-1\n[profile p1]\nsso_session = corp\nregion = eu-west-2\n"
+    );
+}
+
+#[test]
+fn calls_leave_out_a_line_still_being_written() {
+    let fake = FakeCloud::new(&["aws"]);
+    std::fs::write(
+        fake.dir().join("fakecloud.log"),
+        "{\"tool\":\"aws\",\"args\":[],\"env\":{}}\n{\"tool\":\"a",
+    )
+    .unwrap();
+    assert_eq!(fake.calls().len(), 1);
+}
+
+#[test]
+fn logs_the_gcloud_variables() {
+    let fake = FakeCloud::new(&["gcloud"]);
+    fake.script(json!([{ "tool": "gcloud", "args": ["auth", "list"], "stdout": "[]" }]));
+    let out = run(
+        &fake,
+        "gcloud",
+        &["auth", "list"],
+        &[
+            ("CLOUDSDK_CONFIG", "/tmp/gc"),
+            ("CLOUDSDK_ACTIVE_CONFIG_NAME", "work"),
+            ("CLOUDSDK_CORE_DISABLE_PROMPTS", "1"),
+            ("GKE_AUTH_PLUGIN_STRICT_CACHE_INVALIDATION", "true"),
+        ],
+    );
+    assert!(out.status.success());
+    let env = &fake.calls()[0]["env"];
+    assert_eq!(env["CLOUDSDK_CONFIG"], "/tmp/gc");
+    assert_eq!(env["CLOUDSDK_ACTIVE_CONFIG_NAME"], "work");
+    assert_eq!(env["CLOUDSDK_CORE_DISABLE_PROMPTS"], "1");
+    assert_eq!(env["GKE_AUTH_PLUGIN_STRICT_CACHE_INVALIDATION"], "true");
+}
+
+#[test]
+fn the_plugin_runs_gcloud_from_its_folder_with_its_env_and_account() {
+    let fake = FakeCloud::new(&["gcloud", "gke-gcloud-auth-plugin"]);
+    fake.script(json!([
+        { "tool": "gke-gcloud-auth-plugin", "builtin": "gkePlugin" },
+        {
+            "tool": "gcloud",
+            "args": ["config", "config-helper", "--format=json", "--account=dev@example.com"],
+            "stdout": "{\"credential\":{\"access_token\":\"tok-{{env:CLOUDSDK_ACTIVE_CONFIG_NAME}}\",\"token_expiry\":\"2099-01-01T00:00:00Z\"}}"
+        },
+        {
+            "tool": "gcloud",
+            "args": ["config", "config-helper"],
+            "stderr": "ERROR: (gcloud.config.config-helper) Your current active account [other@example.com] does not have any valid credentials\n",
+            "exit": 1
+        }
+    ]));
+    let out = run(
+        &fake,
+        "gke-gcloud-auth-plugin",
+        &["--account=dev@example.com"],
+        &[
+            ("CLOUDSDK_ACTIVE_CONFIG_NAME", "work"),
+            ("GKE_AUTH_PLUGIN_STRICT_CACHE_INVALIDATION", "true"),
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let credential: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(credential["kind"], "ExecCredential");
+    assert_eq!(
+        credential["apiVersion"],
+        "client.authentication.k8s.io/v1beta1"
+    );
+    // The configuration in the plugin's env reached gcloud.
+    assert_eq!(credential["status"]["token"], "tok-work");
+    assert_eq!(
+        credential["status"]["expirationTimestamp"],
+        "2099-01-01T00:00:00Z"
+    );
+    let gcloud = fake.calls_to("gcloud", &["config", "config-helper"]);
+    assert_eq!(gcloud.len(), 1);
+    assert_eq!(
+        gcloud[0]["args"],
+        json!([
+            "config",
+            "config-helper",
+            "--format=json",
+            "--account=dev@example.com"
+        ])
+    );
+    assert_eq!(gcloud[0]["env"]["CLOUDSDK_ACTIVE_CONFIG_NAME"], "work");
+    let plugin = fake.calls_to("gke-gcloud-auth-plugin", &[]);
+    assert_eq!(
+        plugin[0]["env"]["GKE_AUTH_PLUGIN_STRICT_CACHE_INVALIDATION"],
+        "true"
+    );
+
+    // gcloud's refusal comes back in the plugin's words.
+    let out = run(&fake, "gke-gcloud-auth-plugin", &[], &[]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.starts_with(
+            "print credential failed with error: failed to retrieve access token: failure \
+             while executing gcloud, with args [config config-helper --format=json]: exit \
+             status 1 (err: ERROR: (gcloud.config.config-helper) Your current active account"
+        ),
+        "{stderr}"
     );
 }

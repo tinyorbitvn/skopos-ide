@@ -1,5 +1,5 @@
-//! The fake cloud CLIs for core tests: copies of `skopos-fakecloud` named after each CLI, with
-//! the script and log beside them.
+//! The fake cloud CLIs for core tests: links to (copies of, off Unix) `skopos-fakecloud` named
+//! after each CLI, with the script and log beside them.
 #![allow(dead_code)]
 
 use std::ffi::OsString;
@@ -24,7 +24,7 @@ impl FakeCloud {
         let dir = tempfile::tempdir().unwrap();
         for tool in tools {
             let name = format!("{tool}{}", std::env::consts::EXE_SUFFIX);
-            std::fs::copy(FAKE_CLOUD, dir.path().join(name)).unwrap();
+            place(&dir.path().join(name));
         }
         FakeCloud { dir }
     }
@@ -49,11 +49,18 @@ impl FakeCloud {
         std::fs::write(self.dir.path().join("fakecloud.json"), text).unwrap();
     }
 
+    /// The runs logged so far. A line a fake is still writing (no newline yet) is left out.
     pub fn calls(&self) -> Vec<Value> {
-        std::fs::read_to_string(self.dir.path().join("fakecloud.log"))
-            .unwrap_or_default()
+        let text =
+            std::fs::read_to_string(self.dir.path().join("fakecloud.log")).unwrap_or_default();
+        let whole = text.rfind('\n').map_or("", |end| &text[..end]);
+        whole
             .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
+            .filter(|line| !line.is_empty())
+            .map(|line| {
+                serde_json::from_str(line)
+                    .unwrap_or_else(|error| panic!("a bad fakecloud.log line: {error}"))
+            })
             .collect()
     }
 
@@ -71,6 +78,19 @@ impl FakeCloud {
             })
             .collect()
     }
+}
+
+/// A link on Unix: copying wrote the executable, and a test thread that forked meanwhile held
+/// it open for writing, so running it failed with ETXTBSY (phase 2 ledger). A fake finds its
+/// folder from the path it was started by, so the link's folder holds its script and log.
+#[cfg(unix)]
+fn place(dest: &Path) {
+    std::os::unix::fs::symlink(FAKE_CLOUD, dest).unwrap();
+}
+
+#[cfg(not(unix))]
+fn place(dest: &Path) {
+    std::fs::copy(FAKE_CLOUD, dest).unwrap();
 }
 
 pub fn paths_in(root: &Path) -> AppPaths {
