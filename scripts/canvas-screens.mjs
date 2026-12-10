@@ -158,21 +158,6 @@ export const SHOTS = [
     clip: `[$("section.sh-pane"), 12, 0, 640, 600]`,
   },
   {
-    name: "canvas-filter",
-    steps: `
-      await openPods();
-      const box = $(".sk-root input[aria-label^='Filter by any column']") || [...root().querySelectorAll("input")].find((i) => (i.placeholder || "").startsWith("Filter by any column"));
-      box.focus();
-      typeInto(box, "status != Running");
-      await sleep(400);
-      box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-      await waitFor(() => !row("kafka-0"));
-      box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-      box.blur();
-      await sleep(800);`,
-    clip: `[$("section.sh-pane"), 12, 0, 640, 600]`,
-  },
-  {
     name: "canvas-ai",
     steps: `
       await openPods();

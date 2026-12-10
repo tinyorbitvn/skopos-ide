@@ -339,16 +339,29 @@ The project site at https://skopos-ide.app/ is built from `site/` by
   ribbon, fonts, icon and pictures. Run it after a change to the look, the tagline or the hero
   picture. It stops when the card passes 300 KB, a size some previews skip. The pages name the
   card in their `og:` and `twitter:` tags by its absolute address on the site.
-- The landing page's clips are rendered videos in `site/video/`: for each of the six features
-  `clip-<name>.mp4` (H.264), `clip-<name>.webm` (VP9) and the poster `clip-<name>.webp`, its
-  first frame. A clip is four to eight seconds of stills from the design canvas's app board
-  with a drawn cursor and zooms, has no sound and fades back to its first frame, so it loops.
-  `site.js` plays the clip in view; nothing is fetched before that. `tour-hero.webp` is the
-  hero's picture, cut from the same stills. The app's status bar in the stills reads the
-  release they were rendered for (0.19.1). Render them again when the look of the app or a
-  feature they show changes, and keep each file under about one megabyte, since the site
-  serves the files itself. The frame page and the scripts that render them are scratch files
-  (`tmp/launch-video/`), not part of the repository.
+- The landing page's clips are rendered videos in `site/video/`: for each clip `clip-<name>.mp4`
+  (H.264), `clip-<name>.webm` (VP9) and `clip-<name>.webp`, its first frame. There are twenty: one
+  in six of the window's tabs (`clip-view-*`), four of the cloud account wizard (`clip-cloud-*`),
+  and one to three beside each other feature. A clip is four to ten seconds of stills from the
+  design canvas's app board with a drawn cursor and zooms, has no sound and fades back to its first
+  frame, so it loops. It leaves out some steps of a flow to stay short. `site.js` plays the clip in
+  view, one at a time in the tabs and in a feature's set of clips. No video has a `poster` in the
+  markup. Each names its first frame in `data-poster`, which `site.js` fetches when the clip is
+  within 600 px of the window and shows (the tabs also fetch the next tab's while they advance), and
+  a clip's file is fetched when it first plays. So opening the page fetches no clip, and at most the
+  first frame of the window's first tab, when that is just below the hero. With scripts off nothing
+  does that, and a video with the browser's controls and no poster draws a grey box, so each clip is
+  followed by a copy of its video with the `poster`, inside `<noscript>`, and a `<noscript>` style
+  in the page's head shows the copy in its place. The one picture among the tabs (`panel__later`)
+  waits for its tab the same way, and that style draws it too. A tab's `data-seconds` is its clip's
+  length: the tab's line fills in that time. `tour-hero.webp` is the hero's picture, cut from the
+  same stills, and `tour-hero-1000.webp` its copy at half the width, which the `srcset` gives a
+  phone or a 1x desktop; make both from the same lossless picture. The app's status bar in the
+  stills reads the release they were rendered for: 0.19.1 in the first six clips, 0.20.0 in the
+  fourteen added later. Render them again when the look of the app or a feature they show changes,
+  and keep each file under about one megabyte, since the site serves the files itself. The frame
+  page and the scripts that render them are scratch files (`tmp/launch-video/`), not part of the
+  repository.
 - Every `.html` file under `site/` is a page template with the same placeholders, such as
   `site/docs/metrics.html`, the metrics setup page. Keep it in step with the metrics settings and
   queries in `crates/skopos-core/src/metrics/` and `ui/src/features/settings/`.

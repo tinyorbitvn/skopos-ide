@@ -6,6 +6,17 @@ release notes (see `docs/releasing.md`).
 
 ## [Unreleased]
 
+- **Project site:** the landing page has fourteen more clips of the app. Six of the window's tabs (Overview,
+  Topology, Filter, YAML, Splits and Palette) now show a clip where they showed a picture, and a tab stays for as
+  long as its clip takes. A new section shows the cloud account wizard for AWS, Azure and Google Cloud, and Sign in
+  again. Helm, Argo CD and metrics has two more clips, a Helm upgrade with a roll back and the managed tools, and
+  Port forwards and tunnels has two more, adding an SSH tunnel and Network › Reachability. A feature with several
+  clips shows their names above the clip, and one clip plays at a time.
+- **Project site:** the landing page opens faster: it fetches about a fifth of what it did on a desktop and a third
+  on a phone. Opening it fetches no clip, and a clip's first frame only when the clip is close to the window; the
+  clip itself is fetched when it plays. The hero's picture has a smaller copy for phones, and the picture of a tab
+  that does not show waits for its tab.
+
 ## [0.20.0] - 2026-12-10
 
 - **Project site:** the landing page has a new layout. The hero sets its text beside a picture of the app. The

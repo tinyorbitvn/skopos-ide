@@ -20,6 +20,13 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="site.css">
+<noscript>
+<style>
+.clip > .clip__video { display: none; }
+.clip > noscript > .clip__video { display: block; }
+.panel__media img.panel__later { display: block; }
+</style>
+</noscript>
 <script src="ribbon.js" defer></script>
 <script src="site.js" defer></script>
 </head>
@@ -68,7 +75,7 @@
         <p class="hero__alt" id="hero-alt" hidden></p>
       </div>
       <figure class="shot hero__shot">
-        <img src="video/tour-hero.webp" alt="The Pods of prod-eu-west in SkoposIDE, with the details of a payments-api Pod open beside the list" width="2000" height="1104" decoding="async">
+        <img src="video/tour-hero.webp" alt="The Pods of prod-eu-west in SkoposIDE, with the details of a payments-api Pod open beside the list" width="2000" height="1104" srcset="video/tour-hero-1000.webp 1000w, video/tour-hero.webp 2000w" sizes="(max-width: 980px) 100vw, 920px" fetchpriority="high" decoding="async">
       </figure>
     </div>
   </section>
@@ -114,8 +121,16 @@
               <li>The control plane's checks and the top consumers</li>
             </ul>
           </div>
-          <figure class="panel__media">
-            <img {{image:canvas-overview.png}} alt="The Overview of prod-eu-west: CPU, memory and Pods donuts, health tiles for nodes, Pods, workloads and warnings, and the top consumers" loading="lazy" decoding="async">
+          <figure class="clip">
+            <video class="clip__video" controls muted loop playsinline preload="none" data-poster="video/clip-view-overview.webp" width="1280" height="708" data-seconds="8.0" aria-label="A clip of the Overview of prod-eu-west: the pointer presses the warnings tile, the Events list opens on the warnings, and a row opens the event's details">
+              <source src="video/clip-view-overview.mp4" type="video/mp4">
+              <source src="video/clip-view-overview.webm" type="video/webm">
+            </video>
+            <noscript><video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-view-overview.webp" width="1280" height="708" aria-label="A clip of the Overview of prod-eu-west: the pointer presses the warnings tile, the Events list opens on the warnings, and a row opens the event's details"><source src="video/clip-view-overview.mp4" type="video/mp4"><source src="video/clip-view-overview.webm" type="video/webm"></video></noscript>
+            <div class="clip__bar" hidden>
+              <button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip"><span class="clip__when-paused"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-play"/></svg></span><span class="clip__when-playing"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-pause"/></svg></span></button>
+              <button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>
+            </div>
           </figure>
         </article>
 
@@ -130,8 +145,16 @@
               <li>Its Pods as squares colored by status</li>
             </ul>
           </div>
-          <figure class="panel__media">
-            <img {{image:canvas-topology.png}} alt="The Node topology of prod-eu-west: region eu-west-1 with three zones, each holding node cards with CPU and memory donuts and their Pods" loading="lazy" decoding="async">
+          <figure class="clip">
+            <video class="clip__video" controls muted loop playsinline preload="none" data-poster="video/clip-view-topology.webp" width="1280" height="708" data-seconds="8.9" aria-label="A clip of the Nodes page of prod-eu-west: the pointer opens the Topology tab, presses the card of node worker-03, and the node's details list its Pods with their CPU, memory and disk use">
+              <source src="video/clip-view-topology.mp4" type="video/mp4">
+              <source src="video/clip-view-topology.webm" type="video/webm">
+            </video>
+            <noscript><video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-view-topology.webp" width="1280" height="708" aria-label="A clip of the Nodes page of prod-eu-west: the pointer opens the Topology tab, presses the card of node worker-03, and the node's details list its Pods with their CPU, memory and disk use"><source src="video/clip-view-topology.mp4" type="video/mp4"><source src="video/clip-view-topology.webm" type="video/webm"></video></noscript>
+            <div class="clip__bar" hidden>
+              <button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip"><span class="clip__when-paused"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-play"/></svg></span><span class="clip__when-playing"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-pause"/></svg></span></button>
+              <button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>
+            </div>
           </figure>
         </article>
 
@@ -147,7 +170,7 @@
             </ul>
           </div>
           <figure class="panel__media">
-            <img {{image:canvas-pods.png}} alt="The Pods of prod-eu-west with their namespace, readiness, status and restarts" loading="lazy" decoding="async">
+            <img {{image:canvas-pods.png}} alt="The Pods of prod-eu-west with their namespace, readiness, status and restarts" class="panel__later" loading="lazy" decoding="async">
           </figure>
         </article>
 
@@ -162,8 +185,16 @@
               <li>Numbers compared, as in <code>restarts &gt; 0</code></li>
             </ul>
           </div>
-          <figure class="panel__media">
-            <img {{image:canvas-filter.png}} alt="The Pods of prod-eu-west filtered by the status is not Running token: the Pending, failing and completed Pods" loading="lazy" decoding="async">
+          <figure class="clip">
+            <video class="clip__video" controls muted loop playsinline preload="none" data-poster="video/clip-view-filter.webp" width="1280" height="708" data-seconds="7.7" aria-label="A clip of the Pods list of prod-eu-west: status != Running typed in the filter box leaves five of eighteen Pods, and a second filter on the payments namespace leaves four">
+              <source src="video/clip-view-filter.mp4" type="video/mp4">
+              <source src="video/clip-view-filter.webm" type="video/webm">
+            </video>
+            <noscript><video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-view-filter.webp" width="1280" height="708" aria-label="A clip of the Pods list of prod-eu-west: status != Running typed in the filter box leaves five of eighteen Pods, and a second filter on the payments namespace leaves four"><source src="video/clip-view-filter.mp4" type="video/mp4"><source src="video/clip-view-filter.webm" type="video/webm"></video></noscript>
+            <div class="clip__bar" hidden>
+              <button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip"><span class="clip__when-paused"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-play"/></svg></span><span class="clip__when-playing"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-pause"/></svg></span></button>
+              <button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>
+            </div>
           </figure>
         </article>
 
@@ -179,8 +210,16 @@
               <li>Field hints as you type, and AI proposals you accept or reject in the tab</li>
             </ul>
           </div>
-          <figure class="panel__media">
-            <img {{image:canvas-yaml.png}} alt="The Deployments list above an edit tab in the dock: the YAML of Deployment payments-api and the API docs of its kind beside it" loading="lazy" decoding="async">
+          <figure class="clip">
+            <video class="clip__video" controls muted loop playsinline preload="none" data-poster="video/clip-view-yaml.webp" width="1280" height="708" data-seconds="8.2" aria-label="A clip of Deployment checkout-web: the pointer opens its YAML in an edit tab of the dock, replicas changes from 2 to 5, the API docs beside the text find the replicas field, and Save writes the change">
+              <source src="video/clip-view-yaml.mp4" type="video/mp4">
+              <source src="video/clip-view-yaml.webm" type="video/webm">
+            </video>
+            <noscript><video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-view-yaml.webp" width="1280" height="708" aria-label="A clip of Deployment checkout-web: the pointer opens its YAML in an edit tab of the dock, replicas changes from 2 to 5, the API docs beside the text find the replicas field, and Save writes the change"><source src="video/clip-view-yaml.mp4" type="video/mp4"><source src="video/clip-view-yaml.webm" type="video/webm"></video></noscript>
+            <div class="clip__bar" hidden>
+              <button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip"><span class="clip__when-paused"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-play"/></svg></span><span class="clip__when-playing"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-pause"/></svg></span></button>
+              <button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>
+            </div>
           </figure>
         </article>
 
@@ -195,8 +234,16 @@
               <li>Tabs and windows come back on restart</li>
             </ul>
           </div>
-          <figure class="panel__media">
-            <img {{image:canvas-split.png}} alt="The main view split in two panes: the Pods of prod-eu-west on the left and the cluster's Overview on the right" loading="lazy" decoding="async">
+          <figure class="clip">
+            <video class="clip__video" controls muted loop playsinline preload="none" data-poster="video/clip-view-splits.webp" width="1280" height="708" data-seconds="6.8" aria-label="A clip of the Pods list of prod-eu-west: Split right opens a second pane, the Deployments page opens in it, and a click brings the focus back to the left pane">
+              <source src="video/clip-view-splits.mp4" type="video/mp4">
+              <source src="video/clip-view-splits.webm" type="video/webm">
+            </video>
+            <noscript><video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-view-splits.webp" width="1280" height="708" aria-label="A clip of the Pods list of prod-eu-west: Split right opens a second pane, the Deployments page opens in it, and a click brings the focus back to the left pane"><source src="video/clip-view-splits.mp4" type="video/mp4"><source src="video/clip-view-splits.webm" type="video/webm"></video></noscript>
+            <div class="clip__bar" hidden>
+              <button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip"><span class="clip__when-paused"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-play"/></svg></span><span class="clip__when-playing"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-pause"/></svg></span></button>
+              <button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>
+            </div>
           </figure>
         </article>
 
@@ -210,8 +257,16 @@
               <li>Clusters listed with their state</li>
             </ul>
           </div>
-          <figure class="panel__media">
-            <img {{image:canvas-palette.png}} alt="The command palette: commands with their shortcuts, then the clusters with their state" loading="lazy" decoding="async">
+          <figure class="clip">
+            <video class="clip__video" controls muted loop playsinline preload="none" data-poster="video/clip-view-palette.webp" width="1280" height="708" data-seconds="7.6" aria-label="A clip of the command palette: it opens over the Overview of prod-eu-west, prod-us typed in its box lists the cluster prod-us-east, and choosing it opens that cluster's Overview">
+              <source src="video/clip-view-palette.mp4" type="video/mp4">
+              <source src="video/clip-view-palette.webm" type="video/webm">
+            </video>
+            <noscript><video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-view-palette.webp" width="1280" height="708" aria-label="A clip of the command palette: it opens over the Overview of prod-eu-west, prod-us typed in its box lists the cluster prod-us-east, and choosing it opens that cluster's Overview"><source src="video/clip-view-palette.mp4" type="video/mp4"><source src="video/clip-view-palette.webm" type="video/webm"></video></noscript>
+            <div class="clip__bar" hidden>
+              <button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip"><span class="clip__when-paused"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-play"/></svg></span><span class="clip__when-playing"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-pause"/></svg></span></button>
+              <button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>
+            </div>
           </figure>
         </article>
       </div>
@@ -231,10 +286,11 @@
       </div>
       <div class="feature__body">
         <figure class="clip">
-          <video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-catalog.webp" width="1280" height="708" aria-label="A clip of the catalog: the pointer presses Connect on a context, and its state changes to Connected">
+          <video class="clip__video" controls muted loop playsinline preload="none" data-poster="video/clip-catalog.webp" width="1280" height="708" aria-label="A clip of the catalog: the pointer presses Connect on a context, and its state changes to Connected">
             <source src="video/clip-catalog.mp4" type="video/mp4">
             <source src="video/clip-catalog.webm" type="video/webm">
           </video>
+          <noscript><video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-catalog.webp" width="1280" height="708" aria-label="A clip of the catalog: the pointer presses Connect on a context, and its state changes to Connected"><source src="video/clip-catalog.mp4" type="video/mp4"><source src="video/clip-catalog.webm" type="video/webm"></video></noscript>
           <div class="clip__bar" hidden>
             <button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip"><span class="clip__when-paused"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-play"/></svg></span><span class="clip__when-playing"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-pause"/></svg></span></button>
             <button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>
@@ -250,14 +306,102 @@
             <p>Keep several clusters connected at the same time. One that fails never affects another.</p>
           </li>
           <li class="point">
-            <h3 class="point__title">Clusters from a cloud account</h3>
-            <p>Clusters from an AWS account, Azure subscriptions or Google Cloud projects, added by a sign-in wizard.</p>
+            <h3 class="point__title">Files stay in sync</h3>
+            <p>SkoposIDE watches your kubeconfig files. A context added or removed in a file shows in the catalog without a restart, and a kubeconfig can also be pasted in.</p>
           </li>
         </ul>
       </div>
     </section>
 
-    <section class="feature feature--flip" aria-labelledby="feature-resources-title">
+    <section class="feature feature--flip" aria-labelledby="feature-cloud-title">
+      <div class="feature__head">
+        <p class="overline overline--accent feature__over"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-plus"/></svg>Cloud accounts</p>
+        <h2 class="section__title" id="feature-cloud-title">Clusters from your cloud accounts</h2>
+        <p class="section__lead">A wizard signs in with the cloud's own CLI, lists the clusters your account can see and adds the ones you pick to the catalog.</p>
+      </div>
+      <div class="feature__body">
+        <div class="clipset">
+          <div class="clipset__list" role="tablist" aria-label="Clips of the cloud account wizard" hidden>
+            <button class="clipset__tab" type="button" role="tab" id="cliptab-cloud-aws" aria-controls="clipitem-cloud-aws">AWS</button>
+            <button class="clipset__tab" type="button" role="tab" id="cliptab-cloud-azure" aria-controls="clipitem-cloud-azure">Azure</button>
+            <button class="clipset__tab" type="button" role="tab" id="cliptab-cloud-gcp" aria-controls="clipitem-cloud-gcp">Google Cloud</button>
+            <button class="clipset__tab" type="button" role="tab" id="cliptab-cloud-signin" aria-controls="clipitem-cloud-signin">Sign in again</button>
+          </div>
+          <div class="clipset__item" id="clipitem-cloud-aws">
+            <figure class="clip">
+              <video class="clip__video" controls muted loop playsinline preload="none" data-poster="video/clip-cloud-aws.webp" width="1280" height="708" aria-label="A clip of the wizard that adds clusters from a cloud account, for AWS: the pointer picks From a cloud account, the AWS CLI waits for a sign-in with a code, an account and a role become a profile, two EKS clusters are ticked, and the catalog lists them">
+                <source src="video/clip-cloud-aws.mp4" type="video/mp4">
+                <source src="video/clip-cloud-aws.webm" type="video/webm">
+              </video>
+              <noscript><video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-cloud-aws.webp" width="1280" height="708" aria-label="A clip of the wizard that adds clusters from a cloud account, for AWS: the pointer picks From a cloud account, the AWS CLI waits for a sign-in with a code, an account and a role become a profile, two EKS clusters are ticked, and the catalog lists them"><source src="video/clip-cloud-aws.mp4" type="video/mp4"><source src="video/clip-cloud-aws.webm" type="video/webm"></video></noscript>
+              <div class="clip__bar" hidden>
+                <button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip"><span class="clip__when-paused"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-play"/></svg></span><span class="clip__when-playing"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-pause"/></svg></span></button>
+                <button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>
+              </div>
+              <figcaption class="clip__caption">AWS: an IAM Identity Center sign-in, an account and a role, then the EKS clusters of the regions you pick.</figcaption>
+            </figure>
+          </div>
+          <div class="clipset__item" id="clipitem-cloud-azure">
+            <figure class="clip">
+              <video class="clip__video" controls muted loop playsinline preload="none" data-poster="video/clip-cloud-azure.webp" width="1280" height="708" aria-label="A clip of the wizard that adds clusters from a cloud account, for Azure: the Azure CLI waits for a sign-in with a code, a subscription lists its AKS clusters, two are ticked and reviewed, and the catalog lists them">
+                <source src="video/clip-cloud-azure.mp4" type="video/mp4">
+                <source src="video/clip-cloud-azure.webm" type="video/webm">
+              </video>
+              <noscript><video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-cloud-azure.webp" width="1280" height="708" aria-label="A clip of the wizard that adds clusters from a cloud account, for Azure: the Azure CLI waits for a sign-in with a code, a subscription lists its AKS clusters, two are ticked and reviewed, and the catalog lists them"><source src="video/clip-cloud-azure.mp4" type="video/mp4"><source src="video/clip-cloud-azure.webm" type="video/webm"></video></noscript>
+              <div class="clip__bar" hidden>
+                <button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip"><span class="clip__when-paused"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-play"/></svg></span><span class="clip__when-playing"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-pause"/></svg></span></button>
+                <button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>
+              </div>
+              <figcaption class="clip__caption">Azure: the Azure CLI's sign-in, a subscription, then its AKS clusters.</figcaption>
+            </figure>
+          </div>
+          <div class="clipset__item" id="clipitem-cloud-gcp">
+            <figure class="clip">
+              <video class="clip__video" controls muted loop playsinline preload="none" data-poster="video/clip-cloud-gcp.webp" width="1280" height="708" aria-label="A clip of the wizard that adds clusters from a cloud account, for Google Cloud: a gcloud configuration is picked, a project lists its GKE clusters, two are ticked and reviewed, and the catalog lists them">
+                <source src="video/clip-cloud-gcp.mp4" type="video/mp4">
+                <source src="video/clip-cloud-gcp.webm" type="video/webm">
+              </video>
+              <noscript><video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-cloud-gcp.webp" width="1280" height="708" aria-label="A clip of the wizard that adds clusters from a cloud account, for Google Cloud: a gcloud configuration is picked, a project lists its GKE clusters, two are ticked and reviewed, and the catalog lists them"><source src="video/clip-cloud-gcp.mp4" type="video/mp4"><source src="video/clip-cloud-gcp.webm" type="video/webm"></video></noscript>
+              <div class="clip__bar" hidden>
+                <button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip"><span class="clip__when-paused"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-play"/></svg></span><span class="clip__when-playing"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-pause"/></svg></span></button>
+                <button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>
+              </div>
+              <figcaption class="clip__caption">Google Cloud: a gcloud configuration, a project, then its GKE clusters.</figcaption>
+            </figure>
+          </div>
+          <div class="clipset__item" id="clipitem-cloud-signin">
+            <figure class="clip">
+              <video class="clip__video" controls muted loop playsinline preload="none" data-poster="video/clip-cloud-signin.webp" width="1280" height="708" aria-label="A clip of a cluster whose sign-in expired: the pointer presses Sign in again, the AWS CLI waits for a sign-in with a code, and the cluster reconnects and shows its Overview">
+                <source src="video/clip-cloud-signin.mp4" type="video/mp4">
+                <source src="video/clip-cloud-signin.webm" type="video/webm">
+              </video>
+              <noscript><video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-cloud-signin.webp" width="1280" height="708" aria-label="A clip of a cluster whose sign-in expired: the pointer presses Sign in again, the AWS CLI waits for a sign-in with a code, and the cluster reconnects and shows its Overview"><source src="video/clip-cloud-signin.mp4" type="video/mp4"><source src="video/clip-cloud-signin.webm" type="video/webm"></video></noscript>
+              <div class="clip__bar" hidden>
+                <button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip"><span class="clip__when-paused"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-play"/></svg></span><span class="clip__when-playing"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-pause"/></svg></span></button>
+                <button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>
+              </div>
+              <figcaption class="clip__caption">A cluster whose AWS sign-in expired: Sign in again runs the CLI's sign-in, then the cluster reconnects.</figcaption>
+            </figure>
+          </div>
+        </div>
+        <ul class="points">
+          <li class="point">
+            <h3 class="point__title">AWS, Azure and Google Cloud</h3>
+            <p>EKS clusters from an IAM Identity Center account, AKS clusters from the Azure CLI's subscriptions and GKE clusters from a gcloud configuration's projects.</p>
+          </li>
+          <li class="point">
+            <h3 class="point__title">The cloud's own CLI</h3>
+            <p>The wizard runs <code>aws</code>, <code>az</code> or <code>gcloud</code> to sign in and to list clusters. Each cluster then connects through that CLI's sign-in.</p>
+          </li>
+          <li class="point">
+            <h3 class="point__title">Sign in again</h3>
+            <p>When a CLI's sign-in expires, the cluster offers Sign in again: it runs the CLI's sign-in and reconnects.</p>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="feature" aria-labelledby="feature-resources-title">
       <div class="feature__head">
         <p class="overline overline--accent feature__over"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-scroll-text"/></svg>Resources</p>
         <h2 class="section__title" id="feature-resources-title">Live tables, logs and shells</h2>
@@ -265,10 +409,11 @@
       </div>
       <div class="feature__body">
         <figure class="clip">
-          <video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-resources.webp" width="1280" height="708" aria-label="A clip of the Pods list: a row opens the details drawer, then the Pod's logs and a shell open in the dock below the list">
+          <video class="clip__video" controls muted loop playsinline preload="none" data-poster="video/clip-resources.webp" width="1280" height="708" aria-label="A clip of the Pods list: a row opens the details drawer, then the Pod's logs and a shell open in the dock below the list">
             <source src="video/clip-resources.mp4" type="video/mp4">
             <source src="video/clip-resources.webm" type="video/webm">
           </video>
+          <noscript><video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-resources.webp" width="1280" height="708" aria-label="A clip of the Pods list: a row opens the details drawer, then the Pod's logs and a shell open in the dock below the list"><source src="video/clip-resources.mp4" type="video/mp4"><source src="video/clip-resources.webm" type="video/webm"></video></noscript>
           <div class="clip__bar" hidden>
             <button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip"><span class="clip__when-paused"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-play"/></svg></span><span class="clip__when-playing"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-pause"/></svg></span></button>
             <button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>
@@ -291,7 +436,7 @@
       </div>
     </section>
 
-    <section class="feature" aria-labelledby="feature-map-title">
+    <section class="feature feature--flip" aria-labelledby="feature-map-title">
       <div class="feature__head">
         <p class="overline overline--accent feature__over"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-network"/></svg>Resource map</p>
         <h2 class="section__title" id="feature-map-title">A resource map in five layouts</h2>
@@ -299,10 +444,11 @@
       </div>
       <div class="feature__body">
         <figure class="clip">
-          <video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-map.webp" width="1280" height="708" aria-label="A clip of the resource map: the pointer switches from the Architecture layout to Grouped and to Lanes, and the map is drawn again each time">
+          <video class="clip__video" controls muted loop playsinline preload="none" data-poster="video/clip-map.webp" width="1280" height="708" aria-label="A clip of the resource map: the pointer switches from the Architecture layout to Grouped and to Lanes, and the map is drawn again each time">
             <source src="video/clip-map.mp4" type="video/mp4">
             <source src="video/clip-map.webm" type="video/webm">
           </video>
+          <noscript><video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-map.webp" width="1280" height="708" aria-label="A clip of the resource map: the pointer switches from the Architecture layout to Grouped and to Lanes, and the map is drawn again each time"><source src="video/clip-map.mp4" type="video/mp4"><source src="video/clip-map.webm" type="video/webm"></video></noscript>
           <div class="clip__bar" hidden>
             <button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip"><span class="clip__when-paused"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-play"/></svg></span><span class="clip__when-playing"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-pause"/></svg></span></button>
             <button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>
@@ -325,23 +471,62 @@
       </div>
     </section>
 
-    <section class="feature feature--flip" aria-labelledby="feature-apps-title">
+    <section class="feature" aria-labelledby="feature-apps-title">
       <div class="feature__head">
         <p class="overline overline--accent feature__over"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-package"/></svg>Apps and metrics</p>
         <h2 class="section__title" id="feature-apps-title">Helm, Argo CD and metrics</h2>
         <p class="section__lead">Helm releases and Argo CD Applications have their own lists in the sidebar, and CPU and memory show where you look at a resource.</p>
       </div>
       <div class="feature__body">
-        <figure class="clip">
-          <video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-apps.webp" width="1280" height="708" aria-label="A clip of three screens in turn: the Helm releases of a cluster, its Argo CD Applications with their sync state and health, and the CPU and memory charts of a Pod">
-            <source src="video/clip-apps.mp4" type="video/mp4">
-            <source src="video/clip-apps.webm" type="video/webm">
-          </video>
-          <div class="clip__bar" hidden>
-            <button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip"><span class="clip__when-paused"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-play"/></svg></span><span class="clip__when-playing"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-pause"/></svg></span></button>
-            <button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>
+        <div class="clipset">
+          <div class="clipset__list" role="tablist" aria-label="Clips of Helm, Argo CD and metrics" hidden>
+            <button class="clipset__tab" type="button" role="tab" id="cliptab-apps" aria-controls="clipitem-apps">Lists and metrics</button>
+            <button class="clipset__tab" type="button" role="tab" id="cliptab-apps-helm" aria-controls="clipitem-apps-helm">Upgrade and roll back</button>
+            <button class="clipset__tab" type="button" role="tab" id="cliptab-apps-tools" aria-controls="clipitem-apps-tools">Managed tools</button>
           </div>
-        </figure>
+          <div class="clipset__item" id="clipitem-apps">
+            <figure class="clip">
+              <video class="clip__video" controls muted loop playsinline preload="none" data-poster="video/clip-apps.webp" width="1280" height="708" aria-label="A clip of three screens in turn: the Helm releases of a cluster, its Argo CD Applications with their sync state and health, and the CPU and memory charts of a Pod">
+                <source src="video/clip-apps.mp4" type="video/mp4">
+                <source src="video/clip-apps.webm" type="video/webm">
+              </video>
+              <noscript><video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-apps.webp" width="1280" height="708" aria-label="A clip of three screens in turn: the Helm releases of a cluster, its Argo CD Applications with their sync state and health, and the CPU and memory charts of a Pod"><source src="video/clip-apps.mp4" type="video/mp4"><source src="video/clip-apps.webm" type="video/webm"></video></noscript>
+              <div class="clip__bar" hidden>
+                <button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip"><span class="clip__when-paused"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-play"/></svg></span><span class="clip__when-playing"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-pause"/></svg></span></button>
+                <button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>
+              </div>
+              <figcaption class="clip__caption">Helm releases, Argo CD Applications, then a Pod's CPU and memory charts.</figcaption>
+            </figure>
+          </div>
+          <div class="clipset__item" id="clipitem-apps-helm">
+            <figure class="clip">
+              <video class="clip__video" controls muted loop playsinline preload="none" data-poster="video/clip-apps-helm.webp" width="1280" height="708" aria-label="A clip of Helm release ingress-nginx: Upgrade opens a form with the chart version and values, helm's output ends in Upgraded, the release shows revision 8, and Roll back returns it to chart 4.12.4 as revision 9">
+                <source src="video/clip-apps-helm.mp4" type="video/mp4">
+                <source src="video/clip-apps-helm.webm" type="video/webm">
+              </video>
+              <noscript><video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-apps-helm.webp" width="1280" height="708" aria-label="A clip of Helm release ingress-nginx: Upgrade opens a form with the chart version and values, helm's output ends in Upgraded, the release shows revision 8, and Roll back returns it to chart 4.12.4 as revision 9"><source src="video/clip-apps-helm.mp4" type="video/mp4"><source src="video/clip-apps-helm.webm" type="video/webm"></video></noscript>
+              <div class="clip__bar" hidden>
+                <button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip"><span class="clip__when-paused"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-play"/></svg></span><span class="clip__when-playing"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-pause"/></svg></span></button>
+                <button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>
+              </div>
+              <figcaption class="clip__caption">A Helm release is upgraded to a newer chart version, then rolled back to the revision before.</figcaption>
+            </figure>
+          </div>
+          <div class="clipset__item" id="clipitem-apps-tools">
+            <figure class="clip">
+              <video class="clip__video" controls muted loop playsinline preload="none" data-poster="video/clip-apps-tools.webp" width="1280" height="708" aria-label="A clip of the Tools preferences and a terminal: Download helm installs a managed copy with a verified checksum, then a terminal of cluster prod-eu-west runs kubectl version and helm version">
+                <source src="video/clip-apps-tools.mp4" type="video/mp4">
+                <source src="video/clip-apps-tools.webm" type="video/webm">
+              </video>
+              <noscript><video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-apps-tools.webp" width="1280" height="708" aria-label="A clip of the Tools preferences and a terminal: Download helm installs a managed copy with a verified checksum, then a terminal of cluster prod-eu-west runs kubectl version and helm version"><source src="video/clip-apps-tools.mp4" type="video/mp4"><source src="video/clip-apps-tools.webm" type="video/webm"></video></noscript>
+              <div class="clip__bar" hidden>
+                <button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip"><span class="clip__when-paused"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-play"/></svg></span><span class="clip__when-playing"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-pause"/></svg></span></button>
+                <button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>
+              </div>
+              <figcaption class="clip__caption">Preferences downloads a checksum-verified helm, and a cluster's terminal runs kubectl and helm with that cluster's context.</figcaption>
+            </figure>
+          </div>
+        </div>
         <ul class="points">
           <li class="point">
             <h3 class="point__title">Helm releases</h3>
@@ -360,23 +545,62 @@
       </div>
     </section>
 
-    <section class="feature" aria-labelledby="feature-network-title">
+    <section class="feature feature--flip" aria-labelledby="feature-network-title">
       <div class="feature__head">
         <p class="overline overline--accent feature__over"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-arrow-left-right"/></svg>Network</p>
         <h2 class="section__title" id="feature-network-title">Port forwards and tunnels</h2>
         <p class="section__lead">Reach a Service from your own machine, and reach a cluster that sits behind a proxy or a bastion.</p>
       </div>
       <div class="feature__body">
-        <figure class="clip">
-          <video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-network.webp" width="1280" height="708" aria-label="A clip of two screens in turn: the saved port forwards of a cluster with their local addresses, and the list of proxy and SSH tunnels in Preferences">
-            <source src="video/clip-network.mp4" type="video/mp4">
-            <source src="video/clip-network.webm" type="video/webm">
-          </video>
-          <div class="clip__bar" hidden>
-            <button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip"><span class="clip__when-paused"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-play"/></svg></span><span class="clip__when-playing"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-pause"/></svg></span></button>
-            <button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>
+        <div class="clipset">
+          <div class="clipset__list" role="tablist" aria-label="Clips of port forwards, tunnels and reachability" hidden>
+            <button class="clipset__tab" type="button" role="tab" id="cliptab-network" aria-controls="clipitem-network">Port forwards</button>
+            <button class="clipset__tab" type="button" role="tab" id="cliptab-network-tunnel" aria-controls="clipitem-network-tunnel">Add a tunnel</button>
+            <button class="clipset__tab" type="button" role="tab" id="cliptab-network-reach" aria-controls="clipitem-network-reach">Reachability</button>
           </div>
-        </figure>
+          <div class="clipset__item" id="clipitem-network">
+            <figure class="clip">
+              <video class="clip__video" controls muted loop playsinline preload="none" data-poster="video/clip-network.webp" width="1280" height="708" aria-label="A clip of two screens in turn: the saved port forwards of a cluster with their local addresses, and the list of proxy and SSH tunnels in Preferences">
+                <source src="video/clip-network.mp4" type="video/mp4">
+                <source src="video/clip-network.webm" type="video/webm">
+              </video>
+              <noscript><video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-network.webp" width="1280" height="708" aria-label="A clip of two screens in turn: the saved port forwards of a cluster with their local addresses, and the list of proxy and SSH tunnels in Preferences"><source src="video/clip-network.mp4" type="video/mp4"><source src="video/clip-network.webm" type="video/webm"></video></noscript>
+              <div class="clip__bar" hidden>
+                <button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip"><span class="clip__when-paused"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-play"/></svg></span><span class="clip__when-playing"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-pause"/></svg></span></button>
+                <button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>
+              </div>
+              <figcaption class="clip__caption">A cluster's saved port forwards with their local addresses, then the tunnels in Preferences.</figcaption>
+            </figure>
+          </div>
+          <div class="clipset__item" id="clipitem-network-tunnel">
+            <figure class="clip">
+              <video class="clip__video" controls muted loop playsinline preload="none" data-poster="video/clip-network-tunnel.webp" width="1280" height="708" aria-label="A clip of adding an SSH tunnel: a name, a host and a user are typed in the Add a tunnel dialog, the tunnel joins the list, the settings of cluster sandbox pick it, and the cluster connects after Trust and connect on the host key prompt">
+                <source src="video/clip-network-tunnel.mp4" type="video/mp4">
+                <source src="video/clip-network-tunnel.webm" type="video/webm">
+              </video>
+              <noscript><video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-network-tunnel.webp" width="1280" height="708" aria-label="A clip of adding an SSH tunnel: a name, a host and a user are typed in the Add a tunnel dialog, the tunnel joins the list, the settings of cluster sandbox pick it, and the cluster connects after Trust and connect on the host key prompt"><source src="video/clip-network-tunnel.mp4" type="video/mp4"><source src="video/clip-network-tunnel.webm" type="video/webm"></video></noscript>
+              <div class="clip__bar" hidden>
+                <button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip"><span class="clip__when-paused"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-play"/></svg></span><span class="clip__when-playing"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-pause"/></svg></span></button>
+                <button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>
+              </div>
+              <figcaption class="clip__caption">An SSH tunnel is added, a cluster's settings pick it, and the cluster connects once the host key is trusted.</figcaption>
+            </figure>
+          </div>
+          <div class="clipset__item" id="clipitem-network-reach">
+            <figure class="clip">
+              <video class="clip__video" controls muted loop playsinline preload="none" data-poster="video/clip-network-reach.webp" width="1280" height="708" aria-label="A clip of Network, Reachability for namespace payments: a table of which workloads may talk to which, where choosing web and then db lists what each is allowed in and out, by port and policy">
+                <source src="video/clip-network-reach.mp4" type="video/mp4">
+                <source src="video/clip-network-reach.webm" type="video/webm">
+              </video>
+              <noscript><video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-network-reach.webp" width="1280" height="708" aria-label="A clip of Network, Reachability for namespace payments: a table of which workloads may talk to which, where choosing web and then db lists what each is allowed in and out, by port and policy"><source src="video/clip-network-reach.mp4" type="video/mp4"><source src="video/clip-network-reach.webm" type="video/webm"></video></noscript>
+              <div class="clip__bar" hidden>
+                <button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip"><span class="clip__when-paused"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-play"/></svg></span><span class="clip__when-playing"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-pause"/></svg></span></button>
+                <button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>
+              </div>
+              <figcaption class="clip__caption">Network › Reachability: which workloads of a namespace may talk to which, from Kubernetes and Cilium policies.</figcaption>
+            </figure>
+          </div>
+        </div>
         <ul class="points">
           <li class="point">
             <h3 class="point__title">Saved port forwards</h3>
@@ -394,7 +618,7 @@
       </div>
     </section>
 
-    <section class="feature feature--flip" aria-labelledby="feature-agents-title">
+    <section class="feature" aria-labelledby="feature-agents-title">
       <div class="feature__head">
         <p class="overline overline--accent feature__over"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-sparkles"/></svg>AI agents</p>
         <h2 class="section__title" id="feature-agents-title">AI agents that ask first</h2>
@@ -402,10 +626,11 @@
       </div>
       <div class="feature__body">
         <figure class="clip">
-          <video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-agents.webp" width="1280" height="708" aria-label="A clip of the agent panel beside the Pods list: the agent's plan and tool cards, then a change to a Deployment that waits until the pointer presses Approve">
+          <video class="clip__video" controls muted loop playsinline preload="none" data-poster="video/clip-agents.webp" width="1280" height="708" aria-label="A clip of the agent panel beside the Pods list: the agent's plan and tool cards, then a change to a Deployment that waits until the pointer presses Approve">
             <source src="video/clip-agents.mp4" type="video/mp4">
             <source src="video/clip-agents.webm" type="video/webm">
           </video>
+          <noscript><video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-agents.webp" width="1280" height="708" aria-label="A clip of the agent panel beside the Pods list: the agent's plan and tool cards, then a change to a Deployment that waits until the pointer presses Approve"><source src="video/clip-agents.mp4" type="video/mp4"><source src="video/clip-agents.webm" type="video/webm"></video></noscript>
           <div class="clip__bar" hidden>
             <button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip"><span class="clip__when-paused"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-play"/></svg></span><span class="clip__when-playing"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-pause"/></svg></span></button>
             <button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>
@@ -428,7 +653,7 @@
       </div>
     </section>
 
-    <p class="features__note">The pictures and clips on this page come from the app's design canvas, which shows every screen with sample clusters. The clips have no sound.</p>
+    <p class="features__note">The pictures and clips on this page come from the app's design canvas, which shows every screen with sample clusters. The clips have no sound, and a clip leaves out some steps of a flow to stay short.</p>
   </div>
 
   <div class="rule" aria-hidden="true"><svg class="rule__star rule__star--start"><use href="#frame-star"/></svg><svg class="rule__star rule__star--end"><use href="#frame-star"/></svg></div>

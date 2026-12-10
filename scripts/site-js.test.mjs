@@ -555,19 +555,63 @@ describe("site.js", () => {
         const made = { callback, options, observed: [], disconnected: 0 };
         win.observers.push(made);
         this.observe = (target) => made.observed.push(target);
+        this.unobserve = (target) => {
+          made.observed = made.observed.filter((one) => one !== target);
+        };
         this.disconnect = () => {
           made.disconnected += 1;
         };
       };
     }
     win.see = (target, inView) => {
-      for (const made of win.observers) {
+      for (const made of [...win.observers]) {
         if (made.observed.includes(target)) made.callback([{ target, isIntersecting: inView }]);
+      }
+    };
+    // The target came close to the window without being in view: only the observer that looks
+    // ahead (the one with a margin) reports it.
+    win.nears = (target) => {
+      for (const made of win.observers) {
+        if (made.options?.rootMargin && made.observed.includes(target)) made.callback([{ target, isIntersecting: true }]);
       }
     };
     return win;
   }
   const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  // A clip of site/index.html: the video with the browser's controls, and the hidden bar
+  // with the button that pauses or plays and the one that starts the clip again.
+  function clip({ refuses = false, without = null, seconds = null } = {}) {
+    const figure = part();
+    const video = part({ controls: "", muted: "", loop: "", preload: "none", ...(seconds ? { "data-seconds": String(seconds) } : {}) });
+    video.paused = true;
+    video.muted = false;
+    video.currentTime = 0;
+    video.plays = 0;
+    video.play = () => {
+      video.plays += 1;
+      if (refuses) return Promise.reject(new Error("NotAllowedError"));
+      video.paused = false;
+      video.fire("play");
+      return Promise.resolve();
+    };
+    video.pause = () => {
+      if (video.paused) return;
+      video.paused = true;
+      video.fire("pause");
+    };
+    const bar = part();
+    bar.hidden = true;
+    const toggle = part({ "data-clip": "toggle", "aria-label": "Play the clip" });
+    const restart = part({ "data-clip": "restart", "aria-label": "Play the clip from its start" });
+    const parts = { video, ".clip__bar": bar, '[data-clip="toggle"]': toggle, '[data-clip="restart"]': restart };
+    figure.querySelector = (selector) => (selector === without ? null : (parts[selector] ?? null));
+    return { figure, video, bar, toggle, restart };
+  }
+  function clipsPage(...clips) {
+    return { clips, querySelectorAll: (selector) => (selector === ".clip" ? clips.map((c) => c.figure) : []) };
+  }
+  const playing = (c) => c.figure.classList.contains("clip--playing");
 
   describe("initTurn", () => {
     const MORE = "every context in your kubeconfig.|live resources, logs and shells.";
@@ -828,39 +872,6 @@ describe("site.js", () => {
   });
 
   describe("initClips", () => {
-    // A clip of site/index.html: the video with the browser's controls, and the hidden bar
-    // with the button that pauses or plays and the one that starts the clip again.
-    function clip({ refuses = false, without = null } = {}) {
-      const figure = part();
-      const video = part({ controls: "", muted: "", loop: "", preload: "none" });
-      video.paused = true;
-      video.muted = false;
-      video.currentTime = 0;
-      video.plays = 0;
-      video.play = () => {
-        video.plays += 1;
-        if (refuses) return Promise.reject(new Error("NotAllowedError"));
-        video.paused = false;
-        video.fire("play");
-        return Promise.resolve();
-      };
-      video.pause = () => {
-        if (video.paused) return;
-        video.paused = true;
-        video.fire("pause");
-      };
-      const bar = part();
-      bar.hidden = true;
-      const toggle = part({ "data-clip": "toggle", "aria-label": "Play the clip" });
-      const restart = part({ "data-clip": "restart", "aria-label": "Play the clip from its start" });
-      const parts = { video, ".clip__bar": bar, '[data-clip="toggle"]': toggle, '[data-clip="restart"]': restart };
-      figure.querySelector = (selector) => (selector === without ? null : (parts[selector] ?? null));
-      return { figure, video, bar, toggle, restart };
-    }
-    function clipsPage(...clips) {
-      return { clips, querySelectorAll: (selector) => (selector === ".clip" ? clips.map((c) => c.figure) : []) };
-    }
-    const playing = (c) => c.figure.classList.contains("clip--playing");
 
     test("leaves a clip with the browser's controls when a part is missing or it cannot play", () => {
       const site = loadSite();
@@ -889,9 +900,44 @@ describe("site.js", () => {
         assert.ok(!playing(c));
         assert.equal(c.toggle.getAttribute("aria-label"), "Play the clip");
       }
-      assert.equal(win.observers.length, 1);
-      assert.deepEqual(win.observers[0].observed, doc.clips.map((c) => c.video));
-      assert.equal(win.observers[0].options.threshold, 0.5);
+      // One observer for what is in view, which plays, and one that looks ahead, for the posters.
+      assert.equal(win.observers.length, 2);
+      const inView = win.observers.find((made) => made.options.threshold === 0.5);
+      const ahead = win.observers.find((made) => made.options.rootMargin === "600px 0px");
+      for (const made of [inView, ahead]) assert.deepEqual(made.observed, doc.clips.map((c) => c.video));
+    });
+
+    test("fetches a clip's first frame when the clip comes close to the window, not when the page opens", async () => {
+      const [first, second, plain] = [clip(), clip(), clip()];
+      first.video.setAttribute("data-poster", "video/clip-catalog.webp");
+      second.video.setAttribute("data-poster", "video/clip-map.webp");
+      const win = fakeWindow();
+      loadSite().initClips(clipsPage(first, second, plain), win);
+      await settled();
+      const posters = () => [first, second, plain].map((c) => c.video.getAttribute("poster"));
+      assert.deepEqual(posters(), [null, null, null]);
+      win.nears(first.video);
+      assert.deepEqual(posters(), ["video/clip-catalog.webp", null, null]);
+      // Close is not in view: nothing plays, so the clip's file is not fetched either.
+      await settled();
+      assert.equal(first.video.plays, 0);
+      // Once fetched, the clip is no longer watched for.
+      const ahead = win.observers.find((made) => made.options.rootMargin);
+      assert.deepEqual(ahead.observed, [second.video, plain.video]);
+      // A clip that scrolls into view is close as well; one without data-poster gets no poster.
+      win.see(second.video, true);
+      win.see(plain.video, true);
+      assert.deepEqual(posters(), ["video/clip-catalog.webp", "video/clip-map.webp", null]);
+    });
+
+    test("does not fetch a first frame because the clip left the neighbourhood of the window", () => {
+      const one = clip();
+      one.video.setAttribute("data-poster", "video/clip-catalog.webp");
+      const win = fakeWindow();
+      loadSite().initClips(clipsPage(one), win);
+      // The observer's first report of a clip far down the page.
+      win.see(one.video, false);
+      assert.equal(one.video.getAttribute("poster"), null);
     });
 
     test("plays the clip in view and stops it when it leaves", async () => {
@@ -1003,6 +1049,381 @@ describe("site.js", () => {
       await settled();
       assert.equal(one.video.plays, 2);
       assert.ok(!playing(one));
+    });
+  });
+
+  describe("initClipSets", () => {
+    // A clip set of site/index.html: a hidden row of names and one item per clip, each item
+    // holding a clip as in clip() above.
+    function setPage({ names = ["aws", "azure", "gcp"], missingItem = null, withoutRow = false, clipOptions = {} } = {}) {
+      const root = part();
+      const list = part({ role: "tablist" });
+      list.hidden = true;
+      const tabs = names.map((name) => part({ role: "tab", id: `cliptab-${name}`, "aria-controls": `clipitem-${name}` }));
+      const clips = names.map(() => clip(clipOptions));
+      const items = Object.fromEntries(
+        names
+          .map((name, i) => {
+            const item = part();
+            item.querySelector = (selector) => (selector === "video" ? clips[i].video : null);
+            return [`clipitem-${name}`, item];
+          })
+          .filter(([id]) => id !== `clipitem-${missingItem}`),
+      );
+      root.querySelector = (selector) => (selector === '[role="tablist"]' && !withoutRow ? list : null);
+      root.querySelectorAll = (selector) => (selector === '[role="tab"]' ? tabs : []);
+      return {
+        root,
+        list,
+        tabs,
+        clips,
+        items: Object.values(items),
+        querySelectorAll: (selector) => (selector === ".clip" ? clips.map((c) => c.figure) : selector === ".clipset" ? [root] : []),
+        getElementById: (id) => items[id] ?? null,
+      };
+    }
+    const selected = (doc) => doc.tabs.map((tab) => tab.getAttribute("aria-selected"));
+    const showing = (doc) => doc.items.map((item) => !item.classList.contains("clipset__item--off"));
+    function start(doc, win = fakeWindow()) {
+      const site = loadSite();
+      site.initClips(doc, win);
+      return { win, count: site.initClipSets(doc) };
+    }
+
+    test("leaves the clips one under the other without the row, a second name or a name's clip", () => {
+      assert.equal(loadSite().initClipSets({ getElementById: () => null }), 0, "a page without clip sets");
+      for (const options of [{ withoutRow: true }, { names: ["aws"] }, { missingItem: "azure" }]) {
+        const doc = setPage(options);
+        assert.equal(start(doc).count, 0, JSON.stringify(options));
+        assert.equal(doc.list.hidden, true);
+        assert.ok(!doc.root.classList.contains("clipset--on"));
+        assert.deepEqual(showing(doc), doc.items.map(() => true));
+      }
+    });
+
+    test("shows the row of names and the first clip, and ties each clip to its name", () => {
+      const doc = setPage();
+      assert.equal(start(doc).count, 1);
+      assert.equal(doc.list.hidden, false);
+      assert.ok(doc.root.classList.contains("clipset--on"));
+      assert.deepEqual(selected(doc), ["true", "false", "false"]);
+      assert.deepEqual(
+        doc.tabs.map((tab) => tab.getAttribute("tabindex")),
+        ["0", "-1", "-1"],
+      );
+      assert.deepEqual(showing(doc), [true, false, false]);
+      assert.deepEqual(
+        doc.items.map((item) => [item.getAttribute("role"), item.getAttribute("aria-labelledby")]),
+        [
+          ["tabpanel", "cliptab-aws"],
+          ["tabpanel", "cliptab-azure"],
+          ["tabpanel", "cliptab-gcp"],
+        ],
+      );
+      for (const c of doc.clips) assert.equal(c.video.plays, 0);
+    });
+
+    test("plays only the clip that shows, whatever the browser says is in view", async () => {
+      const doc = setPage();
+      const { win } = start(doc);
+      for (const c of doc.clips) win.see(c.video, true);
+      await settled();
+      assert.deepEqual(
+        doc.clips.map((c) => c.video.plays),
+        [1, 0, 0],
+      );
+      assert.ok(playing(doc.clips[0]));
+    });
+
+    // As in the markup: every clip names its first frame in data-poster.
+    function withPosters(doc) {
+      doc.clips.forEach((c, i) => c.video.setAttribute("data-poster", `video/clip-${["aws", "azure", "gcp"][i]}.webp`));
+      return () => doc.clips.map((c) => c.video.getAttribute("poster"));
+    }
+
+    test("fetches the first frame of the clip that shows, once the set is close to the window", () => {
+      const doc = setPage();
+      const posters = withPosters(doc);
+      const { win } = start(doc);
+      assert.deepEqual(posters(), [null, null, null], "opening the page fetches none");
+      for (const c of doc.clips) win.nears(c.video);
+      assert.deepEqual(posters(), ["video/clip-aws.webp", null, null]);
+      doc.tabs[2].fire("click");
+      assert.deepEqual(posters(), ["video/clip-aws.webp", null, "video/clip-gcp.webp"]);
+      doc.tabs[0].fire("click");
+      assert.deepEqual(posters(), ["video/clip-aws.webp", null, "video/clip-gcp.webp"]);
+    });
+
+    test("a clip picked before it was ever close gets its first frame when the browser reports it", () => {
+      const doc = setPage();
+      const posters = withPosters(doc);
+      const { win } = start(doc);
+      // A hidden clip has no box, so the browser reports it only after its name is picked.
+      doc.tabs[1].fire("click");
+      assert.deepEqual(posters(), [null, null, null]);
+      win.nears(doc.clips[1].video);
+      assert.deepEqual(posters(), [null, "video/clip-azure.webp", null]);
+    });
+
+    test("a browser that cannot tell what is close fetches the first frame of each clip that shows", async () => {
+      const doc = setPage();
+      const posters = withPosters(doc);
+      start(doc, fakeWindow({ observer: false }));
+      await settled();
+      assert.deepEqual(posters(), ["video/clip-aws.webp", null, null]);
+      doc.tabs[2].fire("click");
+      assert.deepEqual(posters(), ["video/clip-aws.webp", null, "video/clip-gcp.webp"]);
+    });
+
+    test("picks a clip on a click: the one before stops and the new one plays from its start", async () => {
+      const doc = setPage();
+      const { win } = start(doc);
+      for (const c of doc.clips) win.see(c.video, true);
+      await settled();
+      doc.clips[2].video.currentTime = 3.1;
+      doc.tabs[2].fire("click");
+      await settled();
+      assert.deepEqual(selected(doc), ["false", "false", "true"]);
+      assert.deepEqual(showing(doc), [false, false, true]);
+      assert.equal(doc.clips[0].video.paused, true);
+      assert.ok(!playing(doc.clips[0]));
+      assert.equal(doc.clips[2].video.currentTime, 0);
+      assert.equal(doc.clips[2].video.plays, 1);
+      assert.ok(playing(doc.clips[2]));
+      assert.equal(doc.clips[1].video.plays, 0);
+    });
+
+    test("picking a clip takes the visitor's pause off it, and one out of view waits until it is in view", async () => {
+      const doc = setPage();
+      const { win } = start(doc);
+      win.see(doc.clips[0].video, true);
+      await settled();
+      doc.clips[0].toggle.fire("click");
+      assert.equal(doc.clips[0].video.paused, true);
+      doc.tabs[1].fire("click");
+      await settled();
+      // The browser has not reported the second clip in view yet.
+      assert.equal(doc.clips[1].video.plays, 0);
+      win.see(doc.clips[1].video, true);
+      await settled();
+      assert.equal(doc.clips[1].video.plays, 1);
+      doc.tabs[0].fire("click");
+      await settled();
+      assert.equal(doc.clips[0].video.plays, 2);
+      assert.equal(doc.clips[1].video.paused, true);
+    });
+
+    test("moves with the arrow, Home and End keys and takes the focus along", () => {
+      const doc = setPage();
+      start(doc);
+      const right = doc.tabs[0].fire("keydown", { key: "ArrowRight" });
+      assert.equal(right.prevented, 1);
+      assert.deepEqual(selected(doc), ["false", "true", "false"]);
+      assert.equal(doc.tabs[1].focused, 1);
+      doc.tabs[1].fire("keydown", { key: "End" });
+      assert.deepEqual(selected(doc), ["false", "false", "true"]);
+      doc.tabs[2].fire("keydown", { key: "ArrowRight" });
+      assert.deepEqual(selected(doc), ["true", "false", "false"]);
+      doc.tabs[0].fire("keydown", { key: "ArrowLeft" });
+      assert.deepEqual(selected(doc), ["false", "false", "true"]);
+      doc.tabs[2].fire("keydown", { key: "Home" });
+      assert.deepEqual(selected(doc), ["true", "false", "false"]);
+      assert.equal(doc.tabs[0].fire("keydown", { key: "a" }).prevented, 0);
+    });
+
+    test("starts nothing by itself when the visitor asked for less motion", async () => {
+      const doc = setPage();
+      const { win } = start(doc, fakeWindow({ lessMotion: true }));
+      for (const c of doc.clips) win.see(c.video, true);
+      doc.tabs[1].fire("click");
+      await settled();
+      assert.deepEqual(showing(doc), [false, true, false]);
+      for (const c of doc.clips) assert.equal(c.video.plays, 0);
+      doc.clips[1].toggle.fire("click");
+      await settled();
+      assert.equal(doc.clips[1].video.plays, 1);
+      // Another clip picked: the one they started stops.
+      doc.tabs[2].fire("click");
+      assert.equal(doc.clips[1].video.paused, true);
+    });
+
+    test("still switches clips the script could not set up", () => {
+      const doc = setPage({ clipOptions: { without: ".clip__bar" } });
+      const { count } = start(doc);
+      assert.equal(count, 1);
+      doc.tabs[1].fire("click");
+      assert.deepEqual(showing(doc), [false, true, false]);
+      assert.equal(doc.clips[1].video.getAttribute("controls"), "");
+    });
+  });
+
+  describe("initTabs with clips in its panels", () => {
+    // #window-tabs where some panels hold a clip instead of a picture: here the first two do.
+    function tabsWithClips({ seconds = [7.9, 6.3] } = {}) {
+      const ids = ["overview", "topology", "tables"];
+      const root = part();
+      const list = part({ role: "tablist" });
+      const tabs = ids.map((id) => {
+        const tab = part({ role: "tab", id: `tab-${id}`, "aria-controls": `panel-${id}` });
+        tab.props = {};
+        tab.style = { setProperty: (name, value) => (tab.props[name] = value) };
+        return tab;
+      });
+      const clips = seconds.map((s) => clip({ seconds: s }));
+      const panels = Object.fromEntries(
+        ids.map((id, i) => {
+          const panel = part();
+          panel.querySelector = (selector) => (selector === "video" ? (clips[i]?.video ?? null) : null);
+          return [`panel-${id}`, panel];
+        }),
+      );
+      root.querySelector = (selector) => (selector === '[role="tablist"]' ? list : null);
+      root.querySelectorAll = (selector) => (selector === '[role="tab"]' ? tabs : []);
+      return {
+        root,
+        list,
+        tabs,
+        clips,
+        panels: Object.values(panels),
+        querySelectorAll: (selector) => (selector === ".clip" ? clips.map((c) => c.figure) : []),
+        getElementById: (id) => (id === "window-tabs" ? root : (panels[id] ?? null)),
+      };
+    }
+    function start(doc, win = fakeWindow()) {
+      const site = loadSite();
+      site.initClips(doc, win);
+      assert.equal(site.initTabs(doc, win), 3);
+      return win;
+    }
+    const waits = (doc) => doc.root.classList.contains("tabs--wait");
+    const fill = (doc, index) => {
+      const target = part();
+      target.classList.add("tabs__fill");
+      doc.list.fire("animationend", { target });
+      return index;
+    };
+
+    // As in the markup: every clip names its first frame in data-poster.
+    function withPosters(doc) {
+      doc.clips.forEach((c, i) => c.video.setAttribute("data-poster", `video/clip-view-${i}.webp`));
+      return () => doc.clips.map((c) => c.video.getAttribute("poster"));
+    }
+    const nearAll = (doc, win) => {
+      for (const c of doc.clips) win.nears(c.video);
+    };
+
+    test("fetches the first frame of the tab that shows and, while the tabs advance, of the next one", () => {
+      const doc = tabsWithClips({ seconds: [7.9, 6.3, 5] });
+      const posters = withPosters(doc);
+      const win = start(doc);
+      assert.deepEqual(posters(), [null, null, null], "opening the page fetches none");
+      // The panels share one cell, so all their clips come close together: only the one that
+      // shows is fetched while the tabs are not in view.
+      nearAll(doc, win);
+      assert.deepEqual(posters(), ["video/clip-view-0.webp", null, null]);
+      // In view the tabs advance, and the next tab's frame is fetched ahead of its turn.
+      win.see(doc.root, true);
+      assert.deepEqual(posters(), ["video/clip-view-0.webp", "video/clip-view-1.webp", null]);
+      // The line of the first tab ran out: the second shows, and the third is fetched ahead.
+      fill(doc);
+      assert.deepEqual(posters(), ["video/clip-view-0.webp", "video/clip-view-1.webp", "video/clip-view-2.webp"]);
+    });
+
+    test("fetches no tab's first frame ahead once the visitor picked a tab, or asked for less motion", () => {
+      const picked = tabsWithClips({ seconds: [7.9, 6.3, 5] });
+      const posters = withPosters(picked);
+      const win = start(picked);
+      nearAll(picked, win);
+      picked.tabs[0].fire("click");
+      win.see(picked.root, true);
+      assert.deepEqual(posters(), ["video/clip-view-0.webp", null, null]);
+      picked.tabs[2].fire("click");
+      assert.deepEqual(posters(), ["video/clip-view-0.webp", null, "video/clip-view-2.webp"]);
+
+      const still = tabsWithClips({ seconds: [7.9, 6.3, 5] });
+      const stillPosters = withPosters(still);
+      const calm = start(still, fakeWindow({ lessMotion: true }));
+      nearAll(still, calm);
+      calm.see(still.root, true);
+      assert.deepEqual(stillPosters(), ["video/clip-view-0.webp", null, null]);
+      still.tabs[1].fire("click");
+      assert.deepEqual(stillPosters(), ["video/clip-view-0.webp", "video/clip-view-1.webp", null]);
+    });
+
+    test("gives each tab with a clip the clip's length for its line", () => {
+      const doc = tabsWithClips();
+      start(doc);
+      assert.deepEqual(
+        doc.tabs.map((tab) => tab.props),
+        [{ "--tab-time": "7.9s" }, { "--tab-time": "6.3s" }, {}],
+      );
+    });
+
+    test("plays the clip of the tab that shows and no other, whatever is in view", async () => {
+      const doc = tabsWithClips();
+      const win = start(doc);
+      for (const c of doc.clips) win.see(c.video, true);
+      await settled();
+      assert.deepEqual(
+        doc.clips.map((c) => c.video.plays),
+        [1, 0],
+      );
+    });
+
+    test("the next tab stops the clip before it and plays its own from the start", async () => {
+      const doc = tabsWithClips();
+      const win = start(doc);
+      for (const c of doc.clips) win.see(c.video, true);
+      win.see(doc.root, true);
+      await settled();
+      doc.clips[1].video.currentTime = 2.5;
+      fill(doc);
+      await settled();
+      assert.equal(doc.tabs[1].getAttribute("aria-selected"), "true");
+      assert.equal(doc.clips[0].video.paused, true);
+      assert.equal(doc.clips[1].video.currentTime, 0);
+      assert.equal(doc.clips[1].video.plays, 1);
+      // On to the tab without a clip: nothing plays.
+      fill(doc);
+      await settled();
+      assert.equal(doc.tabs[2].getAttribute("aria-selected"), "true");
+      assert.equal(doc.clips[1].video.paused, true);
+      assert.deepEqual(
+        doc.clips.map((c) => c.video.plays),
+        [1, 1],
+      );
+    });
+
+    test("holds the line while the clip of the tab that shows does not play", async () => {
+      const doc = tabsWithClips();
+      const win = start(doc);
+      assert.ok(waits(doc), "nothing plays before the tabs are in view");
+      win.see(doc.clips[0].video, true);
+      await settled();
+      doc.clips[0].video.fire("playing");
+      assert.ok(!waits(doc));
+      doc.clips[0].video.fire("waiting");
+      assert.ok(waits(doc));
+      doc.clips[0].video.fire("playing");
+      // The visitor pauses the clip: the line holds until they play it again.
+      doc.clips[0].toggle.fire("click");
+      assert.ok(waits(doc));
+      doc.clips[0].toggle.fire("click");
+      await settled();
+      doc.clips[0].video.fire("playing");
+      assert.ok(!waits(doc));
+      // A clip of another tab says nothing about this one.
+      doc.clips[1].video.fire("waiting");
+      assert.ok(!waits(doc));
+    });
+
+    test("a tab without a clip never holds the line", () => {
+      const doc = tabsWithClips();
+      start(doc);
+      doc.tabs[2].fire("click");
+      assert.ok(!waits(doc));
+      doc.tabs[1].fire("click");
+      assert.ok(waits(doc));
     });
   });
 

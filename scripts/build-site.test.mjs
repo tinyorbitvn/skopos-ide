@@ -657,6 +657,22 @@ function contrast(a, b) {
   return (high + 0.05) / (low + 0.05);
 }
 
+// The length of an MP4 in seconds, from its movie header (mvhd): duration over timescale.
+function mp4Seconds(file) {
+  const data = fs.readFileSync(file);
+  const at = data.indexOf("mvhd", 0, "latin1");
+  assert.ok(at > 0, `${file}: no movie header`);
+  const [timescale, duration] =
+    data[at + 4] === 1
+      ? [data.readUInt32BE(at + 24), Number(data.readBigUInt64BE(at + 28))]
+      : [data.readUInt32BE(at + 16), data.readUInt32BE(at + 20)];
+  return duration / timescale;
+}
+
+// Budget of the landing page's clips, in bytes: the MP4 files of all twenty (10.3 MB as
+// rendered), which only a visitor who plays every one fetches.
+const ALL_CLIPS_MP4 = 11_000_000;
+
 describe("page", () => {
   const release = parseRelease(releaseJson());
   const template = fs.readFileSync(path.join(ROOT, "site", "index.html"), "utf8");
@@ -741,6 +757,7 @@ describe("page", () => {
     ];
     assert.deepEqual(Object.fromEntries(features.map((m) => [m[2], m[1]])), {
       Catalog: "layout-grid", // the Catalog's hotbar button and tab
+      "Cloud accounts": "plus", // the Add clusters from a cloud account command
       Resources: "scroll-text", // the dock's logs tab
       "Resource map": "network", // the Resource map command
       "Apps and metrics": "package", // the Helm section
@@ -750,7 +767,7 @@ describe("page", () => {
     });
   });
 
-  test("lays the window's parts out as seven panels with a tab each, and a canvas picture in every panel", () => {
+  test("lays the window's parts out as seven panels with a tab each, six with a clip and one with a canvas picture", () => {
     const tabs = /<div class="tabs" id="window-tabs">([\s\S]*?)\n    <\/div>\n  <\/section>/.exec(html)?.[1] ?? "";
     // The tab row is hidden until site.js turns the stacked panels into tabs.
     assert.ok(tabs.includes('<div class="tabs__list" role="tablist" aria-label="Parts of the window" hidden>'));
@@ -772,7 +789,19 @@ describe("page", () => {
     for (const [, id, body] of panels) {
       assert.match(body, /<h3 class="panel__title">[^<]+<\/h3>/, id);
       assert.match(body, /<ul class="ticks ticks--rows">/, id);
-      assert.match(body, /<figure class="panel__media">\s*<img src="images\/canvas-[a-z-]+\.png"/, id);
+      if (id === "tables") {
+        // The one picture among the tabs, and not the first tab's: it waits for its tab.
+        assert.match(body, /<figure class="panel__media">\s*<img src="images\/canvas-pods\.png" [^>]*class="panel__later" loading="lazy"/, id);
+        continue;
+      }
+      // The panel's clip: site.js plays it while its tab shows and takes the tab's time from it.
+      const video = /<figure class="clip">\s*(<video\s[^>]*>)/.exec(body)?.[1] ?? "";
+      const name = /\sdata-poster="video\/clip-(view-[a-z]+)\.webp"/.exec(video)?.[1];
+      assert.equal(name, `view-${id}`, id);
+      const seconds = Number(/\sdata-seconds="([0-9.]+)"/.exec(video)?.[1]);
+      const real = mp4Seconds(path.join(out, "video", `clip-${name}.mp4`));
+      assert.ok(Math.abs(seconds - real) < 0.15, `${id}: data-seconds ${seconds} against a clip of ${real} s`);
+      assert.doesNotMatch(body, /<img /, id);
     }
     // Nothing is selected or hidden in the markup: without the script every panel shows.
     assert.doesNotMatch(tabs, /aria-selected|panel--off|role="tabpanel"/);
@@ -780,6 +809,12 @@ describe("page", () => {
     assert.match(css, /\n\.tabs--on \.tabs__panels \{\s*display: grid;\s*\}/);
     assert.match(css, /\n\.tabs--on \.panel \{\s*grid-area: 1 \/ 1;/);
     assert.match(css, /\n\.tabs--on \.panel__media \{\s*aspect-ratio: 1261 \/ 773;\s*\}/);
+    // A lazy picture that is not drawn is not fetched: the picture of a tab that does not show
+    // first is drawn once its tab shows, or by the page's no-script style.
+    assert.match(css, /\n\.panel__media img\.panel__later \{\s*display: none;\s*\}/);
+    assert.match(css, /\n\.tabs--on \.panel:not\(\.panel--off\) \.panel__media img\.panel__later \{\s*display: block;\s*\}/);
+    assert.equal(html.match(/class="panel__later"/g)?.length, 1);
+    assert.match(html.slice(0, html.indexOf("</head>")), /<noscript>\s*<style>[\s\S]*\n\.panel__media img\.panel__later \{ display: block; \}\n<\/style>\s*<\/noscript>/);
   });
 
   test("sets the hero's copy beside a picture of the app, with a title whose second line takes turns", () => {
@@ -787,10 +822,17 @@ describe("page", () => {
     assert.doesNotMatch(hero, /<video/);
     const picture = /<figure class="shot hero__shot">\s*(<img [^>]*>)\s*<\/figure>/.exec(hero)?.[1] ?? "";
     assert.match(picture, /^<img src="video\/tour-hero\.webp" alt="[^"]{40,}" width="2000" height="1104" /);
-    // Above the fold: fetched at once, and light enough for that.
+    // Above the fold and the largest thing shown first: fetched at once, ahead of the rest, and
+    // light enough for that. A phone or a 1x desktop takes the copy that is half as wide.
     assert.doesNotMatch(picture, /loading="lazy"/);
+    assert.match(picture, / fetchpriority="high" /);
+    assert.match(picture, / srcset="video\/tour-hero-1000\.webp 1000w, video\/tour-hero\.webp 2000w" sizes="\(max-width: 980px\) 100vw, 920px" /);
+    assert.match(css, /\n\.hero__shot \{[^}]*\bwidth: 920px;/);
+    assert.match(css, /@media \(max-width: 980px\) \{[\s\S]*?\n  \.hero__shot \{\s*width: 100%;\s*\}/);
     const size = fs.statSync(path.join(out, "video", "tour-hero.webp")).size;
     assert.ok(size > 0 && size < 200_000, "the hero picture stays under 200 kB");
+    const small = fs.statSync(path.join(out, "video", "tour-hero-1000.webp")).size;
+    assert.ok(small > 0 && small < 70_000, "its smaller copy stays under 70 kB");
     const title = /<h1 class="hero__title" id="hero-title">A desktop IDE for <span class="grad grad--move hero__turn" id="hero-turn" data-turn="([^"]+)">the clusters you already run\.<\/span><\/h1>/.exec(hero);
     assert.ok(title, "the title and its first wording, which is what shows without the script");
     const phrases = title[1].split("|");
@@ -804,47 +846,124 @@ describe("page", () => {
     assert.match(css, /\n\.hero__turn \{\s*min-height: 2\.26em;\s*padding-bottom: 0\.14em;\s*margin-bottom: -0\.14em;/);
   });
 
-  test("shows six clips beside their features: silent, looping, fetched only once played", () => {
+  test("shows a clip or a set of clips beside each feature", () => {
     const features = [...html.matchAll(/<section class="feature( feature--flip)?" aria-labelledby="feature-([a-z]+)-title">([\s\S]*?)<\/section>/g)];
     assert.deepEqual(
       features.map((m) => m[2]),
-      ["catalog", "resources", "map", "apps", "network", "agents"],
+      ["catalog", "cloud", "resources", "map", "apps", "network", "agents"],
     );
     // Every other feature is flipped: the clip on the right.
     assert.deepEqual(
       features.map((m) => Boolean(m[1])),
-      [false, true, false, true, false, true],
+      [false, true, false, true, false, true, false],
     );
-    assert.equal(html.match(/<video[\s>]/g)?.length, 6);
-    const size = (rel) => fs.statSync(path.join(out, ...rel.split("/"))).size;
-    let mp4 = 0;
+    // A feature with several clips shows them as a set: a row of names that site.js turns into
+    // tabs, then one item per clip, each with a line that says what it shows.
+    const sets = {
+      cloud: [
+        ["cloud-aws", "AWS"],
+        ["cloud-azure", "Azure"],
+        ["cloud-gcp", "Google Cloud"],
+        ["cloud-signin", "Sign in again"],
+      ],
+      apps: [
+        ["apps", "Lists and metrics"],
+        ["apps-helm", "Upgrade and roll back"],
+        ["apps-tools", "Managed tools"],
+      ],
+      network: [
+        ["network", "Port forwards"],
+        ["network-tunnel", "Add a tunnel"],
+        ["network-reach", "Reachability"],
+      ],
+    };
     for (const [, , id, body] of features) {
       assert.match(body, new RegExp(`<h2 class="section__title" id="feature-${id}-title">[^<]+</h2>`), id);
       assert.equal(body.match(/<li class="point">/g)?.length, 3, `${id}: three points`);
-      const video = /<video\s[^>]*>/.exec(body)?.[0] ?? "";
+      const names = [...body.matchAll(/<video\s[^>]*\sdata-poster="video\/clip-([a-z-]+)\.webp"/g)].map((m) => m[1]);
+      if (!sets[id]) {
+        assert.deepEqual(names, [id]);
+        assert.doesNotMatch(body, /clipset|<figcaption/, id);
+        continue;
+      }
+      assert.deepEqual(names, sets[id].map(([name]) => name), id);
+      const row = /<div class="clipset">\s*<div class="clipset__list" role="tablist" aria-label="Clips of [^"]+" hidden>([\s\S]*?)<\/div>/.exec(body)?.[1] ?? "";
+      assert.deepEqual(
+        [...row.matchAll(/<button class="clipset__tab" type="button" role="tab" id="cliptab-([a-z-]+)" aria-controls="clipitem-([a-z-]+)">([^<]+)<\/button>/g)].map((m) => [m[1], m[2], m[3]]),
+        sets[id].map(([name, text]) => [name, name, text]),
+        id,
+      );
+      const items = [...body.matchAll(/<div class="clipset__item" id="clipitem-([a-z-]+)">\s*<figure class="clip">([\s\S]*?)<\/figure>\s*<\/div>/g)];
+      assert.deepEqual(items.map((m) => m[1]), names, id);
+      for (const [, name, item] of items) {
+        assert.match(item, new RegExp(`\\sdata-poster="video/clip-${name}\\.webp"`), name);
+        assert.match(item, /<figcaption class="clip__caption">[^<]{30,}\.<\/figcaption>/, name);
+      }
+      // Nothing is selected or hidden in the markup: without the script the clips follow one another.
+      assert.doesNotMatch(body, /aria-selected|role="tabpanel"|clipset--on/, id);
+    }
+    // With the names on, a set's clips share one cell, so picking another moves nothing below.
+    assert.match(css, /\n\.clipset--on \{\s*display: grid;\s*grid-template-columns: minmax\(0, 1fr\);\s*\}/);
+    assert.match(css, /\n\.clipset--on \.clipset__item \{\s*grid-area: 2 \/ 1;\s*\}/);
+    assert.match(css, /\n\.clipset--on \.clipset__item--off \{\s*visibility: hidden;\s*\}/);
+  });
+
+  test("keeps every clip silent, looping and unfetched until it is played", () => {
+    const videos = [...html.matchAll(/<figure class="clip">\s*(<video\s[^>]*>)([\s\S]*?)<\/figure>/g)];
+    assert.equal(videos.length, 20);
+    // Every video is a clip, and each clip has one more: its copy for a browser with scripts off.
+    assert.equal(html.match(/<video[\s>]/g)?.length, 40);
+    assert.equal(html.match(/<noscript><video[\s>]/g)?.length, 20);
+    const size = (rel) => fs.statSync(path.join(out, ...rel.split("/"))).size;
+    let mp4 = 0;
+    const seen = new Set();
+    for (const [, video, all] of videos) {
+      const name = /\sdata-poster="video\/clip-([a-z-]+)\.webp"/.exec(video)?.[1];
+      assert.ok(name && !seen.has(name), `a clip of its own: ${video}`);
+      seen.add(name);
+      // With scripts off nothing turns data-poster into a poster, and a video with the browser's
+      // controls and no poster draws a grey box. The copy in <noscript>, which a browser reads
+      // only then, is the same clip with its poster; the page's no-script style swaps the two.
+      const copy = /<\/video>\s*<noscript>(<video\s[^>]*>)<source src="([^"]+)" type="video\/mp4"><source src="([^"]+)" type="video\/webm"><\/video><\/noscript>/.exec(all);
+      assert.ok(copy, `${name}: a no-script copy`);
+      assert.equal(copy[1], video.replace(` data-poster="video/clip-${name}.webp"`, ` poster="video/clip-${name}.webp"`).replace(/ data-seconds="[0-9.]+"/, ""), name);
+      assert.deepEqual([copy[2], copy[3]], [`video/clip-${name}.mp4`, `video/clip-${name}.webm`], name);
+      const rest = all.replace(/<noscript>[\s\S]*?<\/noscript>/, "");
       // The browser's controls serve without the script; site.js swaps them for the bar.
       for (const word of ["controls", "muted", "loop", "playsinline", 'preload="none"', 'width="1280"', 'height="708"']) {
-        assert.ok(video.includes(` ${word}`), `${id}: ${word}`);
+        assert.ok(video.includes(` ${word}`), `${name}: ${word}`);
       }
       // No clip starts from the markup: site.js starts the one in view, unless less motion is asked for.
-      assert.doesNotMatch(video, /\sautoplay\b/, id);
-      assert.match(video, /\saria-label="A clip of [^"]{40,}"/, id);
-      assert.equal(/\sposter="([^"]+)"/.exec(video)?.[1], `video/clip-${id}.webp`);
-      const sources = [...body.matchAll(/<source src="([^"]+)" type="([^"]+)">/g)].map((m) => [m[1], m[2]]);
+      assert.doesNotMatch(video, /\sautoplay\b/, name);
+      assert.match(video, /\saria-label="A clip of [^"]{40,}"/, name);
+      const sources = [...rest.matchAll(/<source src="([^"]+)" type="([^"]+)">/g)].map((m) => [m[1], m[2]]);
       assert.deepEqual(sources, [
-        [`video/clip-${id}.mp4`, "video/mp4"],
-        [`video/clip-${id}.webm`, "video/webm"],
+        [`video/clip-${name}.mp4`, "video/mp4"],
+        [`video/clip-${name}.webm`, "video/webm"],
       ]);
-      assert.doesNotMatch(body, /<track/, `${id}: nothing is said in a clip, so it has no captions`);
+      assert.doesNotMatch(rest, /<track/, `${name}: nothing is said in a clip, so it has no captions`);
       for (const [src] of sources) assert.ok(size(src) > 0 && size(src) < 1_200_000, src);
-      assert.ok(size(`video/clip-${id}.webp`) < 120_000, `${id}: the poster stays under 120 kB`);
-      mp4 += size(`video/clip-${id}.mp4`);
-      const bar = /<div class="clip__bar" hidden>([\s\S]*?)<\/div>/.exec(body)?.[1] ?? "";
-      assert.match(bar, /<button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip">/, id);
-      assert.match(bar, /<button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start">/, id);
+      assert.ok(size(`video/clip-${name}.webp`) < 120_000, `${name}: the poster stays under 120 kB`);
+      const seconds = mp4Seconds(path.join(out, "video", `clip-${name}.mp4`));
+      assert.ok(seconds >= 4 && seconds <= 10, `${name}: ${seconds} s`);
+      mp4 += size(`video/clip-${name}.mp4`);
+      const bar = /<div class="clip__bar" hidden>([\s\S]*?)<\/div>/.exec(rest)?.[1] ?? "";
+      assert.match(bar, /<button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip">/, name);
+      assert.match(bar, /<button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start">/, name);
     }
+    // The markup makes a browser with scripts on fetch nothing of a clip: outside <noscript> no
+    // video has a poster. Each names its first frame in data-poster, which site.js fetches when
+    // the clip is close to the window.
+    assert.doesNotMatch(html.replace(/<noscript>[\s\S]*?<\/noscript>/g, ""), /<video\s[^>]*\sposter="/);
+    assert.equal(html.match(/\sdata-poster="/g)?.length, 20);
+    const bare = /<noscript>\s*<style>([\s\S]*?)<\/style>\s*<\/noscript>/.exec(html.slice(0, html.indexOf("</head>")))?.[1] ?? "";
+    assert.deepEqual(bare.trim().split("\n"), [
+      ".clip > .clip__video { display: none; }",
+      ".clip > noscript > .clip__video { display: block; }",
+      ".panel__media img.panel__later { display: block; }",
+    ]);
     // A visitor who watches every clip fetches one format of each.
-    assert.ok(mp4 < 4_500_000, `the six clips together: ${mp4} bytes`);
+    assert.ok(mp4 < ALL_CLIPS_MP4, `the twenty clips together: ${mp4} bytes`);
     assert.match(html, /<p class="features__note">[^<]*design canvas[^<]*no sound[^<]*<\/p>/);
     assert.ok(!fs.existsSync(path.join(out, "video", "launch.mp4")), "the 45-second tour is gone");
   });
@@ -927,8 +1046,8 @@ describe("page", () => {
 
   test("describes each canvas picture in its alt text", () => {
     const imgs = [...template.matchAll(/<img \{\{image:(canvas-[a-z-]+\.png)\}\} alt="([^"]*)"/g)];
-    // Seven tabs, the Themes picture and the About dialog.
-    assert.equal(imgs.length, 9);
+    // The Tables tab, the Themes picture and the About dialog. Clips show the rest.
+    assert.equal(imgs.length, 3);
     for (const [, name, alt] of imgs) assert.ok(alt.length >= 40, name);
   });
 

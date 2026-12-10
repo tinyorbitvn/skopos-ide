@@ -218,25 +218,67 @@
     return phrases.length;
   }
 
+  // The clips initClips set up, by their video. The tabs and the clip sets use it to tell a clip
+  // that the part of the page it sits in is showing or not.
+  const clipOf = new WeakMap();
+  const clipIn = (el) => clipOf.get(el?.querySelector?.("video")) ?? null;
+
+  // Marks the one tab of a row that is picked; it alone takes the Tab key.
+  function markTabs(tabs, index) {
+    tabs.forEach((tab, i) => {
+      tab.setAttribute("aria-selected", i === index ? "true" : "false");
+      tab.setAttribute("tabindex", i === index ? "0" : "-1");
+    });
+  }
+
+  // A click or the arrow, Home and End keys pick a tab of a row: pick(index, withFocus).
+  function wireTabs(tabs, pick) {
+    tabs.forEach((tab, i) => {
+      tab.addEventListener("click", () => pick(i, false));
+      tab.addEventListener("keydown", (event) => {
+        const last = tabs.length - 1;
+        const to = { ArrowRight: i === last ? 0 : i + 1, ArrowLeft: i === 0 ? last : i - 1, Home: 0, End: last }[event.key];
+        if (to === undefined) return;
+        event.preventDefault();
+        pick(to, true);
+      });
+    });
+  }
+
   // Turns the panels of #window-tabs, which follow one another without the script, into tabs:
   // shows the tab row and one panel at a time. A click or the arrow, Home and End keys pick a
   // tab. Until the visitor picks one, and while the tabs are in view, the line under the
   // current tab fills (site.css) and its end moves to the next tab; the pointer or the focus
-  // on the tabs holds it, and less motion turns it off. Returns how many tabs it set up.
+  // on the tabs holds it, and less motion turns it off. A panel's clip plays from its start
+  // when its tab is picked and stops when another is: the line takes as long as the clip
+  // (data-seconds) and waits while the clip does not play. Call it after initClips.
+  // Returns how many tabs it set up.
   function initTabs(doc, win) {
     const root = doc.getElementById("window-tabs");
     const list = root?.querySelector('[role="tablist"]');
     const tabs = Array.from(root?.querySelectorAll('[role="tab"]') ?? []);
     const panels = tabs.map((tab) => doc.getElementById(tab.getAttribute("aria-controls")));
     if (!root || !list || tabs.length < 2 || panels.some((panel) => !panel)) return 0;
+    const videos = panels.map((panel) => panel.querySelector?.("video") ?? null);
+    const clips = videos.map((video) => clipOf.get(video) ?? null);
     let current = 0;
+    let auto = !reducedMotion(win) && typeof win?.IntersectionObserver === "function";
+    let inView = false;
+    // While the tabs advance by themselves in view, the next tab's first frame is fetched during
+    // this one, so the change shows a picture at once.
+    const prepareNext = () => {
+      if (auto && inView) clips[(current + 1) % tabs.length]?.prepare();
+    };
     const select = (index, focus) => {
       current = index;
-      tabs.forEach((tab, i) => {
-        tab.setAttribute("aria-selected", i === index ? "true" : "false");
-        tab.setAttribute("tabindex", i === index ? "0" : "-1");
-        setClass(panels[i], "panel--off", i !== index);
+      markTabs(tabs, index);
+      panels.forEach((panel, i) => {
+        setClass(panel, "panel--off", i !== index);
+        if (i !== index) clips[i]?.cover();
       });
+      clips[index]?.start();
+      prepareNext();
+      setClass(root, "tabs--wait", Boolean(clips[index]) && videos[index].paused);
       if (focus) tabs[index].focus();
       // On a narrow screen the row scrolls sideways: keep the current tab in it, without moving the page.
       if (typeof list.scrollTo === "function" && list.scrollWidth > list.clientWidth) {
@@ -247,31 +289,31 @@
     panels.forEach((panel, i) => {
       panel.setAttribute("role", "tabpanel");
       panel.setAttribute("aria-labelledby", tabs[i].getAttribute("id"));
+      if (!clips[i]) return;
+      const seconds = Number(videos[i].getAttribute("data-seconds"));
+      if (seconds > 0) tabs[i].style?.setProperty?.("--tab-time", `${seconds}s`);
+      videos[i].addEventListener("playing", () => {
+        if (i === current) root.classList.remove("tabs--wait");
+      });
+      for (const type of ["pause", "waiting"]) {
+        videos[i].addEventListener(type, () => {
+          if (i === current) root.classList.add("tabs--wait");
+        });
+      }
     });
     list.hidden = false;
     root.classList.add("tabs--on");
     select(0, false);
 
-    let auto = !reducedMotion(win) && typeof win?.IntersectionObserver === "function";
     let observer = null;
     const stop = () => {
       auto = false;
       root.classList.remove("tabs--auto");
       if (observer) observer.disconnect();
     };
-    tabs.forEach((tab, i) => {
-      tab.addEventListener("click", () => {
-        stop();
-        select(i, false);
-      });
-      tab.addEventListener("keydown", (event) => {
-        const last = tabs.length - 1;
-        const to = { ArrowRight: i === last ? 0 : i + 1, ArrowLeft: i === 0 ? last : i - 1, Home: 0, End: last }[event.key];
-        if (to === undefined) return;
-        event.preventDefault();
-        stop();
-        select(to, true);
-      });
+    wireTabs(tabs, (index, focus) => {
+      stop();
+      select(index, focus);
     });
     if (auto) {
       list.addEventListener("animationend", (event) => {
@@ -279,7 +321,11 @@
       });
       observer = new win.IntersectionObserver(
         (entries) => {
-          for (const entry of entries) setClass(root, "tabs--auto", auto && entry.isIntersecting);
+          for (const entry of entries) {
+            inView = entry.isIntersecting;
+            setClass(root, "tabs--auto", auto && inView);
+            prepareNext();
+          }
         },
         { threshold: 0.4 },
       );
@@ -288,16 +334,33 @@
     return tabs.length;
   }
 
+  // How far outside the window a clip's first frame is fetched: less than one screen ahead, so
+  // the picture is there when the clip scrolls into view.
+  const POSTER_AHEAD = "600px 0px";
+
   // Sets up each clip: a short silent video that loops. The bar under it takes over from the
   // browser's controls, with a button that pauses or plays the clip and one that starts it
   // again. A clip plays while at least half of it is in view and stops when it leaves; one the
   // visitor paused stays paused. When the visitor asked for less motion, or the browser cannot
-  // tell what is in view, a clip starts only from its Play button. Nothing is fetched until a
-  // clip first plays. Returns how many clips it set up.
+  // tell what is in view, a clip starts only from its Play button. A clip in a tab panel or a
+  // clip set plays only while that part shows (clipOf). A clip's first frame, named in
+  // data-poster, is fetched when the clip is close to the window, and its file when it first
+  // plays: opening the page fetches neither for a clip further down. Returns how many clips it
+  // set up.
   function initClips(doc, win) {
     const figures = Array.from(doc.querySelectorAll?.(".clip") ?? []);
     const starts = !reducedMotion(win);
     const inView = new Map();
+    const close = new Map();
+    const ahead =
+      typeof win?.IntersectionObserver === "function"
+        ? new win.IntersectionObserver(
+            (entries) => {
+              for (const entry of entries) if (entry.isIntersecting) close.get(entry.target)?.();
+            },
+            { rootMargin: POSTER_AHEAD },
+          )
+        : null;
     const observer =
       typeof win?.IntersectionObserver === "function"
         ? new win.IntersectionObserver(
@@ -320,6 +383,18 @@
       bar.hidden = false;
       // Set when the visitor pauses the clip: coming into view does not start it again.
       let held = false;
+      let visible = false;
+      // Set while the tab panel or the clip set item around the clip is not the one showing.
+      let covered = false;
+      // The first frame is fetched once the clip is close to the window and either shows or was
+      // asked for ahead of its turn. A browser that cannot tell what is close fetches the
+      // frames of the clips that show.
+      let near = !ahead;
+      let wanted = false;
+      const picture = () => {
+        const poster = video.getAttribute("data-poster");
+        if (poster && near && (wanted || !covered) && !video.getAttribute("poster")) video.setAttribute("poster", poster);
+      };
       // A browser that refuses to play leaves the clip paused, with the Play button showing.
       const play = () =>
         Promise.resolve()
@@ -343,10 +418,45 @@
         play();
       });
       show();
+      const update = () => {
+        if (!visible || covered) video.pause();
+        else if (starts && !held) play();
+      };
+      clipOf.set(video, {
+        // The part around the clip stopped showing.
+        cover: () => {
+          covered = true;
+          update();
+        },
+        // The part around the clip shows: the clip plays from its start once it is in view.
+        start: () => {
+          covered = false;
+          held = false;
+          picture();
+          video.currentTime = 0;
+          update();
+        },
+        // The part around the clip shows next: its first frame is fetched ahead of that.
+        prepare: () => {
+          wanted = true;
+          picture();
+        },
+      });
+      if (ahead) {
+        close.set(video, () => {
+          near = true;
+          ahead.unobserve(video);
+          picture();
+        });
+        ahead.observe(video);
+      } else {
+        // After the tabs and the clip sets, which run next, have covered the clips they hide.
+        Promise.resolve().then(picture);
+      }
       if (observer) {
-        inView.set(video, (visible) => {
-          if (!visible) video.pause();
-          else if (starts && !held) play();
+        inView.set(video, (seen) => {
+          visible = seen;
+          update();
         });
         observer.observe(video);
       }
@@ -354,12 +464,48 @@
     return count;
   }
 
-  global.SkoposSite = { detectOs, detectArch, pickDownload, init, initLightbox, initTurn, initTabs, initClips };
+  // Turns each .clipset, whose clips follow one another without the script, into a row of names
+  // over one clip: shows the row and the first clip, and a click or the arrow, Home and End keys
+  // pick another, which plays from its start. The clips share one cell (site.css), so a clip
+  // that is not picked keeps its box and the page below does not move. Call it after initClips.
+  // Returns how many sets it set up.
+  function initClipSets(doc) {
+    let count = 0;
+    for (const root of Array.from(doc.querySelectorAll?.(".clipset") ?? [])) {
+      const list = root.querySelector('[role="tablist"]');
+      const tabs = Array.from(root.querySelectorAll('[role="tab"]'));
+      const items = tabs.map((tab) => doc.getElementById(tab.getAttribute("aria-controls")));
+      if (!list || tabs.length < 2 || items.some((item) => !item)) continue;
+      const clips = items.map(clipIn);
+      const select = (index, focus) => {
+        markTabs(tabs, index);
+        items.forEach((item, i) => {
+          setClass(item, "clipset__item--off", i !== index);
+          if (i !== index) clips[i]?.cover();
+        });
+        clips[index]?.start();
+        if (focus) tabs[index].focus();
+      };
+      items.forEach((item, i) => {
+        item.setAttribute("role", "tabpanel");
+        item.setAttribute("aria-labelledby", tabs[i].getAttribute("id"));
+      });
+      list.hidden = false;
+      root.classList.add("clipset--on");
+      select(0, false);
+      wireTabs(tabs, select);
+      count += 1;
+    }
+    return count;
+  }
+
+  global.SkoposSite = { detectOs, detectArch, pickDownload, init, initLightbox, initTurn, initTabs, initClips, initClipSets };
   if (typeof document !== "undefined" && typeof navigator !== "undefined") {
     init(document, navigator);
     initLightbox(document);
     initTurn(document, global);
-    initTabs(document, global);
     initClips(document, global);
+    initClipSets(document);
+    initTabs(document, global);
   }
 })(globalThis);
