@@ -436,8 +436,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_staging_path_with_the_separator_is_refused() {
-        assert!(has_path_separator(Path::new("/home/a:b/staging/x.yaml")));
-        assert!(!has_path_separator(Path::new("/home/ab/staging/x.yaml")));
+        assert!(has_path_separator(Path::new("/data/a:b/staging/x.yaml")));
+        assert!(!has_path_separator(Path::new("/data/ab/staging/x.yaml")));
     }
     use serde_json::json;
 
