@@ -14,6 +14,7 @@ mod api;
 pub(crate) mod aws;
 pub(crate) mod azure;
 pub(crate) mod cli;
+pub(crate) mod gcp;
 pub(crate) mod import;
 pub(crate) mod imports;
 pub(crate) mod recognize;

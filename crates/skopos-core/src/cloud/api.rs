@@ -14,14 +14,15 @@ use super::aws::eks;
 use super::aws::portal::{self, Portal};
 use super::aws::{self, os_args};
 use super::azure;
-use super::cli::{capture, succeeded, QUICK_TIMEOUT};
+use super::cli::{capture, succeeded, Cli, QUICK_TIMEOUT};
+use super::gcp;
 use super::import::{self, Staged};
 use super::runs::{self, SignInCommand};
 use super::CloudRunEvent;
 use super::{
     validate, AwsAccount, AwsConfigView, AwsProfile, AwsProfileSave, AwsSsoSession,
     AzureSubscription, AzureSubscriptionRef, CloudProvider, CloudTestHooks, CloudTool,
-    CloudToolStatus, DiscoverRequest, Discovery, SignInStatus, SignInTarget,
+    CloudToolStatus, DiscoverRequest, Discovery, GcpConfiguration, SignInStatus, SignInTarget,
 };
 use super::{
     CloudCluster, CloudImport, ImportItem, ImportOutcome, PreparedCluster, PreparedCredential,
@@ -62,6 +63,22 @@ impl AppCore {
     /// The enabled subscriptions the Azure CLI is signed in to (spec §6.2).
     pub async fn cloud_azure_subscriptions(&self) -> CoreResult<Vec<AzureSubscription>> {
         azure::subscriptions(&self.cloud().cli).await
+    }
+
+    /// gcloud's configurations (spec §6.3).
+    pub async fn cloud_gcp_configurations(&self) -> CoreResult<Vec<GcpConfiguration>> {
+        gcp::configurations(&self.cloud().cli).await
+    }
+
+    /// Creates a gcloud configuration without activating it (plan deviation 40) and returns
+    /// the configurations as they now are.
+    pub async fn cloud_gcp_configuration_create(
+        &self,
+        name: String,
+    ) -> CoreResult<Vec<GcpConfiguration>> {
+        let cli = &self.cloud().cli;
+        gcp::create_configuration(cli, &name).await?;
+        gcp::configurations(cli).await
     }
 
     /// The clusters the request can see in its locations (spec §6.1.6, §6.2).
@@ -240,14 +257,15 @@ impl AppCore {
     }
 
     /// Whether the target is signed in. AWS: the cache holds a token good for 5 more minutes
-    /// (spec §6.1.3). Azure: `az account show` succeeds (spec §6.2).
+    /// (spec §6.1.3). Azure: `az account show` succeeds (spec §6.2). Google Cloud: `gcloud auth list` marks an account active (plan deviation 42).
     pub async fn cloud_sign_in_status(&self, target: SignInTarget) -> CoreResult<SignInStatus> {
-        if let SignInTarget::Gcp { .. } = target {
-            return Err(IpcError::new(ErrorCode::Unsupported, GCP_LATER));
-        }
-        if let SignInTarget::Azure {} = target {
-            return azure::status(&self.cloud().cli).await;
-        }
+        let target = match target {
+            SignInTarget::Azure {} => return azure::status(&self.cloud().cli).await,
+            SignInTarget::Gcp { configuration } => {
+                return gcp::status(&self.cloud().cli, &configuration).await
+            }
+            aws => aws,
+        };
         let view = self.cloud_aws_config().await?;
         let key = cache::cache_key(&aws::session_key(&view, &target)?);
         let dir = self.cloud().cli.aws_cache_dir();
@@ -331,31 +349,44 @@ impl AppCore {
     }
 
     /// Starts the wizard's sign-in in window `owner`: `aws sso login` for an AWS session or
-    /// profile, `az login` for Azure.
+    /// profile, `az login` for Azure, `gcloud auth login` for a gcloud configuration.
     pub async fn cloud_sign_in(
         &self,
         target: SignInTarget,
         owner: String,
         events: mpsc::Sender<CloudRunEvent>,
     ) -> CoreResult<String> {
-        if let SignInTarget::Gcp { .. } = target {
-            return Err(IpcError::new(ErrorCode::Unsupported, GCP_LATER));
-        }
         let cli = &self.cloud().cli;
-        let command = match aws_login_flag(&target) {
-            None => azure::sign_in_command(cli)?,
-            Some((flag, name)) => {
-                let view = self.cloud_aws_config().await?;
-                aws::session_key(&view, &target)?;
-                SignInCommand {
-                    program: cli.require(CloudTool::Aws)?,
-                    args: os_args(&["sso", "login", flag, &name]),
-                    env: cli.aws_env(),
-                    tool: "aws sso login".to_owned(),
-                }
+        let command = match &target {
+            SignInTarget::AwsSession { name } => {
+                self.aws_sign_in_command(&target, "--sso-session", name)
+                    .await?
             }
+            SignInTarget::AwsProfile { name } => {
+                self.aws_sign_in_command(&target, "--profile", name).await?
+            }
+            SignInTarget::Azure {} => azure::sign_in_command(cli)?,
+            SignInTarget::Gcp { configuration } => gcp::sign_in_command(cli, configuration).await?,
         };
         self.cloud_run_spawn(&owner, command, events, AfterRun::Check(target))
+    }
+
+    /// `aws sso login` for a session or profile the AWS config file has.
+    async fn aws_sign_in_command(
+        &self,
+        target: &SignInTarget,
+        flag: &str,
+        name: &str,
+    ) -> CoreResult<SignInCommand> {
+        let view = self.cloud_aws_config().await?;
+        aws::session_key(&view, target)?;
+        let cli = &self.cloud().cli;
+        Ok(SignInCommand {
+            program: cli.require(CloudTool::Aws)?,
+            args: os_args(&["sso", "login", flag, name]),
+            env: cli.aws_env(),
+            tool: "aws sso login".to_owned(),
+        })
     }
 
     /// What Sign in again would run for cluster `id`, or `None` when its kubeconfig uses no
@@ -478,7 +509,7 @@ impl AppCore {
     async fn cloud_after_run(&self, after: AfterRun) -> CloudRunEvent {
         match after {
             AfterRun::Check(target) => {
-                let azure = matches!(target, SignInTarget::Azure {});
+                let signed_out = still_signed_out(&self.cloud().cli, &target);
                 match self.cloud_sign_in_status(target).await {
                     Ok(status) if status.signed_in => CloudRunEvent::Finished {
                         ok: true,
@@ -486,15 +517,7 @@ impl AppCore {
                     },
                     Ok(_) => CloudRunEvent::Finished {
                         ok: false,
-                        message: Some(if azure {
-                            "az login finished, but az account show still finds no sign-in."
-                                .to_owned()
-                        } else {
-                            format!(
-                                "aws sso login finished, but no sign-in was found in {}.",
-                                self.cloud().cli.aws_cache_dir().display()
-                            )
-                        }),
+                        message: Some(signed_out),
                     },
                     Err(error) => CloudRunEvent::Finished {
                         ok: false,
@@ -846,11 +869,19 @@ fn refused(item: &ImportItem, message: String) -> ImportOutcome {
     }
 }
 
-/// `aws sso login`'s flag and name for an AWS target; `None` for the others.
-fn aws_login_flag(target: &SignInTarget) -> Option<(&'static str, String)> {
+/// What a sign-in that ended well but left no sign-in says, per target (phase 2 ledger T3).
+fn still_signed_out(cli: &Cli, target: &SignInTarget) -> String {
     match target {
-        SignInTarget::AwsSession { name } => Some(("--sso-session", name.clone())),
-        SignInTarget::AwsProfile { name } => Some(("--profile", name.clone())),
-        SignInTarget::Azure {} | SignInTarget::Gcp { .. } => None,
+        SignInTarget::AwsSession { .. } | SignInTarget::AwsProfile { .. } => format!(
+            "aws sso login finished, but no sign-in was found in {}.",
+            cli.aws_cache_dir().display()
+        ),
+        SignInTarget::Azure {} => {
+            "az login finished, but az account show still finds no sign-in.".to_owned()
+        }
+        SignInTarget::Gcp { configuration } => format!(
+            "gcloud auth login finished, but gcloud auth list shows no active account for the \
+             configuration {configuration}."
+        ),
     }
 }

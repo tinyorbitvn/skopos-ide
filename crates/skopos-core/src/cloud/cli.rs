@@ -19,6 +19,9 @@ const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long a quick command such as `aws configure set` may take.
 pub(crate) const QUICK_TIMEOUT: Duration = Duration::from_secs(20);
 const CAPTURE_LIMIT: usize = 1024 * 1024;
+/// The most stdout a gcloud listing may print (plan deviation 51): a configuration list is
+/// about 35 KB per configuration (facts §2).
+pub(crate) const LISTING_LIMIT: usize = 8 * 1024 * 1024;
 /// The longest tool message an error carries (spec §10.1).
 pub(crate) const MESSAGE_LIMIT: usize = 4096;
 /// `sso-session` sections arrived in AWS CLI 2.9.0.
@@ -26,6 +29,10 @@ const AWS_MINIMUM: (u64, u64, u64) = (2, 9, 0);
 
 static AWS_VERSION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"aws-cli/(\d+)\.(\d+)\.(\d+)").expect("a valid pattern"));
+
+/// A `v<major>.<minor>…` token, as the plugin's `--version` likely prints (open question 5).
+static PLUGIN_VERSION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\bv\d+\.\d+[0-9A-Za-z.+-]*").expect("a valid pattern"));
 
 /// Where tests put the fake CLIs, the fake portal, the AWS config, and the Azure CLI's and
 /// gcloud's config folders. The app sets them only in e2e builds.
@@ -125,6 +132,24 @@ impl Cli {
             .collect()
     }
 
+    /// The config folder of every `gcloud` run core starts: the hook's in tests, else nothing,
+    /// so gcloud keeps its own (`CLOUDSDK_CONFIG` or its default; plan deviation 43).
+    pub(crate) fn gcloud_folder_env(&self) -> Vec<(OsString, OsString)> {
+        self.hooks()
+            .gcloud_config_dir
+            .map(|dir| (OsString::from("CLOUDSDK_CONFIG"), dir.into_os_string()))
+            .into_iter()
+            .collect()
+    }
+
+    /// The environment of every `gcloud` run but the sign-in: the folder, and no prompts (plan
+    /// deviation 41).
+    pub(crate) fn gcloud_env(&self) -> Vec<(OsString, OsString)> {
+        let mut env = self.gcloud_folder_env();
+        env.push(("CLOUDSDK_CORE_DISABLE_PROMPTS".into(), "1".into()));
+        env
+    }
+
     pub(crate) async fn status(&self, tool: CloudTool) -> CloudToolStatus {
         let mut status = CloudToolStatus {
             tool,
@@ -138,13 +163,18 @@ impl Cli {
             return status;
         };
         status.path = Some(path.display().to_string());
-        // Spec §5.1: `az version` answers in JSON (facts §5); the others take `--version`.
+        // Spec §5.1: `az version` and `gcloud version` answer in JSON; the others take `--version`.
         let (probe, args, env): (&str, Vec<OsString>, _) = match tool {
             CloudTool::Aws => ("--version", vec!["--version".into()], self.aws_env()),
             CloudTool::Az => (
                 "version",
                 vec!["version".into(), "--output".into(), "json".into()],
                 self.azure_env(),
+            ),
+            CloudTool::Gcloud => (
+                "version",
+                vec!["version".into(), "--format=json".into()],
+                self.gcloud_env(),
             ),
             _ => ("--version", vec!["--version".into()], Vec::new()),
         };
@@ -175,11 +205,12 @@ impl Cli {
 fn check_version(tool: CloudTool, text: &str) -> (Option<String>, Option<String>) {
     match tool {
         CloudTool::Aws => aws_version(text),
-        // No minimum for these (plan deviation 28): an answer the wizard cannot read shows no
-        // version and blocks nothing.
-        CloudTool::Az => (az_version(text), None),
+        // No minimum for these (plan deviations 28 and 46): an answer the wizard cannot read
+        // shows no version and blocks nothing.
+        CloudTool::Az => (json_version(text, "azure-cli"), None),
+        CloudTool::Gcloud => (json_version(text, "Google Cloud SDK"), None),
         CloudTool::Kubelogin => (kubelogin_version(text).or_else(|| first_line(text)), None),
-        _ => (first_line(text), None),
+        CloudTool::GkeGcloudAuthPlugin => (plugin_version(text).or_else(|| first_line(text)), None),
     }
 }
 
@@ -190,14 +221,23 @@ fn first_line(text: &str) -> Option<String> {
         .map(|line| cap(&sanitize_text(line), 80))
 }
 
-/// `azure-cli` from the JSON `az version` prints (facts §5).
-fn az_version(text: &str) -> Option<String> {
+/// `key` of the first JSON value a probe printed: `azure-cli` from `az version` (phase 2 facts
+/// §5), `Google Cloud SDK` from `gcloud version --format=json` (facts §1).
+fn json_version(text: &str, key: &str) -> Option<String> {
     let answer = serde_json::Deserializer::from_str(text)
         .into_iter::<serde_json::Value>()
         .next()?
         .ok()?;
-    let version = answer.get("azure-cli")?.as_str()?.trim();
+    let version = answer.get(key)?.as_str()?.trim();
     (!version.is_empty()).then(|| cap(&sanitize_text(version), 80))
+}
+
+/// The plugin's version token; its output format is inferred (open question 5), so the caller
+/// falls back to the first line.
+fn plugin_version(text: &str) -> Option<String> {
+    PLUGIN_VERSION
+        .find(text)
+        .map(|found| cap(&sanitize_text(found.as_str()), 80))
 }
 
 /// The tag of kubelogin's `git hash: <tag>/<sha>` line. The shape is inferred from kubelogin's
@@ -252,6 +292,19 @@ pub(crate) async fn capture(
     timeout: Duration,
     cancel: CancellationToken,
 ) -> CoreResult<ProcessOutput> {
+    capture_with_limit(program, args, env, timeout, cancel, CAPTURE_LIMIT).await
+}
+
+/// `capture`, keeping up to `stdout_limit` bytes of stdout (plan deviation 51). The output says
+/// when it was cut (`stdout_truncated`).
+pub(crate) async fn capture_with_limit(
+    program: &Path,
+    args: Vec<OsString>,
+    env: Vec<(OsString, OsString)>,
+    timeout: Duration,
+    cancel: CancellationToken,
+    stdout_limit: usize,
+) -> CoreResult<ProcessOutput> {
     let name = program
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -262,7 +315,7 @@ pub(crate) async fn capture(
     let output = crate::process::run(
         spec,
         Output::Capture {
-            stdout_limit: CAPTURE_LIMIT,
+            stdout_limit,
             stderr_limit: CAPTURE_LIMIT,
         },
         cancel,
@@ -357,10 +410,51 @@ mod tests {
             problem.as_deref(),
             Some("aws --version did not print an AWS CLI version.")
         );
-        let (version, problem) =
-            check_version(CloudTool::Gcloud, "\nGoogle Cloud SDK 589.0.0\nbq 2.1\n");
-        assert_eq!(version.as_deref(), Some("Google Cloud SDK 589.0.0"));
-        assert_eq!(problem, None);
+    }
+
+    #[test]
+    fn gcloud_versions() {
+        let gcloud = "{\"Google Cloud SDK\": \"589.0.0\", \"bq\": \"2.1.40\", \"core\": \"2026.10.09\"}\n\nWARNING: an update is available\n";
+        assert_eq!(
+            check_version(CloudTool::Gcloud, gcloud),
+            (Some("589.0.0".to_owned()), None)
+        );
+        // No minimum (plan deviation 46): an answer the wizard cannot read blocks nothing.
+        assert_eq!(
+            check_version(CloudTool::Gcloud, "Google Cloud SDK 589.0.0\n"),
+            (None, None)
+        );
+        assert_eq!(
+            check_version(CloudTool::GkeGcloudAuthPlugin, "Kubernetes v0.5.10-gke.1\n"),
+            (Some("v0.5.10-gke.1".to_owned()), None)
+        );
+        assert_eq!(
+            check_version(CloudTool::GkeGcloudAuthPlugin, "plugin dev build\n"),
+            (Some("plugin dev build".to_owned()), None)
+        );
+    }
+
+    #[test]
+    fn gcloud_env_sets_the_hooked_folder_and_prompts_off() {
+        let home = tempfile::tempdir().unwrap();
+        let cli = Cli::new(home.path());
+        assert!(cli.gcloud_folder_env().is_empty());
+        assert_eq!(
+            cli.gcloud_env(),
+            vec![("CLOUDSDK_CORE_DISABLE_PROMPTS".into(), "1".into())]
+        );
+        let dir = home.path().join("gcloud");
+        cli.set_hooks(CloudTestHooks {
+            gcloud_config_dir: Some(dir.clone()),
+            ..CloudTestHooks::default()
+        });
+        assert_eq!(
+            cli.gcloud_folder_env(),
+            vec![("CLOUDSDK_CONFIG".into(), dir.clone().into_os_string())]
+        );
+        assert!(cli
+            .gcloud_env()
+            .contains(&("CLOUDSDK_CONFIG".into(), dir.into_os_string())));
     }
 
     fn output(code: i32, stdout: &str, stderr: &str) -> ProcessOutput {
