@@ -3,7 +3,9 @@
 #![allow(dead_code)]
 
 use std::ffi::OsString;
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use skopos_core::app_core::AppCore;
@@ -73,6 +75,34 @@ impl FakeCloud {
 
 pub fn paths_in(root: &Path) -> AppPaths {
     AppPaths::under(&root.join("app"), &root.join("home"))
+}
+
+/// Polls `check` every 20 ms until it holds; fails after 15 s.
+pub async fn wait_until<F, Fut>(what: &str, mut check: F)
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = bool>,
+{
+    let started = Instant::now();
+    while !check().await {
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Where core keeps the windows' prepared kubeconfigs.
+pub fn staging(root: &TempDir) -> PathBuf {
+    root.path().join("app").join("data").join("cloud-staging")
+}
+
+/// How many entries `dir` holds; 0 when it is missing.
+pub fn entries(dir: &Path) -> usize {
+    std::fs::read_dir(dir)
+        .map(|items| items.count())
+        .unwrap_or(0)
 }
 
 /// A core whose cloud CLIs are `fake`'s, whose AWS config is `<root>/home/.aws/config`, and

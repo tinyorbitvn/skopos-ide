@@ -15,6 +15,16 @@ fn run(fake: &FakeCloud, tool: &str, args: &[&str], env: &[(&str, &str)]) -> std
     for (name, value) in env {
         command.env(name, value);
     }
+    // Another test thread may be forking while this one's fake is still being copied, which
+    // leaves the new file open for writing for a moment: retry that one error.
+    for _ in 0..50 {
+        match command.output() {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            result => return result.unwrap(),
+        }
+    }
     command.output().unwrap()
 }
 
@@ -88,7 +98,7 @@ fn writes_a_kubeconfig_that_names_itself() {
 }
 
 #[test]
-fn if_file_and_unless_file_pick_the_rule() {
+fn if_file_picks_the_rule() {
     let fake = FakeCloud::new(&["aws"]);
     let marker = fake.dir().join("signed-in");
     fake.script(json!([
@@ -105,6 +115,89 @@ fn if_file_and_unless_file_pick_the_rule() {
         .success());
     let out = run(&fake, "aws", &["eks", "get-token"], &[]);
     assert_eq!(String::from_utf8_lossy(&out.stdout), "token\n");
+}
+
+#[test]
+fn unless_file_skips_the_rule_once_the_file_exists() {
+    let fake = FakeCloud::new(&["az"]);
+    let marker = fake.dir().join("signed-in");
+    fake.script(json!([
+        { "tool": "az", "args": ["account", "show"], "unlessFile": marker,
+          "stderr": "Please run 'az login' to setup account.\n", "exit": 1 },
+        { "tool": "az", "args": ["account", "show"], "stdout": "{}\n" }
+    ]));
+    assert_eq!(
+        run(&fake, "az", &["account", "show"], &[]).status.code(),
+        Some(1)
+    );
+    std::fs::write(&marker, "").unwrap();
+    let out = run(&fake, "az", &["account", "show"], &[]);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "{}\n");
+}
+
+#[test]
+fn logs_the_azure_variables() {
+    let fake = FakeCloud::new(&["az"]);
+    fake.script(json!([{ "tool": "az", "args": ["login"] }]));
+    let dir = fake.dir().join("azure");
+    let out = run(
+        &fake,
+        "az",
+        &["login"],
+        &[
+            ("AZURE_CONFIG_DIR", dir.to_str().unwrap()),
+            ("AZURE_CORE_LOGIN_EXPERIENCE_V2", "off"),
+        ],
+    );
+    assert!(out.status.success());
+    let calls = fake.calls();
+    assert_eq!(calls[0]["env"]["AZURE_CONFIG_DIR"], dir.to_str().unwrap());
+    assert_eq!(calls[0]["env"]["AZURE_CORE_LOGIN_EXPERIENCE_V2"], "off");
+}
+
+/// How the tests play `kubelogin convert-kubeconfig`: the rule rewrites the whole file.
+#[test]
+fn a_kubeconfig_rule_rewrites_the_file_after_kubeconfig() {
+    let fake = FakeCloud::new(&["kubelogin"]);
+    fake.script(json!([{
+        "tool": "kubelogin",
+        "args": ["convert-kubeconfig"],
+        "kubeconfig": "users:\n- user:\n    exec:\n      command: '{{self}}'\n      args: [get-token, --login, azurecli]\n"
+    }]));
+    let target = fake.dir().join("staged").join("kubeconfig");
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::write(
+        &target,
+        "users:\n- user:\n    exec:\n      command: kubelogin\n      args: [get-token, --login, devicecode]\n",
+    )
+    .unwrap();
+    let out = run(
+        &fake,
+        "kubelogin",
+        &[
+            "convert-kubeconfig",
+            "-l",
+            "azurecli",
+            "--kubeconfig",
+            target.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = std::fs::read_to_string(&target).unwrap();
+    assert!(
+        text.contains("azurecli") && !text.contains("devicecode"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("command: '{}'", fake.path("kubelogin").display())),
+        "{text}"
+    );
 }
 
 #[test]

@@ -37,10 +37,11 @@ struct WriteFile {
     content: String,
 }
 
-const LOGGED_ENV: [&str; 6] = [
+const LOGGED_ENV: [&str; 7] = [
     "AWS_PROFILE",
     "AWS_CONFIG_FILE",
     "AZURE_CONFIG_DIR",
+    "AZURE_CORE_LOGIN_EXPERIENCE_V2",
     "CLOUDSDK_ACTIVE_CONFIG_NAME",
     "CLOUDSDK_CONFIG",
     "KUBECONFIG",

@@ -4,10 +4,8 @@
 #[path = "support/cloud.rs"]
 mod cloud_support;
 
-use std::future::Future;
-use std::time::{Duration, Instant};
-
 use cloud_support::until_finished;
+use cloud_support::{entries, staging, wait_until};
 use cloud_support::{fake_portal, start_core, write_token, FakeCloud};
 use serde_json::json;
 use skopos_core::cloud::CloudRunEvent;
@@ -503,21 +501,6 @@ async fn invalid_names_from_the_cli_never_reach_a_command() {
     }
 }
 
-async fn wait_until<F, Fut>(what: &str, mut check: F)
-where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = bool>,
-{
-    let started = Instant::now();
-    while !check().await {
-        assert!(
-            started.elapsed() < Duration::from_secs(15),
-            "timed out waiting for {what}"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-}
-
 /// `aws eks update-kubeconfig` writing a kubeconfig for `server` whose exec command is the
 /// fake itself, and `aws eks get-token` printing a credential.
 fn eks_rules(server: &str, command: &str) -> serde_json::Value {
@@ -547,16 +530,6 @@ fn web(context_name: &str) -> CloudCluster {
         context_name: context_name.into(),
         already_added: false,
     }
-}
-
-fn staging(root: &tempfile::TempDir) -> std::path::PathBuf {
-    root.path().join("app").join("data").join("cloud-staging")
-}
-
-fn entries(dir: &std::path::Path) -> usize {
-    std::fs::read_dir(dir)
-        .map(|items| items.count())
-        .unwrap_or(0)
 }
 
 #[tokio::test]
