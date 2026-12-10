@@ -342,15 +342,18 @@ The project site at https://skopos-ide.app/ is built from `site/` by
 - The landing page's clips are rendered videos in `site/video/`: for each clip `clip-<name>.mp4`
   (H.264), `clip-<name>.webm` (VP9) and `clip-<name>.webp`, its first frame. There are twenty: one
   in six of the window's tabs (`clip-view-*`), four of the cloud account wizard (`clip-cloud-*`),
-  and one to three beside each other feature. A clip is four to ten seconds of stills from the
-  design canvas's app board with a drawn cursor and zooms, has no sound and fades back to its first
-  frame, so it loops. It leaves out some steps of a flow to stay short. `site.js` plays the clip in
-  view, one at a time in the tabs and in a feature's set of clips. No video has a `poster` in the
-  markup. Each names its first frame in `data-poster`, which `site.js` fetches when the clip is
-  within 600 px of the window and shows (the tabs also fetch the next tab's while they advance), and
-  a clip's file is fetched when it first plays. So opening the page fetches no clip, and at most the
-  first frame of the window's first tab, when that is just below the hero. With scripts off nothing
-  does that, and a video with the browser's controls and no poster draws a grey box, so each clip is
+  and one to three in each other feature. The page shows a clip at the full width of its column:
+  1120 px in a wide window, where a 13 px line of the app's text is 10 px tall with the camera on
+  the whole app window, and about a third of that on a phone. So a clip's camera frames the part of
+  the app a step is about, not the window. A clip is four to ten seconds of stills from the design
+  canvas's app board with a drawn cursor and zooms, has no sound and fades back to its first frame,
+  so it loops. It leaves out some steps of a flow to stay short. `site.js` plays the clip in view,
+  one at a time in the tabs and in a feature's set of clips. No video has a `poster` in the markup.
+  Each names its first frame in `data-poster`, which `site.js` fetches when the clip is within 600
+  px of the window and shows (the tabs also fetch the next tab's while they advance), and a clip's
+  file is fetched when it first plays. So opening the page fetches no clip, and at most the first
+  frame of the window's first tab, when that is just below the hero. With scripts off nothing does
+  that, and a video with the browser's controls and no poster draws a grey box, so each clip is
   followed by a copy of its video with the `poster`, inside `<noscript>`, and a `<noscript>` style
   in the page's head shows the copy in its place. The one picture among the tabs (`panel__later`)
   waits for its tab the same way, and that style draws it too. A tab's `data-seconds` is its clip's

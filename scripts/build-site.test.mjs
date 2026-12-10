@@ -808,7 +808,15 @@ describe("page", () => {
     // With the tabs on, every picture has one frame, so a tab change moves nothing below it.
     assert.match(css, /\n\.tabs--on \.tabs__panels \{\s*display: grid;\s*\}/);
     assert.match(css, /\n\.tabs--on \.panel \{\s*grid-area: 1 \/ 1;/);
-    assert.match(css, /\n\.tabs--on \.panel__media \{\s*aspect-ratio: 1261 \/ 773;\s*\}/);
+    // The picture's frame has a clip's shape and the room of a clip's bar under it.
+    assert.match(css, /\n\.tabs--on \.panel__media \{\s*aspect-ratio: 1280 \/ 708;\s*margin-bottom: 50px;\s*\}/);
+    assert.match(css, /\n\.clip__bar \{\s*display: flex;\s*gap: 6px;\s*margin-top: 14px;\s*\}/);
+    assert.match(css, /\n\.clip__button \{[^}]*\bheight: 36px;/);
+    // A panel is one column: its clip or picture first, at the width of the page, then its
+    // text, which comes first in the markup. Under 980 px the text is first again.
+    assert.match(css, /\n\.panel \{\s*display: grid;\s*grid-template-columns: minmax\(0, 1fr\);\s*align-content: start;\s*gap: 32px;/);
+    assert.match(css, /\n\.panel > \.clip,\s*\.panel > \.panel__media \{\s*order: -1;\s*\}/);
+    assert.match(css, /@media \(max-width: 980px\) \{[\s\S]*?\n  \.panel > \.clip,\s*\.panel > \.panel__media \{\s*order: 0;\s*\}/);
     // A lazy picture that is not drawn is not fetched: the picture of a tab that does not show
     // first is drawn once its tab shows, or by the page's no-script style.
     assert.match(css, /\n\.panel__media img\.panel__later \{\s*display: none;\s*\}/);
@@ -846,16 +854,22 @@ describe("page", () => {
     assert.match(css, /\n\.hero__turn \{\s*min-height: 2\.26em;\s*padding-bottom: 0\.14em;\s*margin-bottom: -0\.14em;/);
   });
 
-  test("shows a clip or a set of clips beside each feature", () => {
-    const features = [...html.matchAll(/<section class="feature( feature--flip)?" aria-labelledby="feature-([a-z]+)-title">([\s\S]*?)<\/section>/g)];
+  test("shows a clip or a set of clips over each feature's three points", () => {
+    const features = [...html.matchAll(/<section class="feature" aria-labelledby="feature-([a-z]+)-title">([\s\S]*?)<\/section>/g)].map((m) => [m[0], undefined, m[1], m[2]]);
     assert.deepEqual(
       features.map((m) => m[2]),
       ["catalog", "cloud", "resources", "map", "apps", "network", "agents"],
     );
-    // Every other feature is flipped: the clip on the right.
-    assert.deepEqual(
-      features.map((m) => Boolean(m[1])),
-      [false, true, false, true, false, true, false],
+    // The clip takes the width of the page, so the app in it is large enough to read, and the
+    // points sit in a row under it; under 980 px they are one column again. No feature is flipped.
+    assert.doesNotMatch(html + css, /feature--flip/);
+    assert.match(css, /\n\.feature__body \{\s*margin-top: 48px;\s*display: grid;\s*grid-template-columns: minmax\(0, 1fr\);\s*gap: 40px;\s*\}/);
+    assert.match(css, /\n\.points \{[^}]*grid-template-columns: repeat\(3, minmax\(0, 1fr\)\);/);
+    assert.match(css, /@media \(max-width: 980px\) \{\s*\.hero__grid,\s*\.panel__text,\s*\.points \{\s*grid-template-columns: minmax\(0, 1fr\);\s*\}/);
+    // A clip is never taller than the window.
+    assert.match(
+      css,
+      /\n\.feature__body > \.clip,\s*\.feature__body > \.clipset,\s*\.panel > \.clip,\s*\.panel > \.panel__media \{\s*width: 100%;\s*max-width: max\(480px, calc\(\(100vh - 180px\) \* 1280 \/ 708\)\);\s*margin-inline: auto;\s*\}/,
     );
     // A feature with several clips shows them as a set: a row of names that site.js turns into
     // tabs, then one item per clip, each with a line that says what it shows.
