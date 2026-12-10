@@ -153,9 +153,12 @@ export const SHOTS = [
     clip: `[$("section.sh-pane"), 12, 0, $("section.sh-pane").offsetWidth, 374]`,
   },
   {
+    // The Tables tab shows this one at the full width of the page, in the frame of a clip
+    // (1280 × 708): the pane at its whole width, and more pixels than the cards get.
     name: "canvas-pods",
     steps: `await openPods();`,
-    clip: `[$("section.sh-pane"), 12, 0, 640, 600]`,
+    clip: `[$("section.sh-pane"), 0, 0, $("section.sh-pane").offsetWidth, Math.round(($("section.sh-pane").offsetWidth * 708) / 1280)]`,
+    scale: 1.5,
   },
   {
     name: "canvas-ai",

@@ -16,6 +16,10 @@ release notes (see `docs/releasing.md`).
   on a phone. Opening it fetches no clip, and a clip's first frame only when the clip is close to the window; the
   clip itself is fetched when it plays. The hero's picture has a smaller copy for phones, and the picture of a tab
   that does not show waits for its tab.
+- **Project site:** the landing page shows its clips larger. A clip takes the full width of the page, with a
+  feature's three points in a row under it and a tab's text under its clip, so a line of the app's text in a clip
+  is 10 to 18 px tall on a desktop where it was 6 to 8. The clips of the cloud account wizard stay on the wizard's
+  dialog. In a short window a clip is narrower, so the whole clip shows at once. Phones show the page as before.
 
 ## [0.20.0] - 2026-12-10
 

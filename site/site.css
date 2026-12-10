@@ -642,12 +642,19 @@ a:hover {
   }
 }
 
+/* A tab's panel: its clip or picture at the full width of the page, so the app in it is large
+   enough to read, then its text in two columns. In the markup the text comes first. */
 .panel {
   display: grid;
-  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
-  align-items: center;
-  gap: 56px;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 32px;
   padding-block: 40px;
+}
+
+.panel > .clip,
+.panel > .panel__media {
+  order: -1;
 }
 
 .panel + .panel {
@@ -673,9 +680,22 @@ a:hover {
 }
 
 .panel__text {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  align-items: start;
+  gap: 14px 56px;
+}
+
+.panel__text > * {
+  grid-column: 1;
+  justify-self: start;
+}
+
+.panel__text > .ticks {
+  grid-column: 2;
+  grid-row: 1 / span 3;
+  align-self: center;
+  justify-self: stretch;
 }
 
 .panel__text code {
@@ -781,10 +801,12 @@ a:hover {
   height: auto;
 }
 
-/* One frame for every tab's picture, in the shape of the widest ones; a taller picture shows
-   its top. The lightbox shows it whole. */
+/* The frame of a tab's picture has the shape of a clip and leaves the room of a clip's bar
+   (14 px and a 36 px button) under it, so every tab's text starts at the same height. A
+   taller picture shows its top; the lightbox shows it whole. */
 .tabs--on .panel__media {
-  aspect-ratio: 1261 / 773;
+  aspect-ratio: 1280 / 708;
+  margin-bottom: 50px;
 }
 
 .tabs--on .panel__media img {
@@ -804,7 +826,8 @@ a:hover {
   display: block;
 }
 
-/* Features: a heading, then a clip of the app beside three points. Every other one is flipped. */
+/* Features: a heading, then a clip of the app at the full width of the page and three points
+   in a row under it. */
 
 .features {
   display: grid;
@@ -825,17 +848,19 @@ a:hover {
 .feature__body {
   margin-top: 48px;
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
-  align-items: center;
-  gap: 56px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 40px;
 }
 
-.feature--flip .feature__body {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
-}
-
-.feature--flip .clip {
-  order: 2;
+/* A clip is never taller than the window: in a short one it is narrower and sits in the
+   middle, so the whole clip shows at once under the menu bar. */
+.feature__body > .clip,
+.feature__body > .clipset,
+.panel > .clip,
+.panel > .panel__media {
+  width: 100%;
+  max-width: max(480px, calc((100vh - 180px) * 1280 / 708));
+  margin-inline: auto;
 }
 
 .features__note {
@@ -938,10 +963,6 @@ a:hover {
   visibility: hidden;
 }
 
-.feature--flip .clipset {
-  order: 2;
-}
-
 .clip__button {
   display: inline-flex;
   align-items: center;
@@ -981,9 +1002,14 @@ a:hover {
 .points {
   list-style: none;
   margin: 0;
-  padding: 0 0 0 28px;
+  padding: 0;
   display: grid;
-  gap: 28px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 28px 40px;
+}
+
+.point {
+  padding-left: 24px;
   border-left: 1px solid var(--border-subtle);
 }
 
@@ -1641,10 +1667,29 @@ html:has(.lightbox[open]) {
 /* One column: the hero's picture, each tab's picture and each clip take the full width, under their text. */
 @media (max-width: 980px) {
   .hero__grid,
-  .panel,
-  .feature__body,
-  .feature--flip .feature__body {
+  .panel__text,
+  .points {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .panel > .clip,
+  .panel > .panel__media {
+    order: 0;
+  }
+
+  .panel__text > .ticks {
+    grid-column: 1;
+    grid-row: auto;
+  }
+
+  .points {
+    padding-left: 28px;
+    border-left: 1px solid var(--border-subtle);
+  }
+
+  .point {
+    padding-left: 0;
+    border-left: 0;
   }
 
   .hero__grid {
@@ -1667,14 +1712,8 @@ html:has(.lightbox[open]) {
     width: 100%;
   }
 
-  .panel,
   .feature__body {
     gap: 32px;
-  }
-
-  .feature--flip .clip,
-  .feature--flip .clipset {
-    order: 0;
   }
 
   .features {
