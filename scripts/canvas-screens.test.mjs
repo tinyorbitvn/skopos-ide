@@ -168,7 +168,12 @@ describe("SHOTS", () => {
         "canvas-logs",
         "canvas-map",
         "canvas-metrics",
+        "canvas-overview",
+        "canvas-palette",
         "canvas-pods-drawer-dark",
+        "canvas-split",
+        "canvas-topology",
+        "canvas-yaml",
       ],
     );
     assert.deepEqual(names.filter(inCard), ["canvas-pods-drawer-dark"]);

@@ -624,13 +624,15 @@ a:hover {
 }
 
 /* While the tabs advance by themselves the line fills from the left; its end moves to the next
-   tab. The pointer or the focus on the tabs holds it. */
+   tab. A tab with a clip takes as long as its clip (site.js sets --tab-time). The pointer or the
+   focus on the tabs holds the line, and so does a clip that is not playing. */
 .tabs--auto .tabs__tab[aria-selected="true"] .tabs__fill {
-  animation: tabs-fill 7s linear forwards;
+  animation: tabs-fill var(--tab-time, 7s) linear forwards;
 }
 
 .tabs--auto:hover .tabs__fill,
-.tabs--auto:focus-within .tabs__fill {
+.tabs--auto:focus-within .tabs__fill,
+.tabs--wait .tabs__fill {
   animation-play-state: paused;
 }
 
@@ -791,6 +793,17 @@ a:hover {
   object-position: left top;
 }
 
+/* The picture of a tab that does not show first. A lazy picture that is not drawn is not
+   fetched, so it waits for its tab; the frame keeps its shape, so nothing moves. Without the
+   script a no-script style in the page draws it. */
+.panel__media img.panel__later {
+  display: none;
+}
+
+.tabs--on .panel:not(.panel--off) .panel__media img.panel__later {
+  display: block;
+}
+
 /* Features: a heading, then a clip of the app beside three points. Every other one is flipped. */
 
 .features {
@@ -853,6 +866,80 @@ a:hover {
   display: flex;
   gap: 6px;
   margin-top: 14px;
+}
+
+/* One line under a clip of a set that says what the clip shows. */
+.clip__caption {
+  margin-top: 12px;
+  font: var(--type-body-sm);
+  color: var(--text-secondary);
+  text-wrap: pretty;
+}
+
+/* A clip set: several clips of one feature. site.js shows one at a time under a row of their
+   names; without the script the clips follow one another. */
+.clipset {
+  min-width: 0;
+}
+
+.clipset__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+
+.clipset__tab {
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-full);
+  background: none;
+  color: var(--text-secondary);
+  font: var(--type-label);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+.clipset__tab:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.clipset__tab[aria-selected="true"] {
+  border-color: var(--orbit-300);
+  background: var(--surface-accent-soft);
+  color: var(--text-primary);
+}
+
+.clipset__item + .clipset__item {
+  margin-top: 40px;
+}
+
+/* With the names on, the clips share one cell under the row: its height is the tallest clip's
+   with its caption, so the page below never moves when another clip is picked. A clip that is
+   not picked keeps its box and is not shown. */
+.clipset--on {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.clipset--on .clipset__item {
+  grid-area: 2 / 1;
+}
+
+.clipset--on .clipset__item + .clipset__item {
+  margin-top: 0;
+}
+
+.clipset--on .clipset__item--off {
+  visibility: hidden;
+}
+
+.feature--flip .clipset {
+  order: 2;
 }
 
 .clip__button {
@@ -1585,7 +1672,8 @@ html:has(.lightbox[open]) {
     gap: 32px;
   }
 
-  .feature--flip .clip {
+  .feature--flip .clip,
+  .feature--flip .clipset {
     order: 0;
   }
 
@@ -1663,6 +1751,7 @@ html:has(.lightbox[open]) {
 
   .button,
   .clip__button,
+  .clipset__tab,
   .tabs__tab,
   .hero__turn,
   .tabs--on .panel {
