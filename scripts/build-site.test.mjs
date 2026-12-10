@@ -719,79 +719,142 @@ describe("page", () => {
     assert.ok(html.includes('<script src="ribbon.js" defer></script>'));
   });
 
-  test("gives each feature card the icon the app shows for its subject", () => {
-    const cards = [
+  test("gives each tab's panel and each feature the icon the app shows for its subject", () => {
+    const panels = [
       ...template.matchAll(
-        /<article class="card [^"]+">[\s\S]*?<use href="#i-([a-z0-9-]+)"\/>[\s\S]*?<h3 class="card__title">([^<]+)<\/h3>/g,
+        /<article class="panel" id="panel-[a-z]+">[\s\S]*?<span class="chip"><svg class="icon icon--md" aria-hidden="true"><use href="#i-([a-z0-9-]+)"\/><\/svg><\/span>\s*<h3 class="panel__title">([^<]+)<\/h3>/g,
       ),
     ];
-    assert.deepEqual(Object.fromEntries(cards.map((m) => [m[2], m[1]])), {
-      "Every kubeconfig, one catalog": "layout-grid", // the Catalog's hotbar button and tab
-      "YAML beside the API docs": "pen", // the dock's edit tab
-      "Tabs, splits and windows": "columns-2", // Split right
+    assert.deepEqual(Object.fromEntries(panels.map((m) => [m[2], m[1]])), {
       "A cluster at a glance": "layout-dashboard", // the Overview tab
       "Node topology": "layout-grid", // the Node topology tab
-      "Logs, shell and port forward": "scroll-text", // the dock's logs tab
-      "Resource map": "network", // the Resource map command
-      "Metrics where you look": "activity", // the drawer's Summary
-      "Helm and Argo CD": "package", // the Helm section
       "Live resource tables": "list", // a resource list's tab
       "Filter by any column": "search", // the filter box above a list
+      "YAML beside the API docs": "pen", // the dock's edit tab
+      "Tabs, splits and windows": "columns-2", // Split right
       "Keyboard first": "command", // the Command palette
-      "AI agents that ask first": "sparkles", // the agent panel
-      "Tauri 2 and a Rust core": "cpu",
+    });
+    const features = [
+      ...template.matchAll(
+        /<p class="overline overline--accent feature__over"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-([a-z0-9-]+)"\/><\/svg>([^<]+)<\/p>/g,
+      ),
+    ];
+    assert.deepEqual(Object.fromEntries(features.map((m) => [m[2], m[1]])), {
+      Catalog: "layout-grid", // the Catalog's hotbar button and tab
+      Resources: "scroll-text", // the dock's logs tab
+      "Resource map": "network", // the Resource map command
+      "Apps and metrics": "package", // the Helm section
+      Network: "arrow-left-right", // the Port Forwarding page
+      "AI agents": "sparkles", // the agent panel
+      "Under the hood": "cpu",
     });
   });
 
-  test("lays the features out as fourteen cards, each with its canvas picture", () => {
-    const cards = [...html.matchAll(/<article class="card ([^"]+)">([\s\S]*?)<\/article>/g)];
+  test("lays the window's parts out as seven panels with a tab each, and a canvas picture in every panel", () => {
+    const tabs = /<div class="tabs" id="window-tabs">([\s\S]*?)\n    <\/div>\n  <\/section>/.exec(html)?.[1] ?? "";
+    // The tab row is hidden until site.js turns the stacked panels into tabs.
+    assert.ok(tabs.includes('<div class="tabs__list" role="tablist" aria-label="Parts of the window" hidden>'));
+    const buttons = [
+      ...tabs.matchAll(
+        /<button class="tabs__tab" type="button" role="tab" id="tab-([a-z]+)" aria-controls="panel-([a-z]+)">([^<]+)<span class="tabs__fill" aria-hidden="true"><\/span><\/button>/g,
+      ),
+    ];
     assert.deepEqual(
-      cards.map((m) => m[1]),
-      [
-        "card--half",
-        "card--half",
-        "card--wide",
-        "card--half",
-        "card--half",
-        "card--third",
-        "card--third",
-        "card--third",
-        "card--wide",
-        "card--third",
-        "card--third",
-        "card--third",
-        "card--half",
-        "card--half",
-      ],
+      buttons.map((m) => m[3]),
+      ["Overview", "Topology", "Tables", "Filter", "YAML", "Splits", "Palette"],
     );
-    for (const [, cls, body] of cards) {
-      assert.match(body, /<figure class="card__media[^"]*">\s*<img src="images\/canvas-[a-z-]+\.png"/, cls);
+    for (const [, tab, panel] of buttons) assert.equal(tab, panel);
+    const panels = [...tabs.matchAll(/<article class="panel" id="panel-([a-z]+)">([\s\S]*?)<\/article>/g)];
+    assert.deepEqual(
+      panels.map((m) => m[1]),
+      buttons.map((m) => m[1]),
+    );
+    for (const [, id, body] of panels) {
+      assert.match(body, /<h3 class="panel__title">[^<]+<\/h3>/, id);
+      assert.match(body, /<ul class="ticks ticks--rows">/, id);
+      assert.match(body, /<figure class="panel__media">\s*<img src="images\/canvas-[a-z-]+\.png"/, id);
     }
+    // Nothing is selected or hidden in the markup: without the script every panel shows.
+    assert.doesNotMatch(tabs, /aria-selected|panel--off|role="tabpanel"/);
+    // With the tabs on, every picture has one frame, so a tab change moves nothing below it.
+    assert.match(css, /\n\.tabs--on \.tabs__panels \{\s*display: grid;\s*\}/);
+    assert.match(css, /\n\.tabs--on \.panel \{\s*grid-area: 1 \/ 1;/);
+    assert.match(css, /\n\.tabs--on \.panel__media \{\s*aspect-ratio: 1261 \/ 773;\s*\}/);
   });
 
-  test("gives the cards of a row pictures of one shape", () => {
-    const shape = (name) => {
-      const { width, height } = pngSize(fs.readFileSync(path.join(ROOT, "site", "images", name)));
-      return Math.round((width / height) * 100) / 100;
-    };
-    const cards = [...template.matchAll(/<article class="card ([^"]+)">([\s\S]*?)<\/article>/g)];
-    const byClass = new Map();
-    for (const [, cls, body] of cards) {
-      if (cls === "card--wide") continue;
-      const name = /\{\{image:([a-z0-9-]+\.png)\}\}/.exec(body)[1];
-      byClass.set(cls, [...(byClass.get(cls) ?? []), shape(name)]);
+  test("sets the hero's copy beside a picture of the app, with a title whose second line takes turns", () => {
+    const hero = /<section class="hero"[\s\S]*?<\/section>/.exec(html)?.[0] ?? "";
+    assert.doesNotMatch(hero, /<video/);
+    const picture = /<figure class="shot hero__shot">\s*(<img [^>]*>)\s*<\/figure>/.exec(hero)?.[1] ?? "";
+    assert.match(picture, /^<img src="video\/tour-hero\.webp" alt="[^"]{40,}" width="2000" height="1104" /);
+    // Above the fold: fetched at once, and light enough for that.
+    assert.doesNotMatch(picture, /loading="lazy"/);
+    const size = fs.statSync(path.join(out, "video", "tour-hero.webp")).size;
+    assert.ok(size > 0 && size < 200_000, "the hero picture stays under 200 kB");
+    const title = /<h1 class="hero__title" id="hero-title">A desktop IDE for <span class="grad grad--move hero__turn" id="hero-turn" data-turn="([^"]+)">the clusters you already run\.<\/span><\/h1>/.exec(hero);
+    assert.ok(title, "the title and its first wording, which is what shows without the script");
+    const phrases = title[1].split("|");
+    assert.ok(phrases.length >= 2);
+    for (const phrase of phrases) {
+      assert.match(phrase, /^[a-zA-Z][^|!]*\.$/, phrase);
+      assert.doesNotMatch(phrase, /\b(we|our|us)\b/i, phrase);
     }
-    for (const [cls, shapes] of byClass) {
-      assert.ok(Math.max(...shapes) - Math.min(...shapes) <= 0.02, `${cls}: ${shapes.join(", ")}`);
+    // The line keeps the height of two lines, so a shorter phrase moves nothing under it, and
+    // has room under its last line for the descenders of the gradient text.
+    assert.match(css, /\n\.hero__turn \{\s*min-height: 2\.26em;\s*padding-bottom: 0\.14em;\s*margin-bottom: -0\.14em;/);
+  });
+
+  test("shows six clips beside their features: silent, looping, fetched only once played", () => {
+    const features = [...html.matchAll(/<section class="feature( feature--flip)?" aria-labelledby="feature-([a-z]+)-title">([\s\S]*?)<\/section>/g)];
+    assert.deepEqual(
+      features.map((m) => m[2]),
+      ["catalog", "resources", "map", "apps", "network", "agents"],
+    );
+    // Every other feature is flipped: the clip on the right.
+    assert.deepEqual(
+      features.map((m) => Boolean(m[1])),
+      [false, true, false, true, false, true],
+    );
+    assert.equal(html.match(/<video[\s>]/g)?.length, 6);
+    const size = (rel) => fs.statSync(path.join(out, ...rel.split("/"))).size;
+    let mp4 = 0;
+    for (const [, , id, body] of features) {
+      assert.match(body, new RegExp(`<h2 class="section__title" id="feature-${id}-title">[^<]+</h2>`), id);
+      assert.equal(body.match(/<li class="point">/g)?.length, 3, `${id}: three points`);
+      const video = /<video\s[^>]*>/.exec(body)?.[0] ?? "";
+      // The browser's controls serve without the script; site.js swaps them for the bar.
+      for (const word of ["controls", "muted", "loop", "playsinline", 'preload="none"', 'width="1280"', 'height="708"']) {
+        assert.ok(video.includes(` ${word}`), `${id}: ${word}`);
+      }
+      // No clip starts from the markup: site.js starts the one in view, unless less motion is asked for.
+      assert.doesNotMatch(video, /\sautoplay\b/, id);
+      assert.match(video, /\saria-label="A clip of [^"]{40,}"/, id);
+      assert.equal(/\sposter="([^"]+)"/.exec(video)?.[1], `video/clip-${id}.webp`);
+      const sources = [...body.matchAll(/<source src="([^"]+)" type="([^"]+)">/g)].map((m) => [m[1], m[2]]);
+      assert.deepEqual(sources, [
+        [`video/clip-${id}.mp4`, "video/mp4"],
+        [`video/clip-${id}.webm`, "video/webm"],
+      ]);
+      assert.doesNotMatch(body, /<track/, `${id}: nothing is said in a clip, so it has no captions`);
+      for (const [src] of sources) assert.ok(size(src) > 0 && size(src) < 1_200_000, src);
+      assert.ok(size(`video/clip-${id}.webp`) < 120_000, `${id}: the poster stays under 120 kB`);
+      mp4 += size(`video/clip-${id}.mp4`);
+      const bar = /<div class="clip__bar" hidden>([\s\S]*?)<\/div>/.exec(body)?.[1] ?? "";
+      assert.match(bar, /<button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip">/, id);
+      assert.match(bar, /<button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start">/, id);
     }
+    // A visitor who watches every clip fetches one format of each.
+    assert.ok(mp4 < 4_500_000, `the six clips together: ${mp4} bytes`);
+    assert.match(html, /<p class="features__note">[^<]*design canvas[^<]*no sound[^<]*<\/p>/);
+    assert.ok(!fs.existsSync(path.join(out, "video", "launch.mp4")), "the 45-second tour is gone");
   });
 
   test("hides the orbit frame, its stars and the wordmark from assistive technology", () => {
     assert.ok(html.includes('<div class="frame" aria-hidden="true"></div>'));
     const rules = html.match(/<div class="rule"[^>]*>/g) ?? [];
-    assert.equal(rules.length, 7);
+    assert.equal(rules.length, 9);
     for (const rule of rules) assert.equal(rule, '<div class="rule" aria-hidden="true">');
-    assert.equal(html.match(/class="rule__star /g)?.length, 14);
+    assert.equal(html.match(/class="rule__star /g)?.length, 18);
     assert.ok(html.includes('<div class="wordmark" aria-hidden="true">SkoposIDE</div>'));
   });
 
@@ -864,13 +927,13 @@ describe("page", () => {
 
   test("describes each canvas picture in its alt text", () => {
     const imgs = [...template.matchAll(/<img \{\{image:(canvas-[a-z-]+\.png)\}\} alt="([^"]*)"/g)];
-    assert.equal(imgs.length, 17);
+    // Seven tabs, the Themes picture and the About dialog.
+    assert.equal(imgs.length, 9);
     for (const [, name, alt] of imgs) assert.ok(alt.length >= 40, name);
   });
 
-  test("takes every picture, the hero and Themes ones too, from the design canvas", () => {
+  test("takes every picture, the Themes one too, from the design canvas", () => {
     const names = [...template.matchAll(/\{\{image:([^}]+)\}\}/g)].map((m) => m[1]);
-    assert.ok(names.includes("canvas-pods-drawer-dark.png"));
     assert.ok(names.includes("canvas-pods-drawer-light.png"));
     for (const name of names) assert.match(name, /^canvas-[a-z-]+\.png$/);
   });
@@ -888,9 +951,9 @@ describe("page", () => {
     );
   });
 
-  test("links the metrics docs from the menu, the metrics card and the footer", () => {
+  test("links the metrics docs from the menu, the metrics point and the footer", () => {
     assert.equal(html.match(/href="docs\/metrics\.html"/g)?.length, 3);
-    assert.ok(html.includes('<a class="card__link" href="docs/metrics.html">'));
+    assert.ok(html.includes('<a class="point__link" href="docs/metrics.html">'));
   });
 
   test("sets page text in colors with at least 4.5:1 contrast", () => {
@@ -924,10 +987,12 @@ describe("page", () => {
     assert.match(css, /\n\.button--primary \{[^}]*background: var\(--surface-inverse\);[^}]*color: var\(--text-inverse\);/);
   });
 
-  test("stops the gradient drift and the card hover under reduced motion", () => {
+  test("stops the gradient drift, the tabs' own advance and the transitions under reduced motion", () => {
     const block = /@media \(prefers-reduced-motion: reduce\) \{\n([\s\S]*?)\n\}/.exec(css)?.[1] ?? "";
     assert.match(block, /\.grad--move \{\s*animation: none;\s*\}/);
-    assert.match(block, /\.card,[^{]*\{\s*transition: none;\s*\}/);
+    assert.match(block, /\.button,[^{]*\.hero__turn,[^{]*\{\s*transition: none;\s*\}/);
+    // site.js moves to the next tab when the line under the current one has filled: no line, no move.
+    assert.match(block, /\.tabs--auto \.tabs__tab\[aria-selected="true"\] \.tabs__fill \{\s*animation: none;\s*\}/);
   });
 
   test("keeps the gradient text readable in forced colors", () => {

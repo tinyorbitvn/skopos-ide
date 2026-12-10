@@ -6,6 +6,12 @@ release notes (see `docs/releasing.md`).
 
 ## [Unreleased]
 
+- **Project site:** the landing page has a new layout. The hero sets its text beside a picture of the app. The
+  parts of the window (Overview, Topology, Tables, Filter, YAML, Splits and Palette) are tabs that advance by
+  themselves until you pick one. Six features each have a short clip of the app beside three points: the catalog,
+  logs and shells, the resource map's layouts, Helm, Argo CD and metrics, port forwards and tunnels, and an agent
+  that asks before a change. A clip has no sound, plays while it is in view and has Pause and Play from the start
+  buttons. When the system asks for less motion, nothing moves by itself and a clip plays from its Play button.
 - **Clusters from an AWS account:** a wizard sets up an IAM Identity Center profile, signs in with the AWS CLI,
   lists the EKS clusters in the regions you pick and adds them to the catalog. Open it from Add cluster, the
   empty catalog or the command palette.

@@ -406,7 +406,7 @@ describe("site.js", () => {
       };
     }
 
-    // The lightbox dialog of site/index.html and two feature pictures.
+    // The lightbox dialog of site/index.html and the pictures of two tabs.
     function lightboxPage({ showModal = true } = {}) {
       const close = node({ "aria-label": "Close" });
       const caption = node();
@@ -434,7 +434,7 @@ describe("site.js", () => {
         figure,
         pictures,
         getElementById: (id) => (id === "lightbox" ? dialog : null),
-        querySelectorAll: (selector) => (selector === ".card__media img" ? pictures : []),
+        querySelectorAll: (selector) => (selector === ".panel__media img" ? pictures : []),
         createElement: () => node(),
       };
     }
@@ -490,6 +490,519 @@ describe("site.js", () => {
       assert.equal(map.focused, 1, "a click on the picture keeps it open");
       doc.dialog.fire("click");
       assert.equal(map.focused, 2);
+    });
+  });
+
+  // A part of the page for the title, tabs and clips below: attributes, classes and listeners.
+  function part(attrs = {}, text = "") {
+    const classes = new Set();
+    return {
+      attrs: { ...attrs },
+      textContent: text,
+      hidden: false,
+      listeners: {},
+      focused: 0,
+      classes,
+      classList: {
+        add: (name) => {
+          classes.add(name);
+        },
+        remove: (name) => {
+          classes.delete(name);
+        },
+        contains: (name) => classes.has(name),
+      },
+      getAttribute(name) {
+        return Object.hasOwn(this.attrs, name) ? this.attrs[name] : null;
+      },
+      setAttribute(name, value) {
+        this.attrs[name] = String(value);
+      },
+      removeAttribute(name) {
+        delete this.attrs[name];
+      },
+      addEventListener(type, fn) {
+        (this.listeners[type] ??= []).push(fn);
+      },
+      fire(type, event = {}) {
+        const sent = { target: this, prevented: 0, ...event };
+        sent.preventDefault = () => {
+          sent.prevented += 1;
+        };
+        for (const fn of this.listeners[type] ?? []) fn(sent);
+        return sent;
+      },
+      focus() {
+        this.focused += 1;
+      },
+    };
+  }
+
+  // The window as site.js uses it: the motion setting, timers that run when the test calls
+  // them, and an IntersectionObserver the test reports to with `see(target, inView)`.
+  function fakeWindow({ lessMotion = false, observer = true, timers = true } = {}) {
+    const win = { intervals: [], timeouts: [], observers: [], queries: [] };
+    win.matchMedia = (query) => {
+      win.queries.push(query);
+      return { matches: lessMotion };
+    };
+    if (timers) {
+      win.setInterval = (fn, ms) => win.intervals.push({ fn, ms });
+      win.setTimeout = (fn, ms) => win.timeouts.push({ fn, ms });
+    }
+    if (observer) {
+      win.IntersectionObserver = function IntersectionObserver(callback, options) {
+        const made = { callback, options, observed: [], disconnected: 0 };
+        win.observers.push(made);
+        this.observe = (target) => made.observed.push(target);
+        this.disconnect = () => {
+          made.disconnected += 1;
+        };
+      };
+    }
+    win.see = (target, inView) => {
+      for (const made of win.observers) {
+        if (made.observed.includes(target)) made.callback([{ target, isIntersecting: inView }]);
+      }
+    };
+    return win;
+  }
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  describe("initTurn", () => {
+    const MORE = "every context in your kubeconfig.|live resources, logs and shells.";
+
+    // The hero's title and its second line, as in site/index.html.
+    function turnPage({ more = MORE } = {}) {
+      const line = part(more == null ? {} : { "data-turn": more }, "the clusters you already run.");
+      const title = part({}, "A desktop IDE for\n  the clusters you already run.");
+      return {
+        title,
+        line,
+        hidden: false,
+        getElementById: (id) => ({ "hero-title": title, "hero-turn": line })[id] ?? null,
+      };
+    }
+
+    test("leaves the title alone without its second line, without more phrases or without timers", () => {
+      const site = loadSite();
+      const none = turnPage();
+      none.getElementById = () => null;
+      assert.equal(site.initTurn(none, fakeWindow()), 0);
+      for (const more of [null, "", " | "]) {
+        const doc = turnPage({ more });
+        const win = fakeWindow();
+        assert.equal(site.initTurn(doc, win), 0);
+        assert.equal(win.intervals.length, 0);
+        assert.equal(doc.title.getAttribute("aria-label"), null);
+      }
+      const doc = turnPage();
+      assert.equal(site.initTurn(doc, fakeWindow({ timers: false })), 0);
+      assert.equal(site.initTurn(doc, undefined), 0);
+      assert.equal(doc.title.getAttribute("aria-label"), null);
+    });
+
+    test("keeps the first wording when the visitor asked for less motion", () => {
+      const doc = turnPage();
+      const win = fakeWindow({ lessMotion: true });
+      assert.equal(loadSite().initTurn(doc, win), 0);
+      assert.deepEqual(win.queries, ["(prefers-reduced-motion: reduce)"]);
+      assert.equal(win.intervals.length, 0);
+      assert.equal(doc.line.textContent, "the clusters you already run.");
+    });
+
+    test("names the heading by its first wording, then shows each phrase in turn", () => {
+      const doc = turnPage();
+      const win = fakeWindow();
+      assert.equal(loadSite().initTurn(doc, win), 3);
+      // Assistive technology reads one sentence, whichever phrase shows.
+      assert.equal(doc.title.getAttribute("aria-label"), "A desktop IDE for the clusters you already run.");
+      assert.equal(win.intervals.length, 1);
+      assert.ok(win.intervals[0].ms >= 3000, "long enough to read a phrase");
+      const shown = [];
+      for (let turn = 0; turn < 4; turn += 1) {
+        win.intervals[0].fn();
+        // The line fades out, then comes back with the next phrase.
+        assert.ok(doc.line.classList.contains("hero__turn--out"));
+        win.timeouts.at(-1).fn();
+        assert.ok(!doc.line.classList.contains("hero__turn--out"));
+        shown.push(doc.line.textContent);
+      }
+      assert.deepEqual(shown, [
+        "every context in your kubeconfig.",
+        "live resources, logs and shells.",
+        "the clusters you already run.",
+        "every context in your kubeconfig.",
+      ]);
+    });
+
+    test("waits while the page is in a hidden tab", () => {
+      const doc = turnPage();
+      const win = fakeWindow();
+      loadSite().initTurn(doc, win);
+      doc.hidden = true;
+      win.intervals[0].fn();
+      assert.equal(win.timeouts.length, 0);
+      assert.equal(doc.line.textContent, "the clusters you already run.");
+    });
+  });
+
+  describe("initTabs", () => {
+    // The tab row and panels of #window-tabs, as in site/index.html: the row is hidden and
+    // every panel shows until site.js runs.
+    function tabsPage({ ids = ["overview", "topology", "tables"], missingPanel = null, withoutRow = false } = {}) {
+      const root = part();
+      const list = part({ role: "tablist" });
+      list.hidden = true;
+      const tabs = ids.map((id) => part({ role: "tab", id: `tab-${id}`, "aria-controls": `panel-${id}` }));
+      const fills = tabs.map(() => {
+        const fill = part();
+        fill.classList.add("tabs__fill");
+        return fill;
+      });
+      const panels = Object.fromEntries(ids.filter((id) => id !== missingPanel).map((id) => [`panel-${id}`, part()]));
+      root.querySelector = (selector) => (selector === '[role="tablist"]' && !withoutRow ? list : null);
+      root.querySelectorAll = (selector) => (selector === '[role="tab"]' ? tabs : []);
+      return {
+        root,
+        list,
+        tabs,
+        fills,
+        panels: Object.values(panels),
+        getElementById: (id) => (id === "window-tabs" ? root : (panels[id] ?? null)),
+      };
+    }
+    const selected = (doc) => doc.tabs.map((tab) => tab.getAttribute("aria-selected"));
+    const showing = (doc) => doc.panels.map((panel) => !panel.classList.contains("panel--off"));
+
+    test("leaves the panels one under the other without the tab row, a second tab or a tab's panel", () => {
+      const site = loadSite();
+      const none = tabsPage();
+      none.getElementById = () => null;
+      assert.equal(site.initTabs(none, fakeWindow()), 0);
+      for (const options of [{ withoutRow: true }, { ids: ["overview"] }, { missingPanel: "topology" }]) {
+        const doc = tabsPage(options);
+        const win = fakeWindow();
+        assert.equal(site.initTabs(doc, win), 0, JSON.stringify(options));
+        assert.equal(doc.list.hidden, true);
+        assert.ok(!doc.root.classList.contains("tabs--on"));
+        assert.deepEqual(showing(doc), doc.panels.map(() => true));
+        assert.equal(win.observers.length, 0);
+      }
+    });
+
+    test("shows the tab row and the first panel, and ties each panel to its tab", () => {
+      const doc = tabsPage();
+      assert.equal(loadSite().initTabs(doc, fakeWindow()), 3);
+      assert.equal(doc.list.hidden, false);
+      assert.ok(doc.root.classList.contains("tabs--on"));
+      assert.deepEqual(selected(doc), ["true", "false", "false"]);
+      // One tab stop: the arrow keys move between the tabs.
+      assert.deepEqual(
+        doc.tabs.map((tab) => tab.getAttribute("tabindex")),
+        ["0", "-1", "-1"],
+      );
+      assert.deepEqual(showing(doc), [true, false, false]);
+      assert.deepEqual(
+        doc.panels.map((panel) => [panel.getAttribute("role"), panel.getAttribute("aria-labelledby")]),
+        [
+          ["tabpanel", "tab-overview"],
+          ["tabpanel", "tab-topology"],
+          ["tabpanel", "tab-tables"],
+        ],
+      );
+    });
+
+    test("picks a tab on a click", () => {
+      const doc = tabsPage();
+      loadSite().initTabs(doc, fakeWindow());
+      doc.tabs[2].fire("click");
+      assert.deepEqual(selected(doc), ["false", "false", "true"]);
+      assert.deepEqual(showing(doc), [false, false, true]);
+      assert.equal(doc.tabs[2].getAttribute("tabindex"), "0");
+      assert.equal(doc.tabs[0].getAttribute("tabindex"), "-1");
+    });
+
+    test("moves between the tabs with the arrow, Home and End keys, and takes the focus along", () => {
+      const doc = tabsPage();
+      loadSite().initTabs(doc, fakeWindow());
+      const press = (from, key) => doc.tabs[from].fire("keydown", { key });
+      assert.equal(press(0, "ArrowRight").prevented, 1);
+      assert.deepEqual(selected(doc), ["false", "true", "false"]);
+      assert.equal(doc.tabs[1].focused, 1);
+      press(1, "End");
+      assert.deepEqual(selected(doc), ["false", "false", "true"]);
+      // Past the last tab comes the first, and before the first the last.
+      press(2, "ArrowRight");
+      assert.deepEqual(selected(doc), ["true", "false", "false"]);
+      press(0, "ArrowLeft");
+      assert.deepEqual(selected(doc), ["false", "false", "true"]);
+      press(2, "Home");
+      assert.deepEqual(selected(doc), ["true", "false", "false"]);
+      assert.equal(doc.tabs[0].focused, 2);
+      // Any other key is the browser's.
+      assert.equal(press(0, "Enter").prevented, 0);
+      assert.equal(press(0, "a").prevented, 0);
+      assert.deepEqual(selected(doc), ["true", "false", "false"]);
+    });
+
+    test("moves to the next tab when the current tab's line has filled, while the tabs are in view", () => {
+      const doc = tabsPage();
+      const win = fakeWindow();
+      loadSite().initTabs(doc, win);
+      assert.equal(win.observers.length, 1);
+      assert.deepEqual(win.observers[0].observed, [doc.root]);
+      // Out of view the line does not fill (site.css runs it under .tabs--auto only).
+      assert.ok(!doc.root.classList.contains("tabs--auto"));
+      win.see(doc.root, true);
+      assert.ok(doc.root.classList.contains("tabs--auto"));
+      doc.list.fire("animationend", { target: doc.fills[0] });
+      assert.deepEqual(selected(doc), ["false", "true", "false"]);
+      assert.equal(doc.tabs[1].focused, 0, "the focus stays where the visitor left it");
+      doc.list.fire("animationend", { target: doc.fills[1] });
+      doc.list.fire("animationend", { target: doc.fills[2] });
+      assert.deepEqual(selected(doc), ["true", "false", "false"]);
+      // Another animation that ends inside the row is not the line.
+      doc.list.fire("animationend", { target: doc.tabs[0] });
+      assert.deepEqual(selected(doc), ["true", "false", "false"]);
+      win.see(doc.root, false);
+      assert.ok(!doc.root.classList.contains("tabs--auto"));
+    });
+
+    test("keeps the current tab in a row that scrolls sideways", () => {
+      const doc = tabsPage();
+      doc.list.scrolls = [];
+      doc.list.scrollTo = (to) => doc.list.scrolls.push(to.left);
+      doc.list.clientWidth = 300;
+      doc.list.scrollWidth = 520;
+      doc.tabs.forEach((tab, i) => {
+        tab.offsetLeft = i * 180;
+        tab.offsetWidth = 160;
+      });
+      loadSite().initTabs(doc, fakeWindow());
+      doc.tabs[2].fire("click");
+      // The tab sits in the middle of the row: its left edge less half of the room beside it.
+      assert.deepEqual(doc.list.scrolls, [-70, 290]);
+      // A row that fits never scrolls.
+      const fits = tabsPage();
+      fits.list.scrolls = [];
+      fits.list.scrollTo = (to) => fits.list.scrolls.push(to.left);
+      fits.list.clientWidth = 600;
+      fits.list.scrollWidth = 600;
+      loadSite().initTabs(fits, fakeWindow());
+      fits.tabs[1].fire("click");
+      assert.deepEqual(fits.list.scrolls, []);
+    });
+
+    test("stops advancing for good once the visitor picks a tab", () => {
+      for (const pick of [(doc) => doc.tabs[1].fire("click"), (doc) => doc.tabs[0].fire("keydown", { key: "ArrowRight" })]) {
+        const doc = tabsPage();
+        const win = fakeWindow();
+        loadSite().initTabs(doc, win);
+        win.see(doc.root, true);
+        pick(doc);
+        assert.ok(!doc.root.classList.contains("tabs--auto"));
+        assert.equal(win.observers[0].disconnected, 1);
+        doc.list.fire("animationend", { target: doc.fills[1] });
+        assert.deepEqual(selected(doc), ["false", "true", "false"]);
+        // Coming back into view does not start it again.
+        win.observers[0].callback([{ target: doc.root, isIntersecting: true }]);
+        assert.ok(!doc.root.classList.contains("tabs--auto"));
+      }
+    });
+
+    test("never advances by itself when less motion is asked for or the view cannot be watched", () => {
+      for (const options of [{ lessMotion: true }, { observer: false }]) {
+        const doc = tabsPage();
+        const win = fakeWindow(options);
+        assert.equal(loadSite().initTabs(doc, win), 3);
+        assert.equal(win.observers.length, 0);
+        assert.ok(!doc.root.classList.contains("tabs--auto"));
+        doc.list.fire("animationend", { target: doc.fills[0] });
+        assert.deepEqual(selected(doc), ["true", "false", "false"]);
+        // The tabs still answer the visitor.
+        doc.tabs[2].fire("click");
+        assert.deepEqual(selected(doc), ["false", "false", "true"]);
+      }
+    });
+  });
+
+  describe("initClips", () => {
+    // A clip of site/index.html: the video with the browser's controls, and the hidden bar
+    // with the button that pauses or plays and the one that starts the clip again.
+    function clip({ refuses = false, without = null } = {}) {
+      const figure = part();
+      const video = part({ controls: "", muted: "", loop: "", preload: "none" });
+      video.paused = true;
+      video.muted = false;
+      video.currentTime = 0;
+      video.plays = 0;
+      video.play = () => {
+        video.plays += 1;
+        if (refuses) return Promise.reject(new Error("NotAllowedError"));
+        video.paused = false;
+        video.fire("play");
+        return Promise.resolve();
+      };
+      video.pause = () => {
+        if (video.paused) return;
+        video.paused = true;
+        video.fire("pause");
+      };
+      const bar = part();
+      bar.hidden = true;
+      const toggle = part({ "data-clip": "toggle", "aria-label": "Play the clip" });
+      const restart = part({ "data-clip": "restart", "aria-label": "Play the clip from its start" });
+      const parts = { video, ".clip__bar": bar, '[data-clip="toggle"]': toggle, '[data-clip="restart"]': restart };
+      figure.querySelector = (selector) => (selector === without ? null : (parts[selector] ?? null));
+      return { figure, video, bar, toggle, restart };
+    }
+    function clipsPage(...clips) {
+      return { clips, querySelectorAll: (selector) => (selector === ".clip" ? clips.map((c) => c.figure) : []) };
+    }
+    const playing = (c) => c.figure.classList.contains("clip--playing");
+
+    test("leaves a clip with the browser's controls when a part is missing or it cannot play", () => {
+      const site = loadSite();
+      for (const without of ["video", ".clip__bar", '[data-clip="toggle"]', '[data-clip="restart"]']) {
+        const one = clip({ without });
+        assert.equal(site.initClips(clipsPage(one), fakeWindow()), 0, without);
+        assert.equal(one.video.getAttribute("controls"), "");
+        assert.equal(one.bar.hidden, true);
+      }
+      const old = clip();
+      delete old.video.play;
+      assert.equal(site.initClips(clipsPage(old), fakeWindow()), 0);
+      assert.equal(old.video.getAttribute("controls"), "");
+      assert.equal(site.initClips({ getElementById: () => null }, fakeWindow()), 0, "a page without clips");
+    });
+
+    test("swaps the browser's controls for the bar and starts nothing before a clip is in view", () => {
+      const doc = clipsPage(clip(), clip());
+      const win = fakeWindow();
+      assert.equal(loadSite().initClips(doc, win), 2);
+      for (const c of doc.clips) {
+        assert.equal(c.video.getAttribute("controls"), null);
+        assert.equal(c.video.muted, true);
+        assert.equal(c.bar.hidden, false);
+        assert.equal(c.video.plays, 0);
+        assert.ok(!playing(c));
+        assert.equal(c.toggle.getAttribute("aria-label"), "Play the clip");
+      }
+      assert.equal(win.observers.length, 1);
+      assert.deepEqual(win.observers[0].observed, doc.clips.map((c) => c.video));
+      assert.equal(win.observers[0].options.threshold, 0.5);
+    });
+
+    test("plays the clip in view and stops it when it leaves", async () => {
+      const [first, second] = [clip(), clip()];
+      const win = fakeWindow();
+      loadSite().initClips(clipsPage(first, second), win);
+      win.see(first.video, true);
+      await settled();
+      assert.equal(first.video.plays, 1);
+      assert.ok(playing(first));
+      assert.equal(first.toggle.getAttribute("aria-label"), "Pause the clip");
+      assert.equal(second.video.plays, 0);
+      win.see(first.video, false);
+      assert.equal(first.video.paused, true);
+      assert.ok(!playing(first));
+      assert.equal(first.toggle.getAttribute("aria-label"), "Play the clip");
+      // It plays again each time it comes back.
+      win.see(first.video, true);
+      await settled();
+      assert.equal(first.video.plays, 2);
+    });
+
+    test("keeps a clip the visitor paused paused when it comes back into view", async () => {
+      const one = clip();
+      const win = fakeWindow();
+      loadSite().initClips(clipsPage(one), win);
+      win.see(one.video, true);
+      await settled();
+      one.toggle.fire("click");
+      assert.equal(one.video.paused, true);
+      assert.ok(!playing(one));
+      win.see(one.video, false);
+      win.see(one.video, true);
+      await settled();
+      assert.equal(one.video.plays, 1);
+      // Their Play takes the hold off.
+      one.toggle.fire("click");
+      await settled();
+      assert.equal(one.video.plays, 2);
+      assert.ok(playing(one));
+      win.see(one.video, false);
+      win.see(one.video, true);
+      await settled();
+      assert.equal(one.video.plays, 3);
+    });
+
+    test("starts a clip again from its first frame", async () => {
+      const one = clip();
+      const win = fakeWindow();
+      loadSite().initClips(clipsPage(one), win);
+      win.see(one.video, true);
+      await settled();
+      one.toggle.fire("click");
+      one.video.currentTime = 4.2;
+      one.restart.fire("click");
+      await settled();
+      assert.equal(one.video.currentTime, 0);
+      assert.equal(one.video.plays, 2);
+      assert.ok(playing(one));
+      // Starting it again also takes the hold off.
+      win.see(one.video, false);
+      win.see(one.video, true);
+      await settled();
+      assert.equal(one.video.plays, 3);
+    });
+
+    test("starts nothing by itself when the visitor asked for less motion", async () => {
+      const one = clip();
+      const win = fakeWindow({ lessMotion: true });
+      assert.equal(loadSite().initClips(clipsPage(one), win), 1);
+      assert.equal(one.bar.hidden, false);
+      win.see(one.video, true);
+      await settled();
+      assert.equal(one.video.plays, 0);
+      one.toggle.fire("click");
+      await settled();
+      assert.equal(one.video.plays, 1);
+      assert.ok(playing(one));
+      // A clip they started still stops when it leaves the view, and stays stopped.
+      win.see(one.video, false);
+      assert.equal(one.video.paused, true);
+      win.see(one.video, true);
+      await settled();
+      assert.equal(one.video.plays, 1);
+    });
+
+    test("plays from the button only when the browser cannot tell what is in view", async () => {
+      const one = clip();
+      const win = fakeWindow({ observer: false });
+      assert.equal(loadSite().initClips(clipsPage(one), win), 1);
+      assert.equal(one.video.getAttribute("controls"), null);
+      assert.equal(one.video.plays, 0);
+      one.toggle.fire("click");
+      await settled();
+      assert.equal(one.video.plays, 1);
+      assert.equal(one.toggle.getAttribute("aria-label"), "Pause the clip");
+    });
+
+    test("keeps the Play button when the browser refuses to play", async () => {
+      const one = clip({ refuses: true });
+      const win = fakeWindow();
+      loadSite().initClips(clipsPage(one), win);
+      win.see(one.video, true);
+      await settled();
+      assert.equal(one.video.plays, 1);
+      assert.ok(!playing(one));
+      assert.equal(one.toggle.getAttribute("aria-label"), "Play the clip");
+      one.toggle.fire("click");
+      await settled();
+      assert.equal(one.video.plays, 2);
+      assert.ok(!playing(one));
     });
   });
 
