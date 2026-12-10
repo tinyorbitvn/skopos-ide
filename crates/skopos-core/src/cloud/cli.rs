@@ -37,6 +37,9 @@ pub struct CloudTestHooks {
     pub aws_portal_base: Option<String>,
     /// Instead of `AWS_CONFIG_FILE` or `~/.aws/config`.
     pub aws_config_file: Option<PathBuf>,
+    /// Set as `AZURE_CONFIG_DIR` on every `az` run core starts for the wizard, instead of
+    /// leaving the CLI its own folder (`AZURE_CONFIG_DIR` or `~/.azure`).
+    pub azure_config_dir: Option<PathBuf>,
 }
 
 pub(crate) struct Cli {

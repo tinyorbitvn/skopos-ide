@@ -119,6 +119,7 @@ async fn sign_in_status_accounts_and_roles_use_the_token_cache() {
         search_path: Some(fake.search_path()),
         aws_portal_base: Some(portal),
         aws_config_file: Some(root.path().join("home/.aws/config")),
+        ..CloudTestHooks::default()
     });
     core.cloud_aws_session_save(corp_session()).await.unwrap();
     let home = root.path().join("home");
@@ -171,6 +172,7 @@ async fn china_and_govcloud_sessions_never_reach_the_portal() {
         search_path: Some(fake.search_path()),
         aws_portal_base: Some("http://127.0.0.1:9".into()),
         aws_config_file: Some(root.path().join("home/.aws/config")),
+        ..CloudTestHooks::default()
     });
     let home = root.path().join("home");
     for (name, region) in [("cn", "cn-north-1"), ("gov", "us-gov-west-1")] {
@@ -206,6 +208,7 @@ async fn a_session_region_that_is_not_a_region_never_reaches_the_portal() {
         search_path: Some(fake.search_path()),
         aws_portal_base: Some("http://127.0.0.1:9".into()),
         aws_config_file: Some(config.clone()),
+        ..CloudTestHooks::default()
     });
     std::fs::create_dir_all(config.parent().unwrap()).unwrap();
     // Written by hand: the app's own form refuses such a region.
@@ -540,6 +543,7 @@ fn web(context_name: &str) -> CloudCluster {
         name: "web".into(),
         location: "us-east-1".into(),
         profile: "prod-admin".into(),
+        resource_group: None,
         context_name: context_name.into(),
         already_added: false,
     }

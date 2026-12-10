@@ -75,6 +75,11 @@ impl AppCore {
                     .added(&catalog, CloudProvider::Aws, &profile);
                 aws::eks::discover(&self.cloud().cli, &found, regions, &added).await
             }
+            // Task 4 lists AKS clusters here.
+            DiscoverRequest::Azure { .. } => Err(IpcError::new(
+                ErrorCode::Unsupported,
+                "Azure clusters cannot be listed yet.",
+            )),
         }
     }
 
@@ -203,10 +208,12 @@ impl AppCore {
                 Some(token) => SignInStatus {
                     signed_in: true,
                     expires_at: Some(token.expires_at.to_string()),
+                    account: None,
                 },
                 None => SignInStatus {
                     signed_in: false,
                     expires_at: None,
+                    account: None,
                 },
             },
         )
@@ -286,6 +293,13 @@ impl AppCore {
         let (flag, name) = match &target {
             SignInTarget::AwsSession { name } => ("--sso-session", name.clone()),
             SignInTarget::AwsProfile { name } => ("--profile", name.clone()),
+            // `aws::session_key` refused it above; Task 3 runs `az login` here.
+            SignInTarget::Azure {} => {
+                return Err(IpcError::new(
+                    ErrorCode::Unsupported,
+                    "Azure sign-in is not available yet.",
+                ))
+            }
         };
         let cli = &self.cloud().cli;
         let command = SignInCommand {

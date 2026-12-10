@@ -20,6 +20,25 @@ static CONTEXT: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"^[A-Za-z0-9][A-Za-z0-9._/@:-]{0,252}$"));
 static EKS_CLUSTER: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$"));
+static AZURE_ID: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$")
+});
+/// `Char.IsLetterOrDigit` is these six Unicode categories (Azure naming rules).
+static RESOURCE_GROUP: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"^[\p{Lu}\p{Ll}\p{Lt}\p{Lm}\p{Lo}\p{Nd}_.()-]{1,90}$"));
+static AKS_CLUSTER: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9])?$"));
+static AZURE_LOCATION: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"^[A-Za-z0-9](?:[A-Za-z0-9 -]{0,62}[A-Za-z0-9])?$"));
+
+/// The longest context-name segment made from a display name (plan deviation 23).
+const SEGMENT_LIMIT: usize = 64;
+
+/// A refused value as an Azure rule's message quotes it: sanitized and capped, because these
+/// rules also run on values the window sends (Global Constraints, "Errors and logs").
+fn shown(value: &str) -> String {
+    super::cli::cap(&crate::error::sanitize_text(value), 100)
+}
 
 const MAX_URL: usize = 2048;
 
@@ -109,6 +128,79 @@ pub fn eks_cluster_name(value: &str) -> CoreResult<()> {
     )))
 }
 
+/// An Azure subscription id: a GUID (plan deviation 33).
+pub fn azure_subscription_id(value: &str) -> CoreResult<()> {
+    if AZURE_ID.is_match(value) {
+        return Ok(());
+    }
+    Err(invalid(format!(
+        "\"{}\" is not an Azure subscription ID, such as \
+         00000000-0000-0000-0000-000000000000.",
+        shown(value)
+    )))
+}
+
+/// 1-90 letters or digits in any script, `_ - . ( )`, no `.` at the end, and no `-` at the
+/// start, so the value can never read as an option of the command it is passed to (deviation 33).
+pub fn azure_resource_group(value: &str) -> CoreResult<()> {
+    if RESOURCE_GROUP.is_match(value) && !value.ends_with('.') && !value.starts_with('-') {
+        return Ok(());
+    }
+    Err(invalid(format!(
+        "\"{}\" is not a valid resource group name.",
+        shown(value)
+    )))
+}
+
+/// 1-63 letters, digits, `_` and `-`, starting and ending with a letter or digit.
+pub fn aks_cluster_name(value: &str) -> CoreResult<()> {
+    if AKS_CLUSTER.is_match(value) {
+        return Ok(());
+    }
+    Err(invalid(format!(
+        "\"{}\" is not a valid AKS cluster name.",
+        shown(value)
+    )))
+}
+
+/// An Azure location. Location names are not documented, and the wizard only shows and records
+/// one, so the rule only keeps the value plain (plan deviation 33).
+pub fn azure_location(value: &str) -> CoreResult<()> {
+    if AZURE_LOCATION.is_match(value) {
+        return Ok(());
+    }
+    Err(invalid(format!(
+        "\"{}\" is not an Azure location, such as eastus.",
+        shown(value)
+    )))
+}
+
+/// `value` as one segment of a context name (plan deviation 23). Each character outside
+/// `[A-Za-z0-9._-]` becomes `-`, runs of `-` become one, and anything but a letter or digit goes
+/// from both ends. At most 64 characters; empty when nothing is left.
+pub fn context_segment(value: &str) -> String {
+    let mut out = String::new();
+    for c in value.chars() {
+        let c = if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+            c
+        } else {
+            '-'
+        };
+        if c == '-' && out.ends_with('-') {
+            continue;
+        }
+        out.push(c);
+    }
+    let edge = |c: char| !c.is_ascii_alphanumeric();
+    let mut out = out.trim_matches(edge).to_owned();
+    if out.len() > SEGMENT_LIMIT {
+        // ASCII only, so any byte index is a character boundary.
+        out.truncate(SEGMENT_LIMIT);
+        out = out.trim_end_matches(edge).to_owned();
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,6 +273,91 @@ mod tests {
         }
         for bad in ["", "-web", "web app", "web.1", &"w".repeat(101)] {
             assert!(eks_cluster_name(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn azure_values() {
+        for good in [
+            "0b1f6471-1bf0-4dda-aec3-111122223333",
+            "0B1F6471-1BF0-4DDA-AEC3-111122223333",
+        ] {
+            assert!(azure_subscription_id(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "prod",
+            "0b1f6471-1bf0-4dda-aec3-11112222333",
+            "{0b1f6471-1bf0-4dda-aec3-111122223333}",
+            "0b1f6471-1bf0-4dda-aec3-111122223333 ",
+        ] {
+            assert!(azure_subscription_id(bad).is_err(), "{bad}");
+        }
+        for good in [
+            "rg",
+            "rg-Web(prod)",
+            "my_rg.prod",
+            "测试",
+            "Grupo-Ñandú",
+            &"r".repeat(90),
+        ] {
+            assert!(azure_resource_group(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "rg.",
+            "-rg",
+            "--debug",
+            "a b",
+            "a/b",
+            "rg\n",
+            "../x",
+            &"r".repeat(91),
+        ] {
+            assert!(azure_resource_group(bad).is_err(), "{bad:?}");
+        }
+        for good in ["web", "a", "aks_prod-1", &"a".repeat(63)] {
+            assert!(aks_cluster_name(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "-web",
+            "web-",
+            "_web",
+            "web app",
+            "web.app",
+            &"a".repeat(64),
+        ] {
+            assert!(aks_cluster_name(bad).is_err(), "{bad}");
+        }
+        for good in ["eastus", "westeurope", "East US", "location1", "east-us"] {
+            assert!(azure_location(good).is_ok(), "{good}");
+        }
+        for bad in ["", " eastus", "eastus ", "east/us", "../x", &"e".repeat(65)] {
+            assert!(azure_location(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn context_segments() {
+        assert_eq!(context_segment("Pay-As-You-Go"), "Pay-As-You-Go");
+        assert_eq!(context_segment("Prod (EU) — main"), "Prod-EU-main");
+        assert_eq!(context_segment("rg-Web(prod)"), "rg-Web-prod");
+        assert_eq!(context_segment("_rg.v2."), "rg.v2");
+        assert_eq!(context_segment("测试"), "");
+        assert_eq!(context_segment("--"), "");
+        assert_eq!(
+            context_segment(&format!("{}-x", "a".repeat(63))),
+            "a".repeat(63)
+        );
+        for value in [
+            "Prod (EU) — main",
+            "rg-Web(prod)",
+            "_rg.v2.",
+            &"x y".repeat(40),
+        ] {
+            let name = format!("{}/aks", context_segment(value));
+            assert!(context_name(&name).is_ok(), "{name}");
         }
     }
 }

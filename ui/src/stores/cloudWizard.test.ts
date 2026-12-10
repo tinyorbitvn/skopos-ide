@@ -3,6 +3,7 @@ import type { AwsProfile } from "../ipc/generated/AwsProfile";
 import {
   resetCloudWizardForTest,
   signInTarget,
+  targetKey,
   useCloudWizard,
 } from "./cloudWizard";
 
@@ -52,4 +53,11 @@ test("a choice signs in with its session or its profile", () => {
       session: { name: "corp", startUrl: PROD.startUrl, region: "us-east-1" },
     }),
   ).toEqual({ kind: "awsSession", name: "corp" });
+});
+
+test("each sign-in target has its own key", () => {
+  expect(targetKey({ kind: "awsSession", name: "corp" })).toBe(
+    "awsSession:corp",
+  );
+  expect(targetKey({ kind: "azure" })).toBe("azure");
 });

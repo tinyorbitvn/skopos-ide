@@ -1,5 +1,6 @@
-//! Cloud sign-in: a wizard that adds EKS clusters from an AWS IAM Identity Center account to
-//! the catalog, and Sign in again for clusters whose exec plugin's sign-in has expired.
+//! Cloud sign-in: a wizard that adds EKS clusters from an AWS IAM Identity Center account and
+//! AKS clusters from the Azure CLI's subscriptions to the catalog, and Sign in again for
+//! clusters whose exec plugin's sign-in has expired.
 //!
 //! Core drives the cloud CLIs the person installed (`aws`, `az`, `gcloud`) with
 //! non-interactive commands through `process.rs`. The only cloud config write core makes itself
@@ -45,7 +46,7 @@ use ts_rs::TS;
 
 use crate::cluster::SignInPrompt;
 
-/// A cloud the wizard can add clusters from. Phase 1 offers `Aws`.
+/// A cloud the wizard can add clusters from. It offers `Aws` and `Azure`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -188,8 +189,15 @@ pub struct AwsAccount {
 #[serde(tag = "kind", rename_all = "camelCase")]
 #[ts(export)]
 pub enum SignInTarget {
-    AwsSession { name: String },
-    AwsProfile { name: String },
+    AwsSession {
+        name: String,
+    },
+    AwsProfile {
+        name: String,
+    },
+    /// The account the Azure CLI is signed in to. It takes nothing from the window: core picks
+    /// the CLI's config folder (plan deviation 24).
+    Azure {},
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -197,8 +205,32 @@ pub enum SignInTarget {
 #[ts(export)]
 pub struct SignInStatus {
     pub signed_in: bool,
-    /// RFC 3339, when signed in.
+    /// RFC 3339, when signed in (AWS).
     pub expires_at: Option<String>,
+    /// The signed-in account, when the CLI names one (Azure).
+    pub account: Option<String>,
+}
+
+/// An enabled subscription from `az account list` (spec §6.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AzureSubscription {
+    /// A GUID, in lowercase.
+    pub id: String,
+    pub name: String,
+    pub tenant_id: String,
+    pub is_default: bool,
+}
+
+/// A subscription the person picked to list clusters in. The name only makes the default
+/// context names; it never reaches a command line.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct AzureSubscriptionRef {
+    pub id: String,
+    pub name: String,
 }
 
 /// One event of a sign-in run, sent to the window that started it.
@@ -228,6 +260,9 @@ pub enum DiscoverRequest {
         profile: String,
         regions: Vec<String>,
     },
+    Azure {
+        subscriptions: Vec<AzureSubscriptionRef>,
+    },
 }
 
 /// A cluster the account can see.
@@ -236,13 +271,18 @@ pub enum DiscoverRequest {
 #[ts(export)]
 pub struct CloudCluster {
     pub provider: CloudProvider,
-    /// `arn:<partition>:eks:<region>:<account>:cluster/<name>` for EKS.
+    /// `arn:<partition>:eks:<region>:<account>:cluster/<name>` for EKS; the AKS resource id in
+    /// lowercase for AKS (plan deviation 21).
     pub identity: String,
     pub name: String,
-    /// The region (EKS).
+    /// The region (EKS) or the location (AKS).
     pub location: String,
+    /// The AWS profile, or the Azure subscription id in lowercase.
     pub profile: String,
-    /// The default context name, `<profile>/<name>`.
+    /// The resource group, as the CLI spelled it (AKS only).
+    pub resource_group: Option<String>,
+    /// The default context name: `<profile>/<name>` (EKS) or `<subscription segment>/<name>`
+    /// (AKS, plan deviation 23).
     pub context_name: String,
     pub already_added: bool,
 }
@@ -382,6 +422,48 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&CloudTool::GkeGcloudAuthPlugin).unwrap(),
             r#""gkeGcloudAuthPlugin""#
+        );
+        // The window cannot choose the Azure CLI's config folder (plan deviation 24).
+        let azure: SignInTarget =
+            serde_json::from_str(r#"{"kind":"azure","configDir":"/x"}"#).unwrap();
+        assert_eq!(azure, SignInTarget::Azure {});
+        let request: DiscoverRequest = serde_json::from_str(
+            r#"{"provider":"azure","subscriptions":[{"id":"s","name":"Prod"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            request,
+            DiscoverRequest::Azure {
+                subscriptions: vec![AzureSubscriptionRef {
+                    id: "s".into(),
+                    name: "Prod".into()
+                }]
+            }
+        );
+        // An AWS cluster from the window has no resource group.
+        let cluster: CloudCluster = serde_json::from_str(
+            r#"{"provider":"aws","identity":"i","name":"web","location":"us-east-1","profile":"p","contextName":"p/web","alreadyAdded":false}"#,
+        )
+        .unwrap();
+        assert_eq!(cluster.resource_group, None);
+        let status = SignInStatus {
+            signed_in: true,
+            expires_at: None,
+            account: Some("dev@example.com".into()),
+        };
+        assert_eq!(
+            serde_json::to_string(&status).unwrap(),
+            r#"{"signedIn":true,"expiresAt":null,"account":"dev@example.com"}"#
+        );
+        let subscription = AzureSubscription {
+            id: "s".into(),
+            name: "Prod".into(),
+            tenant_id: "t".into(),
+            is_default: true,
+        };
+        assert_eq!(
+            serde_json::to_string(&subscription).unwrap(),
+            r#"{"id":"s","name":"Prod","tenantId":"t","isDefault":true}"#
         );
     }
 }

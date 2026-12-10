@@ -75,7 +75,8 @@ pub fn paths_in(root: &Path) -> AppPaths {
     AppPaths::under(&root.join("app"), &root.join("home"))
 }
 
-/// A core whose cloud CLIs are `fake`'s and whose AWS config is `<root>/home/.aws/config`.
+/// A core whose cloud CLIs are `fake`'s, whose AWS config is `<root>/home/.aws/config`, and
+/// whose `az` runs use `<root>/home/.azure`.
 pub async fn start_core(root: &TempDir, fake: &FakeCloud) -> AppCore {
     let core = AppCore::start_with_kubeconfig_env(paths_in(root.path()), None)
         .await
@@ -84,6 +85,7 @@ pub async fn start_core(root: &TempDir, fake: &FakeCloud) -> AppCore {
         search_path: Some(fake.search_path()),
         aws_portal_base: None,
         aws_config_file: Some(root.path().join("home").join(".aws").join("config")),
+        azure_config_dir: Some(root.path().join("home").join(".azure")),
     });
     core
 }

@@ -152,7 +152,7 @@ fn run_app(
             core.set_cloud_test_hooks(skopos_core::cloud::CloudTestHooks {
                 search_path,
                 aws_portal_base,
-                aws_config_file: None,
+                ..Default::default()
             });
         }
     }

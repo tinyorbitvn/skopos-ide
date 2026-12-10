@@ -3,6 +3,7 @@ import { Button, ErrorNotice, Spinner } from "../../design";
 import { api } from "../../ipc/api";
 import {
   signInTarget,
+  targetKey,
   useCloudWizard,
   type WizardChoice,
 } from "../../stores/cloudWizard";
@@ -41,7 +42,7 @@ function SignInPanel(props: { choice: WizardChoice; onCancel(): void }) {
   const target = signInTarget(props.choice);
   const { load: status, reload } = useLoad(
     () => api.cloudSignInStatus(target),
-    `${target.kind}:${target.name}`,
+    targetKey(target),
   );
   const run = useCloudRun({
     onRunId: setRunId,
