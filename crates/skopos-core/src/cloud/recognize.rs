@@ -77,7 +77,7 @@ pub(crate) fn recognize(
                 env,
             })
         }
-        "kubelogin" if has("get-token") && login_mode(args).as_deref() == Some("azurecli") => {
+        "kubelogin" if is_azurecli_token(command, args) => {
             let dir = var(env, "AZURE_CONFIG_DIR").or_else(|| flag(args, "--azure-config-dir"));
             let mut env: Vec<(String, String)> = dir
                 .iter()
@@ -123,6 +123,14 @@ pub(crate) fn recognize(
 /// kubelogin's `-l`/`--login` mode.
 fn login_mode(args: &[String]) -> Option<String> {
     flag(args, "--login").or_else(|| flag(args, "-l"))
+}
+
+/// `kubelogin get-token` in `azurecli` mode: the one Azure exec command the wizard adds and
+/// Sign in again recognises.
+pub(crate) fn is_azurecli_token(command: &str, args: &[String]) -> bool {
+    program_stem(command) == "kubelogin"
+        && args.iter().any(|arg| arg == "get-token")
+        && login_mode(args).as_deref() == Some("azurecli")
 }
 
 #[cfg(test)]

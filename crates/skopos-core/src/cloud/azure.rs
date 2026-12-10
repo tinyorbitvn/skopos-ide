@@ -4,6 +4,7 @@
 //! cache.
 
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -13,10 +14,11 @@ use tokio_util::sync::CancellationToken;
 
 use super::aws::os_args;
 use super::cli::{cap, capture, succeeded, Cli};
+use super::import::{self, AksUser};
 use super::runs::SignInCommand;
 use super::{
     validate, AzureSubscription, AzureSubscriptionRef, CloudCluster, CloudProvider, CloudTool,
-    Discovery, LocationFailure, SignInStatus,
+    Discovery, LocationFailure, PreparedCredential, SignInStatus,
 };
 use crate::error::{sanitize_text, CoreResult, ErrorCode, IpcError};
 use crate::process::ProcessOutput;
@@ -270,6 +272,66 @@ fn listed_cluster(
         resource_group: Some(group),
         name,
     })
+}
+
+/// Writes `cluster`'s kubeconfig to `file` with `az aks get-credentials`, converts its user to
+/// the Azure CLI's sign-in when needed, then renames and checks it (spec §6.2, §7.2, plan
+/// deviation 27). `cluster` passed `check_cluster`; its subscription is in lowercase.
+pub(crate) async fn prepare(
+    cli: &Cli,
+    az: &Path,
+    kubelogin: &Path,
+    cluster: &CloudCluster,
+    context_name: &str,
+    file: &Path,
+) -> Result<PreparedCredential, String> {
+    let group = cluster.resource_group.as_deref().unwrap_or_default();
+    let mut args = os_args(&[
+        "aks",
+        "get-credentials",
+        "--subscription",
+        &cluster.profile,
+        "--resource-group",
+        group,
+        "--name",
+        &cluster.name,
+        "--file",
+    ]);
+    args.push(file.as_os_str().to_owned());
+    capture(
+        az,
+        args,
+        cli.azure_env(),
+        AZ_TIMEOUT,
+        CancellationToken::new(),
+    )
+    .await
+    .and_then(|output| succeeded("az", output))
+    .map_err(|error| error.message)?;
+
+    let staged = file.to_path_buf();
+    let user = crate::blocking::blocking(move || Ok(import::aks_user_in(&staged)))
+        .await
+        .map_err(|error| error.message)??;
+    if user == AksUser::Convert {
+        let mut args = os_args(&["convert-kubeconfig", "-l", "azurecli", "--kubeconfig"]);
+        args.push(file.as_os_str().to_owned());
+        capture(
+            kubelogin,
+            args,
+            Vec::new(),
+            AZ_TIMEOUT,
+            CancellationToken::new(),
+        )
+        .await
+        .and_then(|output| succeeded("kubelogin", output))
+        .map_err(|error| error.message)?;
+    }
+
+    let (file, name) = (file.to_path_buf(), context_name.to_owned());
+    crate::blocking::blocking(move || Ok(import::post_process(&file, &name, CloudProvider::Azure)))
+        .await
+        .map_err(|error| error.message)?
 }
 
 #[cfg(test)]

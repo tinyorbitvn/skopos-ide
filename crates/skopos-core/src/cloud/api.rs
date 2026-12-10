@@ -44,6 +44,14 @@ pub(crate) enum AfterRun {
     Reconnect { cluster: ClusterId, key: String },
 }
 
+/// The CLIs one prepare batch runs (plan deviation 30).
+enum Programs {
+    Aws(PathBuf),
+    Azure { az: PathBuf, kubelogin: PathBuf },
+}
+
+const GCP_LATER: &str = "Google Cloud clusters cannot be added in this version.";
+
 impl AppCore {
     /// The regions enabled for `profile`'s account.
     pub async fn cloud_aws_regions(&self, profile: String) -> CoreResult<Vec<String>> {
@@ -523,7 +531,7 @@ impl AppCore {
     pub async fn cloud_import_prepare(
         &self,
         owner: String,
-        clusters: Vec<CloudCluster>,
+        mut clusters: Vec<CloudCluster>,
     ) -> CoreResult<Vec<PreparedCluster>> {
         if clusters.is_empty() || clusters.len() > 100 {
             return Err(IpcError::new(
@@ -531,11 +539,29 @@ impl AppCore {
                 "Pick between 1 and 100 clusters.",
             ));
         }
-        // Every value is checked before anything runs.
-        for cluster in &clusters {
-            self.check_cluster(cluster).await?;
+        let provider = clusters[0].provider;
+        if clusters.iter().any(|cluster| cluster.provider != provider) {
+            return Err(IpcError::new(
+                ErrorCode::InvalidInput,
+                "Pick clusters from one cloud at a time.",
+            ));
         }
-        let program = self.cloud().cli.require(CloudTool::Aws)?;
+        // Every value is checked before anything runs.
+        for cluster in &mut clusters {
+            self.check_cluster(cluster).await?;
+            if cluster.provider == CloudProvider::Azure {
+                cluster.profile = cluster.profile.to_ascii_lowercase();
+            }
+        }
+        let cli = &self.cloud().cli;
+        let programs = match provider {
+            CloudProvider::Aws => Programs::Aws(cli.require(CloudTool::Aws)?),
+            CloudProvider::Azure => Programs::Azure {
+                az: cli.require(CloudTool::Az)?,
+                kubelogin: cli.require(CloudTool::Kubelogin)?,
+            },
+            CloudProvider::Gcp => return Err(IpcError::new(ErrorCode::Unsupported, GCP_LATER)),
+        };
         let mut taken: HashSet<String> = self
             .catalog_list()
             .into_iter()
@@ -546,13 +572,22 @@ impl AppCore {
         let mut items = HashMap::new();
         for (index, cluster) in clusters.into_iter().enumerate() {
             let prepare_id = format!("p{}", index + 1);
-            let context_name =
-                import::unique_name(&cluster.context_name, &cluster.location, &taken);
+            let context_name = import::unique_name(
+                &cluster.context_name,
+                &import::clash_suffix(&cluster),
+                &taken,
+            );
             taken.insert(context_name.clone());
             let file = staging.join(&prepare_id).join("kubeconfig");
-            let outcome = self
-                .prepare_eks(&program, &cluster, &context_name, &file)
-                .await;
+            let outcome = match &programs {
+                Programs::Aws(program) => {
+                    self.prepare_eks(program, &cluster, &context_name, &file)
+                        .await
+                }
+                Programs::Azure { az, kubelogin } => {
+                    azure::prepare(cli, az, kubelogin, &cluster, &context_name, &file).await
+                }
+            };
             let (credential, failure) = match outcome {
                 Ok(credential) => (Some(credential), None),
                 Err(message) => (None, Some(message)),
@@ -581,24 +616,44 @@ impl AppCore {
     }
 
     async fn check_cluster(&self, cluster: &CloudCluster) -> CoreResult<()> {
-        if cluster.provider != CloudProvider::Aws {
-            return Err(IpcError::new(
-                ErrorCode::Unsupported,
-                "Only AWS clusters can be added in this version.",
-            ));
+        match cluster.provider {
+            CloudProvider::Aws => {
+                validate::eks_cluster_name(&cluster.name)?;
+                validate::aws_region(&cluster.location)?;
+                validate::context_name(&cluster.context_name)?;
+                let profile = self.aws_profile(&cluster.profile).await?;
+                if cluster.identity
+                    != eks::identity(&cluster.location, &profile.account_id, &cluster.name)
+                {
+                    return Err(IpcError::new(
+                        ErrorCode::InvalidInput,
+                        "The cluster does not belong to its profile's account.",
+                    ));
+                }
+                Ok(())
+            }
+            CloudProvider::Azure => {
+                validate::aks_cluster_name(&cluster.name)?;
+                validate::azure_location(&cluster.location)?;
+                validate::context_name(&cluster.context_name)?;
+                validate::azure_subscription_id(&cluster.profile)?;
+                let group = cluster.resource_group.as_deref().ok_or_else(|| {
+                    IpcError::new(
+                        ErrorCode::InvalidInput,
+                        "The cluster has no resource group.",
+                    )
+                })?;
+                validate::azure_resource_group(group)?;
+                if cluster.identity != azure::identity(&cluster.profile, group, &cluster.name) {
+                    return Err(IpcError::new(
+                        ErrorCode::InvalidInput,
+                        "The cluster does not match its subscription and resource group.",
+                    ));
+                }
+                Ok(())
+            }
+            CloudProvider::Gcp => Err(IpcError::new(ErrorCode::Unsupported, GCP_LATER)),
         }
-        validate::eks_cluster_name(&cluster.name)?;
-        validate::aws_region(&cluster.location)?;
-        validate::context_name(&cluster.context_name)?;
-        let profile = self.aws_profile(&cluster.profile).await?;
-        if cluster.identity != eks::identity(&cluster.location, &profile.account_id, &cluster.name)
-        {
-            return Err(IpcError::new(
-                ErrorCode::InvalidInput,
-                "The cluster does not belong to its profile's account.",
-            ));
-        }
-        Ok(())
     }
 
     async fn prepare_eks(
@@ -635,9 +690,11 @@ impl AppCore {
             return Err(error.message);
         }
         let (file, name) = (file.to_path_buf(), context_name.to_owned());
-        crate::blocking::blocking(move || Ok(import::post_process(&file, &name)))
-            .await
-            .map_err(|error| error.message)?
+        crate::blocking::blocking(move || {
+            Ok(import::post_process(&file, &name, CloudProvider::Aws))
+        })
+        .await
+        .map_err(|error| error.message)?
     }
 
     /// Adds the prepared clusters the window kept, under the names it gave (spec §7.3), and

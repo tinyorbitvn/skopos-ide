@@ -5,13 +5,15 @@
 #[path = "support/cloud.rs"]
 mod cloud_support;
 
-use cloud_support::{start_core, until_finished, FakeCloud};
+use cloud_support::{entries, staging, start_core, until_finished, wait_until, FakeCloud};
 use serde_json::json;
 use skopos_core::cloud::{
-    AzureSubscriptionRef, CloudProvider, CloudRunEvent, CloudTestHooks, DiscoverRequest,
-    SignInTarget,
+    AzureSubscriptionRef, CloudCluster, CloudProvider, CloudRunEvent, CloudTestHooks,
+    DiscoverRequest, ImportItem, PreparedCredential, SignInTarget,
 };
+use skopos_core::cluster::ConnectionState;
 use skopos_core::error::ErrorCode;
+use skopos_fakekube::{FakeKube, FakeKubeConfig};
 use tokio::sync::mpsc;
 
 const SUBSCRIPTION: &str = "0b1f6471-1bf0-4dda-aec3-111122223333";
@@ -24,6 +26,101 @@ fn aks_id(subscription: &str, group: &str, name: &str) -> String {
     format!(
         "/subscriptions/{subscription}/resourceGroups/{group}/providers/Microsoft.ContainerService/managedClusters/{name}"
     )
+}
+
+/// Test values only; they stand for no real application.
+const SERVER_ID: &str = "00000000-0000-0000-0000-0000000000aa";
+const CLIENT_ID: &str = "00000000-0000-0000-0000-0000000000bb";
+
+/// The exec `args` `az aks get-credentials` writes for an Entra ID cluster before conversion
+/// (facts §2: the shape kubelogin's source builds).
+const DEVICECODE: &[&str] = &[
+    "get-token",
+    "--login",
+    "devicecode",
+    "--server-id",
+    SERVER_ID,
+    "--client-id",
+    CLIENT_ID,
+    "--tenant-id",
+    TENANT,
+    "--environment",
+    "AzurePublicCloud",
+];
+/// The `args` after `kubelogin convert-kubeconfig -l azurecli` (facts §3).
+const AZURECLI: &[&str] = &["get-token", "--login", "azurecli", "--server-id", SERVER_ID];
+
+/// The legacy `azure` auth provider (`convert.go`'s key names).
+const LEGACY_USER: &str = "users:\n- name: u\n  user:\n    auth-provider:\n      name: azure\n      config:\n\
+    \x20       apiserver-id: 00000000-0000-0000-0000-0000000000aa\n        client-id: 00000000-0000-0000-0000-0000000000bb\n\
+    \x20       tenant-id: 00000000-0000-0000-0000-0000000000cc\n        environment: AzurePublicCloud\n        config-mode: '1'\n";
+
+const EXEC_CREDENTIAL: &str = "{\"apiVersion\":\"client.authentication.k8s.io/v1beta1\",\"kind\":\"ExecCredential\",\"status\":{\"token\":\"fake-token\",\"expirationTimestamp\":\"2099-01-01T00:00:00Z\"}}\n";
+
+/// A kubeconfig for `server` whose one user is `users` (a YAML `users:` list).
+fn aks_kubeconfig(server: &str, users: &str) -> String {
+    format!(
+        "apiVersion: v1\nkind: Config\nclusters:\n- name: aks\n  cluster:\n    server: {server}\n\
+         contexts:\n- name: aks\n  context:\n    cluster: aks\n    user: u\ncurrent-context: aks\n{users}"
+    )
+}
+
+fn kubelogin_user(command: &str, args: &[&str]) -> String {
+    format!(
+        "users:\n- name: u\n  user:\n    exec:\n      apiVersion: client.authentication.k8s.io/v1beta1\n\
+         \x20     command: '{command}'\n      args: [{}]\n",
+        args.join(", ")
+    )
+}
+
+/// A local account: a real self-signed certificate and key, so the client can load them.
+fn certificate_user() -> String {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
+    let key = rcgen::KeyPair::generate().unwrap();
+    let cert = rcgen::CertificateParams::new(vec!["aks-local".to_owned()])
+        .unwrap()
+        .self_signed(&key)
+        .unwrap();
+    format!(
+        "users:\n- name: u\n  user:\n    client-certificate-data: {}\n    client-key-data: {}\n",
+        STANDARD.encode(cert.pem()),
+        STANDARD.encode(key.serialize_pem())
+    )
+}
+
+/// `az aks get-credentials` writes `users` for `server`; `kubelogin convert-kubeconfig`
+/// rewrites the file with an `azurecli` user that runs the fake; `kubelogin get-token` prints
+/// a credential.
+fn import_rules(server: &str, users: &str) -> serde_json::Value {
+    json!([
+        { "tool": "az", "args": ["aks", "get-credentials"],
+          "kubeconfig": aks_kubeconfig(server, users) },
+        { "tool": "kubelogin", "args": ["convert-kubeconfig"],
+          "kubeconfig": aks_kubeconfig(server, &kubelogin_user("{{self}}", AZURECLI)) },
+        { "tool": "kubelogin", "args": ["get-token"], "stdout": EXEC_CREDENTIAL }
+    ])
+}
+
+/// `aks-web` in `rg-Web(prod)`, as discovery lists it.
+fn aks_web(context_name: &str) -> CloudCluster {
+    CloudCluster {
+        provider: CloudProvider::Azure,
+        identity: aks_id(SUBSCRIPTION, "rg-Web(prod)", "aks-web").to_lowercase(),
+        name: "aks-web".into(),
+        location: "westeurope".into(),
+        profile: SUBSCRIPTION.into(),
+        resource_group: Some("rg-Web(prod)".into()),
+        context_name: context_name.into(),
+        already_added: false,
+    }
+}
+
+fn add_item(prepare_id: &str, context_name: &str) -> Vec<ImportItem> {
+    vec![ImportItem {
+        prepare_id: prepare_id.to_owned(),
+        context_name: context_name.to_owned(),
+    }]
 }
 
 /// The `AZURE_CONFIG_DIR` every `az` run of `start_core`'s core gets.
@@ -318,4 +415,282 @@ async fn discovery_lists_aks_clusters_and_keeps_bad_values_off_command_lines() {
         .unwrap_err();
     assert_eq!(none.code, ErrorCode::InvalidInput);
     assert_eq!(fake.calls().len(), before);
+}
+
+#[tokio::test]
+async fn an_entra_cluster_is_converted_added_and_connects() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["az", "kubelogin"]);
+    let kube = FakeKube::start(FakeKubeConfig::default()).await.unwrap();
+    let core = start_core(&root, &fake).await;
+    fake.script(import_rules(
+        &kube.url(),
+        &kubelogin_user("kubelogin", DEVICECODE),
+    ));
+
+    // The window may send the subscription in capitals; core keeps it in lowercase.
+    let mut web = aks_web("Prod/aks-web");
+    web.profile = SUBSCRIPTION.to_uppercase();
+    let prepared = core
+        .cloud_import_prepare("main".into(), vec![web])
+        .await
+        .unwrap();
+    assert_eq!(prepared[0].failure, None, "{prepared:?}");
+    assert_eq!(prepared[0].context_name, "Prod/aks-web");
+    let Some(PreparedCredential::Exec { program, args, env }) = &prepared[0].credential else {
+        panic!("{prepared:?}");
+    };
+    assert_eq!(program, fake.path("kubelogin").to_str().unwrap());
+    assert_eq!(args[..], AZURECLI[..]);
+    assert!(env.is_empty());
+
+    let get = &fake.calls_to("az", &["aks", "get-credentials"])[0];
+    let get_args: Vec<String> = serde_json::from_value(get["args"].clone()).unwrap();
+    assert_eq!(
+        get_args[..9],
+        [
+            "aks",
+            "get-credentials",
+            "--subscription",
+            SUBSCRIPTION,
+            "--resource-group",
+            "rg-Web(prod)",
+            "--name",
+            "aks-web",
+            "--file"
+        ]
+    );
+    assert_eq!(get_args.len(), 10);
+    assert_eq!(get["env"]["AZURE_CONFIG_DIR"], azure_dir(&root));
+    let convert: Vec<String> = serde_json::from_value(
+        fake.calls_to("kubelogin", &["convert-kubeconfig"])[0]["args"].clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        convert,
+        [
+            "convert-kubeconfig",
+            "-l",
+            "azurecli",
+            "--kubeconfig",
+            get_args[9].as_str()
+        ]
+    );
+    assert_eq!(entries(&staging(&root)), 1);
+
+    let outcomes = core
+        .cloud_import_add(
+            "main".into(),
+            add_item(&prepared[0].prepare_id, "Prod/aks-web"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcomes[0].message, None);
+    let id = outcomes[0].cluster_id.clone().unwrap();
+    assert_eq!(entries(&staging(&root)), 0);
+    wait_until("the added cluster", || async {
+        core.catalog_list()
+            .iter()
+            .any(|entry| entry.id == id && entry.exec_allowed)
+    })
+    .await;
+    core.cluster_connect(&id).await.unwrap();
+    wait_until("the connection", || async {
+        core.catalog_list()
+            .iter()
+            .any(|entry| entry.id == id && matches!(entry.state, ConnectionState::Connected { .. }))
+    })
+    .await;
+    assert!(!fake.calls_to("kubelogin", &["get-token"]).is_empty());
+
+    // Listing again, with the id in capitals, marks it.
+    let listed = json!([{ "name": "aks-web", "resourceGroup": "rg-Web(prod)",
+        "location": "westeurope", "id": aks_id(SUBSCRIPTION, "rg-Web(prod)", "aks-web") }]);
+    fake.script(json!([{ "tool": "az", "args": ["aks", "list"], "stdout": listed.to_string() }]));
+    let found = core
+        .cloud_discover(DiscoverRequest::Azure {
+            subscriptions: vec![AzureSubscriptionRef {
+                id: SUBSCRIPTION.to_uppercase(),
+                name: "Prod".into(),
+            }],
+        })
+        .await
+        .unwrap();
+    assert!(found.clusters[0].already_added);
+}
+
+#[tokio::test]
+async fn an_already_converted_kubeconfig_is_not_converted_again() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["az", "kubelogin"]);
+    let core = start_core(&root, &fake).await;
+    let kubelogin = fake.path("kubelogin");
+    fake.script(import_rules(
+        "https://127.0.0.1:9",
+        &kubelogin_user(kubelogin.to_str().unwrap(), AZURECLI),
+    ));
+    // Two clusters with the same default name: the second gets its resource group's segment
+    // (plan deviation 23).
+    let mut api = aks_web("Prod/aks-web");
+    api.resource_group = Some("rg-Api(x)".into());
+    api.identity = aks_id(SUBSCRIPTION, "rg-Api(x)", "aks-web").to_lowercase();
+    let prepared = core
+        .cloud_import_prepare("main".into(), vec![aks_web("Prod/aks-web"), api])
+        .await
+        .unwrap();
+    for row in &prepared {
+        assert!(
+            matches!(row.credential, Some(PreparedCredential::Exec { .. })),
+            "{prepared:?}"
+        );
+    }
+    assert_eq!(prepared[0].context_name, "Prod/aks-web");
+    assert_eq!(prepared[1].context_name, "Prod/aks-web/rg-Api-x");
+    assert!(fake.calls_to("kubelogin", &[]).is_empty());
+}
+
+#[tokio::test]
+async fn a_legacy_azure_auth_provider_is_converted() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["az", "kubelogin"]);
+    let core = start_core(&root, &fake).await;
+    fake.script(import_rules("https://127.0.0.1:9", LEGACY_USER));
+    let prepared = core
+        .cloud_import_prepare("main".into(), vec![aks_web("Prod/aks-web")])
+        .await
+        .unwrap();
+    let Some(PreparedCredential::Exec { args, .. }) = &prepared[0].credential else {
+        panic!("{prepared:?}");
+    };
+    assert_eq!(args[..], AZURECLI[..]);
+    assert_eq!(fake.calls_to("kubelogin", &["convert-kubeconfig"]).len(), 1);
+
+    // A converter that leaves the user as it was fails the row; nothing else runs.
+    fake.script(json!([
+        { "tool": "az", "args": ["aks", "get-credentials"],
+          "kubeconfig": aks_kubeconfig("https://127.0.0.1:9", LEGACY_USER) },
+        { "tool": "kubelogin", "args": ["convert-kubeconfig"] }
+    ]));
+    let prepared = core
+        .cloud_import_prepare("main".into(), vec![aks_web("Prod/aks-web")])
+        .await
+        .unwrap();
+    assert_eq!(prepared[0].credential, None);
+    assert_eq!(
+        prepared[0].failure.as_deref(),
+        Some("The CLI wrote an unexpected credential command.")
+    );
+}
+
+#[tokio::test]
+async fn a_local_account_cluster_needs_no_consent_and_connects() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["az", "kubelogin"]);
+    let kube = FakeKube::start(FakeKubeConfig::default()).await.unwrap();
+    let core = start_core(&root, &fake).await;
+    fake.script(import_rules(&kube.url(), &certificate_user()));
+    let prepared = core
+        .cloud_import_prepare("main".into(), vec![aks_web("Prod/aks-web")])
+        .await
+        .unwrap();
+    assert_eq!(
+        prepared[0].credential,
+        Some(PreparedCredential::Certificate),
+        "{prepared:?}"
+    );
+    assert!(fake.calls_to("kubelogin", &[]).is_empty());
+    let outcomes = core
+        .cloud_import_add(
+            "main".into(),
+            add_item(&prepared[0].prepare_id, "Prod/aks-web"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcomes[0].message, None);
+    let id = outcomes[0].cluster_id.clone().unwrap();
+    // No exec command, so no consent is stored or needed.
+    wait_until("the added cluster", || async {
+        core.catalog_list()
+            .iter()
+            .any(|entry| entry.id == id && !entry.exec_allowed)
+    })
+    .await;
+    core.cluster_connect(&id).await.unwrap();
+    wait_until("the connection", || async {
+        core.catalog_list()
+            .iter()
+            .any(|entry| entry.id == id && matches!(entry.state, ConnectionState::Connected { .. }))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn prepare_refuses_azure_values_the_rules_refuse() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["az", "kubelogin"]);
+    let core = start_core(&root, &fake).await;
+    fake.script(import_rules(
+        "https://127.0.0.1:9",
+        &kubelogin_user("kubelogin", DEVICECODE),
+    ));
+    let mut cases = Vec::new();
+    let mut moved = aks_web("Prod/aks-web");
+    moved.resource_group = Some("rg-other".into());
+    cases.push(moved);
+    let mut no_group = aks_web("Prod/aks-web");
+    no_group.resource_group = None;
+    cases.push(no_group);
+    let mut dot = aks_web("Prod/aks-web");
+    dot.resource_group = Some("rg.".into());
+    dot.identity = aks_id(SUBSCRIPTION, "rg.", "aks-web").to_lowercase();
+    cases.push(dot);
+    let mut not_guid = aks_web("Prod/aks-web");
+    not_guid.profile = "prod".into();
+    cases.push(not_guid);
+    let mut spaced = aks_web("Prod/aks-web");
+    spaced.name = "aks web".into();
+    cases.push(spaced);
+    let mut nowhere = aks_web("Prod/aks-web");
+    nowhere.location = "../x".into();
+    cases.push(nowhere);
+    cases.push(aks_web("Prod (EU)/aks-web"));
+    for cluster in cases {
+        let refused = core
+            .cloud_import_prepare("main".into(), vec![cluster.clone()])
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::InvalidInput, "{cluster:?}");
+    }
+
+    // One cloud per batch (plan deviation 30), and no Google Cloud yet.
+    let mut aws = aks_web("p/web");
+    aws.provider = CloudProvider::Aws;
+    let mixed = core
+        .cloud_import_prepare("main".into(), vec![aks_web("Prod/aks-web"), aws])
+        .await
+        .unwrap_err();
+    assert_eq!(mixed.code, ErrorCode::InvalidInput);
+    assert_eq!(mixed.message, "Pick clusters from one cloud at a time.");
+    let mut gcp = aks_web("p/web");
+    gcp.provider = CloudProvider::Gcp;
+    let later = core
+        .cloud_import_prepare("main".into(), vec![gcp])
+        .await
+        .unwrap_err();
+    assert_eq!(later.code, ErrorCode::Unsupported);
+    assert!(fake.calls().is_empty());
+
+    // Without kubelogin nothing runs either.
+    let az_only = FakeCloud::new(&["az"]);
+    core.set_cloud_test_hooks(CloudTestHooks {
+        search_path: Some(az_only.search_path()),
+        azure_config_dir: Some(root.path().join("home").join(".azure")),
+        ..CloudTestHooks::default()
+    });
+    let missing = core
+        .cloud_import_prepare("main".into(), vec![aks_web("Prod/aks-web")])
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code, ErrorCode::ToolMissing);
+    assert!(az_only.calls().is_empty());
 }
