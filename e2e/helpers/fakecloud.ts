@@ -24,6 +24,22 @@ export const CLOUD = {
   context: "Prod-ReadOnly/web",
 };
 
+/** What the fake `az` knows. */
+export const AZURE = {
+  subscription: "0b1f6471-1bf0-4dda-aec3-111122223333",
+  subscriptionName: "Prod Subscription",
+  tenant: "00000000-0000-0000-0000-0000000000cc",
+  account: "dev@example.com",
+  resourceGroup: "rg-web",
+  cluster: "aks-web",
+  location: "eastus",
+  /** The cluster's identity in core: its resource id in lowercase. */
+  identity:
+    "/subscriptions/0b1f6471-1bf0-4dda-aec3-111122223333/resourcegroups/rg-web/providers/microsoft.containerservice/managedclusters/aks-web",
+  /** The default context name: the subscription's segment, then the cluster. */
+  context: "Prod-Subscription/aks-web",
+};
+
 const ACCESS_TOKEN = "fake-access-token";
 
 /** The folder of the fake `aws`, which the spec reads from the inherited environment. */
@@ -153,8 +169,105 @@ function rules(server: string, marker: string): unknown[] {
 }
 
 /**
- * A fake `aws` (a copy of skopos-fakecloud) in its own folder, a fake portal and a fakekube
- * for the clusters. The app finds them through the e2e hooks it reads from the environment.
+ * The fake `az` and `kubelogin`'s rules. `marker` appears once `az login` ran. The AKS user is
+ * a device-code kubelogin entry, which the fake `kubelogin convert-kubeconfig` turns into an
+ * `azurecli` entry that runs the fake itself.
+ */
+function azureRules(server: string, marker: string): unknown[] {
+  const user = { name: AZURE.account, type: "user" };
+  const subscription = {
+    id: AZURE.subscription,
+    name: AZURE.subscriptionName,
+    tenantId: AZURE.tenant,
+    isDefault: true,
+    state: "Enabled",
+    user,
+  };
+  const cluster = {
+    name: AZURE.cluster,
+    resourceGroup: AZURE.resourceGroup,
+    location: AZURE.location,
+    id: `/subscriptions/${AZURE.subscription}/resourceGroups/${AZURE.resourceGroup}/providers/Microsoft.ContainerService/managedClusters/${AZURE.cluster}`,
+  };
+  const kubeconfig = (command: string, login: string) =>
+    [
+      "apiVersion: v1",
+      "kind: Config",
+      "clusters:",
+      `- name: ${AZURE.cluster}`,
+      "  cluster:",
+      `    server: ${server}`,
+      "contexts:",
+      `- name: ${AZURE.cluster}`,
+      "  context:",
+      `    cluster: ${AZURE.cluster}`,
+      "    user: u",
+      `current-context: ${AZURE.cluster}`,
+      "users:",
+      "- name: u",
+      "  user:",
+      "    exec:",
+      "      apiVersion: client.authentication.k8s.io/v1beta1",
+      `      command: '${command}'`,
+      `      args: [get-token, --login, ${login}, --server-id, 00000000-0000-0000-0000-0000000000aa]`,
+      "",
+    ].join("\n");
+  const credential = JSON.stringify({
+    apiVersion: "client.authentication.k8s.io/v1beta1",
+    kind: "ExecCredential",
+    status: { token: "fake-token", expirationTimestamp: "2099-01-01T00:00:00Z" },
+  });
+  const version = {
+    "azure-cli": "2.80.0",
+    "azure-cli-core": "2.80.0",
+    "azure-cli-telemetry": "1.1.0",
+    extensions: {},
+  };
+  return [
+    { tool: "az", args: ["version"], stdout: `${JSON.stringify(version)}\n` },
+    {
+      tool: "az",
+      args: ["account", "show"],
+      ifFile: marker,
+      stdout: `${JSON.stringify({ id: AZURE.subscription, user })}\n`,
+    },
+    {
+      tool: "az",
+      args: ["account", "show"],
+      stderr: "Please run 'az login' to setup account.\n",
+      exit: 1,
+    },
+    {
+      tool: "az",
+      args: ["login"],
+      stdout: "Signed in to the fake tenant.\n",
+      writeFiles: [{ path: marker, content: "" }],
+    },
+    { tool: "az", args: ["account", "list"], stdout: `${JSON.stringify([subscription])}\n` },
+    { tool: "az", args: ["aks", "list"], stdout: `${JSON.stringify([cluster])}\n` },
+    {
+      tool: "az",
+      args: ["aks", "get-credentials"],
+      kubeconfig: kubeconfig("kubelogin", "devicecode"),
+    },
+    {
+      tool: "kubelogin",
+      args: ["--version"],
+      stdout: "kubelogin version \ngit hash: v0.2.10/0123abc\nGo version: go1.24.0\n",
+    },
+    {
+      tool: "kubelogin",
+      args: ["convert-kubeconfig"],
+      kubeconfig: kubeconfig("{{self}}", "azurecli"),
+    },
+    { tool: "kubelogin", args: ["get-token"], stdout: `${credential}\n` },
+  ];
+}
+
+/**
+ * A fake `aws`, `az` and `kubelogin` (copies of skopos-fakecloud) in their own folder, a fake
+ * portal and a fakekube for the clusters. The app finds them through the e2e hooks it reads
+ * from the environment.
  */
 export async function startCloudFixture() {
   if (!fs.existsSync(BINARY)) {
@@ -165,27 +278,37 @@ export async function startCloudFixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "skopos-e2e-cloud-"));
   const bin = path.join(root, "bin");
   fs.mkdirSync(bin);
-  const aws = path.join(bin, `aws${EXE}`);
-  fs.copyFileSync(BINARY, aws);
-  fs.chmodSync(aws, 0o755);
+  for (const tool of ["aws", "az", "kubelogin"]) {
+    const copy = path.join(bin, `${tool}${EXE}`);
+    fs.copyFileSync(BINARY, copy);
+    fs.chmodSync(copy, 0o755);
+  }
+  const azure = path.join(root, "azure");
   const kube = await startFakeKube({ kubeconfigPath: path.join(root, "fake"), context: "fake" });
   const portal = await startFakePortal();
   fs.writeFileSync(
     path.join(bin, "fakecloud.json"),
-    JSON.stringify({ rules: rules(kube.url, path.join(bin, "signed-in")) }),
+    JSON.stringify({
+      rules: [
+        ...rules(kube.url, path.join(bin, "signed-in")),
+        ...azureRules(kube.url, path.join(bin, "az-signed-in")),
+      ],
+    }),
   );
-  // The developer's own AWS settings must not reach the app.
-  for (const name of ["AWS_CONFIG_FILE", "AWS_PROFILE", "AWS_DEFAULT_PROFILE"]) {
+  // The developer's own AWS and Azure settings must not reach the app.
+  for (const name of ["AWS_CONFIG_FILE", "AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AZURE_CONFIG_DIR"]) {
     delete process.env[name];
   }
   // The app inherits these from the launcher, which starts it next, and so does the spec.
   process.env.SKOPOS_E2E_CLOUD_PATH = bin;
   process.env.SKOPOS_E2E_AWS_PORTAL = portal.url;
+  process.env.SKOPOS_E2E_AZURE_CONFIG_DIR = azure;
   return {
     kubeconfigs: {},
     async stop() {
       delete process.env.SKOPOS_E2E_CLOUD_PATH;
       delete process.env.SKOPOS_E2E_AWS_PORTAL;
+      delete process.env.SKOPOS_E2E_AZURE_CONFIG_DIR;
       await portal.stop();
       await kube.stop();
       fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
