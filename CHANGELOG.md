@@ -6,6 +6,8 @@ release notes (see `docs/releasing.md`).
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-10
+
 - **Project site:** the landing page has a new layout. The hero sets its text beside a picture of the app. The
   parts of the window (Overview, Topology, Tables, Filter, YAML, Splits and Palette) are tabs that advance by
   themselves until you pick one. Six features each have a short clip of the app beside three points: the catalog,
