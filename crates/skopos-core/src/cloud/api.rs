@@ -19,9 +19,9 @@ use super::import::{self, Staged};
 use super::runs::{self, SignInCommand};
 use super::CloudRunEvent;
 use super::{
-    validate, AwsAccount, AwsConfigView, AwsProfile, AwsProfileSave, AwsSsoSession, CloudProvider,
-    CloudTestHooks, CloudTool, CloudToolStatus, DiscoverRequest, Discovery, SignInStatus,
-    SignInTarget,
+    validate, AwsAccount, AwsConfigView, AwsProfile, AwsProfileSave, AwsSsoSession,
+    AzureSubscription, AzureSubscriptionRef, CloudProvider, CloudTestHooks, CloudTool,
+    CloudToolStatus, DiscoverRequest, Discovery, SignInStatus, SignInTarget,
 };
 use super::{
     CloudCluster, CloudImport, ImportItem, ImportOutcome, PreparedCluster, PreparedCredential,
@@ -51,8 +51,18 @@ impl AppCore {
         aws::eks::regions(&self.cloud().cli, &found).await
     }
 
-    /// The clusters the request's profile can see in its locations (spec §6.1.6).
+    /// The enabled subscriptions the Azure CLI is signed in to (spec §6.2).
+    pub async fn cloud_azure_subscriptions(&self) -> CoreResult<Vec<AzureSubscription>> {
+        azure::subscriptions(&self.cloud().cli).await
+    }
+
+    /// The clusters the request can see in its locations (spec §6.1.6, §6.2).
     pub async fn cloud_discover(&self, request: DiscoverRequest) -> CoreResult<Discovery> {
+        let catalog: HashSet<String> = self
+            .catalog_list()
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect();
         match request {
             DiscoverRequest::Aws { profile, regions } => {
                 if regions.is_empty() || regions.len() > 40 {
@@ -61,26 +71,48 @@ impl AppCore {
                         "Pick between 1 and 40 regions.",
                     ));
                 }
-                for region in &regions {
-                    validate::aws_region(region)?;
+                let mut unique: Vec<String> = Vec::new();
+                for region in regions {
+                    validate::aws_region(&region)?;
+                    if !unique.contains(&region) {
+                        unique.push(region);
+                    }
                 }
                 let found = self.aws_profile(&profile).await?;
-                let catalog: HashSet<String> = self
-                    .catalog_list()
-                    .into_iter()
-                    .map(|entry| entry.id)
-                    .collect();
                 let added = self
                     .cloud()
                     .imports
                     .added(&catalog, CloudProvider::Aws, &profile);
-                aws::eks::discover(&self.cloud().cli, &found, regions, &added).await
+                aws::eks::discover(&self.cloud().cli, &found, unique, &added).await
             }
-            // Task 4 lists AKS clusters here.
-            DiscoverRequest::Azure { .. } => Err(IpcError::new(
-                ErrorCode::Unsupported,
-                "Azure clusters cannot be listed yet.",
-            )),
+            DiscoverRequest::Azure { subscriptions } => {
+                if subscriptions.is_empty() || subscriptions.len() > 40 {
+                    return Err(IpcError::new(
+                        ErrorCode::InvalidInput,
+                        "Pick between 1 and 40 subscriptions.",
+                    ));
+                }
+                let mut picked: Vec<AzureSubscriptionRef> = Vec::new();
+                for subscription in subscriptions {
+                    validate::azure_subscription_id(&subscription.id)?;
+                    let id = subscription.id.to_ascii_lowercase();
+                    if picked.iter().all(|seen| seen.id != id) {
+                        picked.push(AzureSubscriptionRef {
+                            id,
+                            name: subscription.name,
+                        });
+                    }
+                }
+                let mut added = HashSet::new();
+                for subscription in &picked {
+                    added.extend(self.cloud().imports.added(
+                        &catalog,
+                        CloudProvider::Azure,
+                        &subscription.id,
+                    ));
+                }
+                azure::discover(&self.cloud().cli, picked, &added).await
+            }
         }
     }
 

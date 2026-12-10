@@ -901,3 +901,21 @@ async fn sign_in_again_reconnects_every_cluster_with_the_same_key() {
         }
     ));
 }
+
+#[tokio::test]
+async fn a_region_listed_twice_is_asked_once() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["aws"]);
+    let core = core_with_profile(&root, &fake).await;
+    fake.script(json!([{ "tool": "aws", "args": ["eks", "list-clusters"],
+        "stdout": "{\"clusters\":[\"web\"]}" }]));
+    let found = core
+        .cloud_discover(DiscoverRequest::Aws {
+            profile: "prod-admin".into(),
+            regions: vec!["us-east-1".into(), "us-east-1".into()],
+        })
+        .await
+        .unwrap();
+    assert_eq!(found.clusters.len(), 1);
+    assert_eq!(fake.calls_to("aws", &["eks", "list-clusters"]).len(), 1);
+}

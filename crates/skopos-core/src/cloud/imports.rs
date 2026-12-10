@@ -1,5 +1,6 @@
 //! The clusters the wizard added (`cloud-imports.json`, spec §7.4). An entry counts while the
-//! catalog holds its cluster id; it is never pruned (plan deviation 12). It matches on provider, identity and profile..
+//! catalog holds its cluster id; it is never pruned (phase 1 plan deviation 12). It matches on
+//! provider, identity and profile (an AWS profile, or an Azure subscription id).
 
 use std::collections::HashSet;
 use std::path::Path;

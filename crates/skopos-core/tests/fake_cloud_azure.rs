@@ -7,12 +7,24 @@ mod cloud_support;
 
 use cloud_support::{start_core, until_finished, FakeCloud};
 use serde_json::json;
-use skopos_core::cloud::{CloudProvider, CloudRunEvent, CloudTestHooks, SignInTarget};
+use skopos_core::cloud::{
+    AzureSubscriptionRef, CloudProvider, CloudRunEvent, CloudTestHooks, DiscoverRequest,
+    SignInTarget,
+};
 use skopos_core::error::ErrorCode;
 use tokio::sync::mpsc;
 
 const SUBSCRIPTION: &str = "0b1f6471-1bf0-4dda-aec3-111122223333";
 const ACCOUNT: &str = "dev@example.com";
+const DEV: &str = "aaaaaaaa-0000-0000-0000-000000000002";
+const TENANT: &str = "00000000-0000-0000-0000-0000000000cc";
+
+/// An AKS resource id, as the ARM examples spell it.
+fn aks_id(subscription: &str, group: &str, name: &str) -> String {
+    format!(
+        "/subscriptions/{subscription}/resourceGroups/{group}/providers/Microsoft.ContainerService/managedClusters/{name}"
+    )
+}
 
 /// The `AZURE_CONFIG_DIR` every `az` run of `start_core`'s core gets.
 fn azure_dir(root: &tempfile::TempDir) -> String {
@@ -149,4 +161,161 @@ async fn an_az_login_that_leaves_no_account_fails_and_a_missing_az_is_an_error()
         .await
         .unwrap_err();
     assert_eq!(missing.code, ErrorCode::ToolMissing);
+}
+
+#[tokio::test]
+async fn subscriptions_keep_the_enabled_ones_and_signed_out_lists_none() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["az"]);
+    let core = start_core(&root, &fake).await;
+    let listed = json!([
+        { "id": SUBSCRIPTION, "name": "Prod (EU) — main", "tenantId": TENANT, "isDefault": true,
+          "state": "Enabled", "user": { "name": ACCOUNT, "type": "user" } },
+        { "id": DEV.to_uppercase(), "name": "Dev", "tenantId": TENANT, "isDefault": false,
+          "state": "Enabled" },
+        { "id": "00000000-0000-0000-0000-000000000003", "name": "Old", "isDefault": false,
+          "state": "Disabled" },
+        { "id": "00000000-0000-0000-0000-000000000004", "name": "Late", "isDefault": false,
+          "state": "Warned" },
+        { "id": "not-a-guid", "name": "Odd", "isDefault": false, "state": "Enabled" }
+    ]);
+    fake.script(json!([{ "tool": "az", "args": ["account", "list"], "stdout": listed.to_string(),
+        "stderr": "A few accounts are skipped as they don't have 'Enabled' state. Use '--all' to display them.\n" }]));
+    let found = core.cloud_azure_subscriptions().await.unwrap();
+    let ids: Vec<&str> = found.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, [DEV, SUBSCRIPTION]);
+    assert_eq!(found[1].name, "Prod (EU) — main");
+    assert_eq!(found[1].tenant_id, TENANT);
+    assert!(found[1].is_default && !found[0].is_default);
+    let call = &fake.calls_to("az", &["account", "list"])[0];
+    assert_eq!(call["args"], json!(["account", "list", "--output", "json"]));
+    assert_eq!(call["env"]["AZURE_CONFIG_DIR"], azure_dir(&root));
+
+    // Signed out, the CLI prints [] and a warning, and exits 0 (facts §4).
+    fake.script(
+        json!([{ "tool": "az", "args": ["account", "list"], "stdout": "[]\n",
+        "stderr": "Please run \"az login\" to access your accounts.\n" }]),
+    );
+    assert!(core.cloud_azure_subscriptions().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn discovery_lists_aks_clusters_and_keeps_bad_values_off_command_lines() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["az"]);
+    let core = start_core(&root, &fake).await;
+    let listed = json!([
+        { "name": "aks-web", "resourceGroup": "rg-Web(prod)", "location": "westeurope",
+          "id": aks_id(SUBSCRIPTION, "rg-Web(prod)", "aks-web") },
+        // No resourceGroup field, and a lowercase `resourcegroups` segment.
+        { "name": "aks-api", "location": "westeurope",
+          "id": aks_id(SUBSCRIPTION, "rg-api", "aks-api").replace("resourceGroups", "resourcegroups") },
+        { "name": "web app", "resourceGroup": "rg-x", "location": "westeurope",
+          "id": aks_id(SUBSCRIPTION, "rg-x", "web app") },
+        { "name": "aks-dot", "resourceGroup": "rg.", "location": "westeurope",
+          "id": aks_id(SUBSCRIPTION, "rg.", "aks-dot") },
+        { "name": "aks-other", "resourceGroup": "rg-x", "location": "westeurope",
+          "id": aks_id(DEV, "rg-x", "aks-other") }
+    ]);
+    fake.script(json!([
+        { "tool": "az", "args": ["aks", "list", "--subscription", SUBSCRIPTION],
+          "stdout": listed.to_string() },
+        { "tool": "az", "args": ["aks", "list", "--subscription", DEV],
+          "stderr": "ERROR: (AuthorizationFailed) The client has no authorization to list clusters.\n",
+          "exit": 1 }
+    ]));
+    let found = core
+        .cloud_discover(DiscoverRequest::Azure {
+            subscriptions: vec![
+                AzureSubscriptionRef {
+                    id: SUBSCRIPTION.to_uppercase(),
+                    name: "Prod (EU) — main".into(),
+                },
+                AzureSubscriptionRef {
+                    id: DEV.into(),
+                    name: "Dev".into(),
+                },
+                AzureSubscriptionRef {
+                    id: SUBSCRIPTION.into(),
+                    name: "Prod again".into(),
+                },
+            ],
+        })
+        .await
+        .unwrap();
+    let names: Vec<&str> = found.clusters.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["aks-api", "aks-web"]);
+    let web = &found.clusters[1];
+    assert_eq!(web.provider, CloudProvider::Azure);
+    assert_eq!(
+        web.identity,
+        aks_id(SUBSCRIPTION, "rg-Web(prod)", "aks-web").to_lowercase()
+    );
+    assert_eq!(web.profile, SUBSCRIPTION);
+    assert_eq!(web.resource_group.as_deref(), Some("rg-Web(prod)"));
+    assert_eq!(web.location, "westeurope");
+    assert_eq!(web.context_name, "Prod-EU-main/aks-web");
+    assert!(!web.already_added);
+    assert_eq!(found.clusters[0].resource_group.as_deref(), Some("rg-api"));
+    assert_eq!(found.failures.len(), 4, "{:?}", found.failures);
+    assert!(found
+        .failures
+        .iter()
+        .any(|f| f.location == DEV && f.message.contains("AuthorizationFailed")));
+    for bad in ["web app", "rg.", "aks-other"] {
+        assert!(
+            found
+                .failures
+                .iter()
+                .any(|f| f.location == SUBSCRIPTION && f.message.contains(bad)),
+            "{bad}"
+        );
+    }
+    // One run per subscription, and neither a refused value nor a display name on a command
+    // line.
+    let runs = fake.calls_to("az", &["aks", "list"]);
+    assert_eq!(runs.len(), 2);
+    assert_eq!(
+        runs[0]["args"],
+        json!([
+            "aks",
+            "list",
+            "--subscription",
+            SUBSCRIPTION,
+            "--output",
+            "json"
+        ])
+    );
+    assert!(runs
+        .iter()
+        .all(|run| run["env"]["AZURE_CONFIG_DIR"] == azure_dir(&root).as_str()));
+    for call in fake.calls() {
+        let args = call["args"].to_string();
+        assert!(
+            !args.contains("web app") && !args.contains("Prod"),
+            "{args}"
+        );
+    }
+
+    // A subscription id the rules refuse, or none at all, stops the request before anything
+    // runs.
+    let before = fake.calls().len();
+    let bad = core
+        .cloud_discover(DiscoverRequest::Azure {
+            subscriptions: vec![AzureSubscriptionRef {
+                id: "prod".into(),
+                name: "Prod".into(),
+            }],
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(bad.code, ErrorCode::InvalidInput);
+    let none = core
+        .cloud_discover(DiscoverRequest::Azure {
+            subscriptions: vec![],
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(none.code, ErrorCode::InvalidInput);
+    assert_eq!(fake.calls().len(), before);
 }
