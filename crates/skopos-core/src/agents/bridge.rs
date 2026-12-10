@@ -113,12 +113,9 @@ mod tests {
 
     #[test]
     fn nothing_listening_exits_1() {
-        // Bound but never listening: the connect is refused, and no test running beside this
-        // one can take the port before it, as one could after a released listener.
-        let held = tokio::net::TcpSocket::new_v4().unwrap();
-        held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let port = held.local_addr().unwrap().port();
-        assert_eq!(run_agent_mcp(&format!("127.0.0.1:{port}"), "t0k3n"), FAILED);
-        drop(held);
+        // Port 1: binding port 0 never hands it out, so no test running beside this one can
+        // listen there (a released ephemeral port can be taken again at once). A socket bound
+        // without listening is no substitute: macOS drops the SYN and the connect hangs.
+        assert_eq!(run_agent_mcp("127.0.0.1:1", "t0k3n"), FAILED);
     }
 }

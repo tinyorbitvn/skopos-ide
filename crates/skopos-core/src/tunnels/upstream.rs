@@ -307,15 +307,12 @@ mod tests {
 
     #[tokio::test]
     async fn an_unreachable_proxy_names_its_address() {
-        // Bound but never listening: the dial is refused, and no test running beside this one
-        // can take the port before it, as one could after a released listener.
-        let held = tokio::net::TcpSocket::new_v4().unwrap();
-        held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-        let port = held.local_addr().unwrap().port();
-        let upstream = ProxyUpstream::new(&format!("http://127.0.0.1:{port}"), None).unwrap();
+        // Port 1: binding port 0 never hands it out, so no test running beside this one can
+        // listen there (a released ephemeral port can be taken again at once). A socket bound
+        // without listening is no substitute: macOS drops the SYN and the dial hangs.
+        let upstream = ProxyUpstream::new("http://127.0.0.1:1", None).unwrap();
         let reason = upstream.dial("x", 1).await.err().unwrap().reason();
-        assert!(reason.contains(&format!("127.0.0.1:{port}")), "{reason}");
-        drop(held);
+        assert!(reason.contains("127.0.0.1:1"), "{reason}");
     }
 
     #[tokio::test]
