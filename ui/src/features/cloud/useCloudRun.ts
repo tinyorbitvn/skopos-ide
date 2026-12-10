@@ -119,5 +119,10 @@ export function useCloudRun(
     else cancelWanted.current = true;
   }, []);
 
-  return { view, start, cancel };
+  /** Forgets how the last run ended, so the owner shows its status again. Not while running. */
+  const clear = useCallback(() => {
+    setView((v) => (v.running ? v : IDLE));
+  }, []);
+
+  return { view, start, cancel, clear };
 }

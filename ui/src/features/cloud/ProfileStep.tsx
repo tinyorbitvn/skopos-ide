@@ -8,6 +8,7 @@ import { useCloudWizard, type WizardChoice } from "../../stores/cloudWizard";
 import { AzureProfile } from "./AzureProfile";
 import { AWS_REGIONS } from "./awsRegions";
 import styles from "./CloudWizardDialog.module.css";
+import { GcpProfile } from "./GcpProfile";
 import { useLoad } from "./useLoad";
 import { WizardFooter } from "./WizardFooter";
 
@@ -257,12 +258,15 @@ function NewSessionForm(props: {
   );
 }
 
-/** Step 2: the AWS config's sessions and profiles, or the Azure CLI's account. */
+/** Step 2: the AWS config's sessions and profiles, the Azure CLI's account, or a gcloud configuration. */
 export function ProfileStep(props: { onCancel(): void }) {
   const provider = useCloudWizard((s) => s.provider);
-  return provider === "azure" ? (
-    <AzureProfile onCancel={props.onCancel} />
-  ) : (
-    <AwsProfileStep onCancel={props.onCancel} />
-  );
+  switch (provider) {
+    case "aws":
+      return <AwsProfileStep onCancel={props.onCancel} />;
+    case "azure":
+      return <AzureProfile onCancel={props.onCancel} />;
+    case "gcp":
+      return <GcpProfile onCancel={props.onCancel} />;
+  }
 }

@@ -3,7 +3,7 @@ import { Button, ErrorNotice, Spinner } from "../../design";
 import { api } from "../../ipc/api";
 import { useCloudWizard } from "../../stores/cloudWizard";
 import styles from "./CloudWizardDialog.module.css";
-import { statusText } from "./SignInStep";
+import { statusText } from "./signInText";
 import { useLoad } from "./useLoad";
 import { WizardFooter } from "./WizardFooter";
 

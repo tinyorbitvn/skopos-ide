@@ -3,6 +3,7 @@ import { beforeEach, expect, test } from "vitest";
 import type { AwsConfigView } from "../../ipc/generated/AwsConfigView";
 import type { AwsProfile } from "../../ipc/generated/AwsProfile";
 import type { AwsSsoSession } from "../../ipc/generated/AwsSsoSession";
+import type { GcpConfiguration } from "../../ipc/generated/GcpConfiguration";
 import {
   resetCloudWizardForTest,
   useCloudWizard,
@@ -178,4 +179,115 @@ test("Azure says Not signed in, and a failed check can be retried", async () => 
   expect((screen.getByTestId("cloud-next") as HTMLButtonElement).disabled).toBe(
     false,
   );
+});
+
+const DEFAULT: GcpConfiguration = {
+  name: "default",
+  isActive: true,
+  account: null,
+  project: null,
+};
+
+const WORK: GcpConfiguration = {
+  name: "work",
+  isActive: false,
+  account: "dev@example.com",
+  project: "my-proj",
+};
+
+test("Google Cloud lists the gcloud configurations and picks one", async () => {
+  useCloudWizard.getState().setProvider("gcp");
+  const ipc = mockBackend({ cloud_gcp_configurations: () => [DEFAULT, WORK] });
+  render(<ProfileStep onCancel={() => undefined} />);
+  const list = await screen.findByTestId("cloud-gcp-configurations");
+  expect(list.textContent).toContain("Active");
+  expect(list.textContent).toContain("dev@example.com · my-proj");
+  expect(list.textContent).toContain("No account · No project");
+  expect(ipc.callsTo("cloud_aws_config")).toHaveLength(0);
+  const next = screen.getByTestId("cloud-next") as HTMLButtonElement;
+  expect(next.disabled).toBe(true);
+  fireEvent.click(screen.getByTestId("cloud-gcp-configuration-work"));
+  expect(useCloudWizard.getState().gcpConfiguration).toEqual(WORK);
+  expect(next.disabled).toBe(false);
+  fireEvent.click(next);
+  expect(useCloudWizard.getState().step).toBe(3);
+});
+
+test("a new gcloud configuration is created without activating it, and chosen", async () => {
+  useCloudWizard.getState().setProvider("gcp");
+  let created = false;
+  const ipc = mockBackend({
+    cloud_gcp_configurations: () => [DEFAULT],
+    cloud_gcp_configuration_create: (args: { name: string }) => {
+      if (args.name === "taken")
+        throw new Error(
+          "ERROR: (gcloud.config.configurations.create) Cannot create configuration [taken], it already exists.",
+        );
+      created = true;
+      return [DEFAULT, { ...WORK, account: null, project: null }];
+    },
+  });
+  render(<ProfileStep onCancel={() => undefined} />);
+  fireEvent.click(await screen.findByTestId("cloud-gcp-new-configuration"));
+  const form = screen.getByTestId("cloud-gcp-configuration-form");
+  const create = () =>
+    screen.getByTestId("cloud-gcp-configuration-create") as HTMLButtonElement;
+  expect(form.textContent).toContain(
+    "Runs gcloud config configurations create NAME --no-activate",
+  );
+  // The UI checks gcloud's rule first (spec §10.2, plan deviation 53).
+  fireEvent.change(screen.getByTestId("cloud-gcp-configuration-name"), {
+    target: { value: "Work" },
+  });
+  expect(
+    screen.getByText(
+      "Use lowercase letters, digits and hyphens, and start with a letter.",
+    ),
+  ).toBeTruthy();
+  expect(create().disabled).toBe(true);
+  // gcloud's own refusal shows as it is.
+  fireEvent.change(screen.getByTestId("cloud-gcp-configuration-name"), {
+    target: { value: "taken" },
+  });
+  fireEvent.click(create());
+  expect(
+    await screen.findByText(
+      "ERROR: (gcloud.config.configurations.create) Cannot create configuration [taken], it already exists.",
+    ),
+  ).toBeTruthy();
+  fireEvent.change(screen.getByTestId("cloud-gcp-configuration-name"), {
+    target: { value: "work" },
+  });
+  expect(form.textContent).toContain(
+    "Runs gcloud config configurations create work --no-activate",
+  );
+  fireEvent.click(screen.getByTestId("cloud-gcp-configuration-create"));
+  await waitFor(() => expect(created).toBe(true));
+  expect(ipc.callsTo("cloud_gcp_configuration_create")[1]).toEqual({
+    name: "work",
+  });
+  expect(
+    await screen.findByTestId("cloud-gcp-configuration-work"),
+  ).toBeTruthy();
+  expect(useCloudWizard.getState().gcpConfiguration?.name).toBe("work");
+  expect((screen.getByTestId("cloud-next") as HTMLButtonElement).disabled).toBe(
+    false,
+  );
+});
+
+test("gcloud configurations that cannot be listed show the message and retry", async () => {
+  useCloudWizard.getState().setProvider("gcp");
+  let calls = 0;
+  mockBackend({
+    cloud_gcp_configurations: () => {
+      calls += 1;
+      if (calls === 1) throw new Error("gcloud was not found on PATH.");
+      return [];
+    },
+  });
+  render(<ProfileStep onCancel={() => undefined} />);
+  expect(await screen.findByText("gcloud was not found on PATH.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByText("No gcloud configurations")).toBeTruthy();
+  expect(screen.getByTestId("cloud-gcp-new-configuration")).toBeTruthy();
 });
