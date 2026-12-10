@@ -231,3 +231,35 @@ test("Back discards the prepared kubeconfigs, and a failed prepare retries", asy
   );
   expect(useCloudWizard.getState().step).toBe(4);
 });
+
+test("an Azure batch reads Location and shows a local account's certificate", async () => {
+  const aks: CloudCluster = {
+    provider: "azure",
+    identity:
+      "/subscriptions/0b1f6471-1bf0-4dda-aec3-111122223333/resourcegroups/rg-web/providers/microsoft.containerservice/managedclusters/aks-web",
+    name: "aks-web",
+    location: "westeurope",
+    profile: "0b1f6471-1bf0-4dda-aec3-111122223333",
+    resourceGroup: "rg-web",
+    contextName: "Prod/aks-web",
+    alreadyAdded: false,
+  };
+  useCloudWizard.setState({ provider: "azure", selected: [aks] });
+  mockBackend({
+    cloud_import_prepare: () => [
+      {
+        prepareId: "p1",
+        identity: aks.identity,
+        name: "aks-web",
+        location: "westeurope",
+        contextName: "Prod/aks-web",
+        credential: { kind: "certificate" },
+        failure: null,
+      },
+    ],
+  });
+  renderReview();
+  expect(await screen.findByText("Certificate (local account)")).toBeTruthy();
+  expect(screen.getByRole("columnheader", { name: "Location" })).toBeTruthy();
+  expect(screen.queryByRole("columnheader", { name: "Region" })).toBeNull();
+});

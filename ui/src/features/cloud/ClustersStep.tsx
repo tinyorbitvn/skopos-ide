@@ -1,22 +1,15 @@
 import { type ReactNode, useEffect, useId, useState } from "react";
-import {
-  Badge,
-  Button,
-  EmptyState,
-  ErrorNotice,
-  Input,
-  Select,
-  Spinner,
-} from "../../design";
+import { Button, ErrorNotice, Input, Select, Spinner } from "../../design";
 import { api } from "../../ipc/api";
 import { failureMessage } from "../../ipc/client";
 import type { AwsProfile } from "../../ipc/generated/AwsProfile";
 import type { AwsSsoSession } from "../../ipc/generated/AwsSsoSession";
-import type { CloudCluster } from "../../ipc/generated/CloudCluster";
 import type { Discovery } from "../../ipc/generated/Discovery";
 import { useCloudWizard } from "../../stores/cloudWizard";
+import { AzureClusters } from "./AzureClusters";
 import { AWS_REGIONS } from "./awsRegions";
 import styles from "./CloudWizardDialog.module.css";
+import { ClusterList } from "./ClusterList";
 import { type Load, useLoad } from "./useLoad";
 import { WizardFooter } from "./WizardFooter";
 
@@ -29,12 +22,15 @@ export function suggestProfileName(account: string, role: string): string {
 }
 
 /**
- * Step 4 (cloud wizard spec §8.3). A chosen profile opens at the regions. A session first
- * makes a profile: account, role, name and region, then Save profile and list clusters.
+ * Step 4 (cloud wizard spec §8.3). AWS: a chosen profile opens at the regions; a session first
+ * makes a profile (account, role, name and region, then Save profile and list clusters).
+ * Azure: subscriptions, then clusters.
  */
 export function ClustersStep(props: { onCancel(): void }) {
+  const provider = useCloudWizard((s) => s.provider);
   const choice = useCloudWizard((s) => s.choice);
   const profile = useCloudWizard((s) => s.profile);
+  if (provider === "azure") return <AzureClusters onCancel={props.onCancel} />;
   if (profile !== null)
     return <ClusterPicker profile={profile} onCancel={props.onCancel} />;
   if (choice?.kind === "session") {
@@ -320,14 +316,6 @@ function ClusterPicker(props: { profile: AwsProfile; onCancel(): void }) {
     }
   }
 
-  function toggle(cluster: CloudCluster, on: boolean): void {
-    setSelected(
-      on
-        ? [...selected, cluster]
-        : selected.filter((c) => c.identity !== cluster.identity),
-    );
-  }
-
   const regionInput = (
     <>
       <Input
@@ -394,77 +382,18 @@ function ClusterPicker(props: { profile: AwsProfile; onCancel(): void }) {
     );
   }
 
-  let clusters: ReactNode = null;
-  if (listing?.state === "loading") {
-    clusters = <Spinner label="Listing clusters" />;
-  } else if (listing?.state === "error") {
-    clusters = (
-      <ErrorNotice
-        title="Could not list the clusters"
-        message={listing.message}
-        onRetry={() => void list()}
-      />
-    );
-  } else if (
-    listing?.state === "ready" &&
-    listing.value.clusters.length === 0 &&
-    listing.value.failures.length === 0
-  ) {
-    clusters = <EmptyState title="No EKS clusters in these regions" />;
-  } else if (listing?.state === "ready") {
-    clusters = (
-      <div className={styles.tableBox}>
-        <table className={styles.table}>
-          <thead>
-            <tr>
-              <th className={styles.checkCol} aria-label="Add" />
-              <th>Name</th>
-              <th>Region</th>
-              <th>Profile</th>
-            </tr>
-          </thead>
-          <tbody>
-            {listing.value.clusters.map((cluster) => (
-              <tr key={cluster.identity} data-testid="cloud-cluster-row">
-                <td>
-                  <input
-                    type="checkbox"
-                    aria-label={`Add ${cluster.name}`}
-                    checked={selected.some(
-                      (c) => c.identity === cluster.identity,
-                    )}
-                    disabled={cluster.alreadyAdded}
-                    onChange={(e) => toggle(cluster, e.target.checked)}
-                    data-testid={`cloud-cluster-check-${cluster.location}-${cluster.name}`}
-                  />
-                </td>
-                <td>
-                  {cluster.name}{" "}
-                  {cluster.alreadyAdded ? (
-                    <Badge tone="neutral">Already added</Badge>
-                  ) : null}
-                </td>
-                <td>{cluster.location}</td>
-                <td>{cluster.profile}</td>
-              </tr>
-            ))}
-            {listing.value.failures.map((failure) => (
-              <tr
-                key={`failure-${failure.location}`}
-                data-testid="cloud-location-failure"
-              >
-                <td />
-                <td colSpan={3}>
-                  <Badge tone="warn">{failure.location}</Badge>{" "}
-                  {failure.message}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    );
-  }
+  const clusters = (
+    <ClusterList
+      listing={listing}
+      onRetry={() => void list()}
+      emptyTitle="No EKS clusters in these regions"
+      locationLabel="Region"
+      profileLabel="Profile"
+      checkId={(cluster) => `${cluster.location}-${cluster.name}`}
+      profileName={(cluster) => cluster.profile}
+      failureName={(location) => location}
+    />
+  );
 
   return (
     <>
