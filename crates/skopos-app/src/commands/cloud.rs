@@ -3,8 +3,9 @@
 
 use skopos_core::cloud::{
     AwsAccount, AwsConfigView, AwsProfile, AwsProfileSave, AwsSsoSession, AzureSubscription,
-    CloudCluster, CloudProvider, CloudRunEvent, CloudToolStatus, ClusterSignIn, DiscoverRequest,
-    Discovery, ImportItem, ImportOutcome, PreparedCluster, SignInStatus, SignInTarget,
+    CloudCluster, CloudProvider, CloudRunEvent, CloudTool, CloudToolStatus, ClusterSignIn,
+    DiscoverRequest, Discovery, GcpConfiguration, GcpProject, ImportItem, ImportOutcome,
+    PreparedCluster, SignInStatus, SignInTarget,
 };
 use skopos_core::error::IpcError;
 use skopos_core::kubeconfig::ClusterId;
@@ -117,6 +118,45 @@ pub async fn cloud_azure_subscriptions(
     state: State<'_, AppState>,
 ) -> Result<Vec<AzureSubscription>, IpcError> {
     state.core.cloud_azure_subscriptions().await
+}
+
+#[tauri::command]
+pub async fn cloud_gcp_configurations(
+    state: State<'_, AppState>,
+) -> Result<Vec<GcpConfiguration>, IpcError> {
+    state.core.cloud_gcp_configurations().await
+}
+
+#[tauri::command]
+pub async fn cloud_gcp_configuration_create(
+    state: State<'_, AppState>,
+    name: String,
+) -> Result<Vec<GcpConfiguration>, IpcError> {
+    state.core.cloud_gcp_configuration_create(name).await
+}
+
+#[tauri::command]
+pub async fn cloud_gcp_projects(
+    state: State<'_, AppState>,
+    configuration: String,
+) -> Result<Vec<GcpProject>, IpcError> {
+    state.core.cloud_gcp_projects(configuration).await
+}
+
+#[tauri::command]
+pub async fn cloud_install_plugin(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    tool: CloudTool,
+    on_event: Channel<CloudRunEvent>,
+) -> Result<String, IpcError> {
+    let (tx, rx) = mpsc::channel(RUN_BACKLOG);
+    let run = state
+        .core
+        .cloud_install_plugin(tool, window.label().to_owned(), tx)
+        .await?;
+    forward(rx, on_event);
+    Ok(run)
 }
 
 #[tauri::command]

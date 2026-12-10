@@ -30,6 +30,7 @@ import type { ChatSummary } from "./generated/ChatSummary";
 import type { CloudCluster } from "./generated/CloudCluster";
 import type { CloudProvider } from "./generated/CloudProvider";
 import type { CloudRunEvent } from "./generated/CloudRunEvent";
+import type { CloudTool } from "./generated/CloudTool";
 import type { CloudToolStatus } from "./generated/CloudToolStatus";
 import type { ClusterAgentSettings } from "./generated/ClusterAgentSettings";
 import type { ClusterEntry } from "./generated/ClusterEntry";
@@ -48,6 +49,8 @@ import type { DrainOptions } from "./generated/DrainOptions";
 import type { EditorTab } from "./generated/EditorTab";
 import type { ExecRequest } from "./generated/ExecRequest";
 import type { ExecRequestDetails } from "./generated/ExecRequestDetails";
+import type { GcpConfiguration } from "./generated/GcpConfiguration";
+import type { GcpProject } from "./generated/GcpProject";
 import type { GraphEvent } from "./generated/GraphEvent";
 import type { HelmInfo } from "./generated/HelmInfo";
 import type { HelmInstallRequest } from "./generated/HelmInstallRequest";
@@ -168,6 +171,22 @@ export const api = {
     call<string[]>("cloud_aws_regions", { profile }),
   cloudAzureSubscriptions: () =>
     call<AzureSubscription[]>("cloud_azure_subscriptions"),
+  cloudGcpConfigurations: () =>
+    call<GcpConfiguration[]>("cloud_gcp_configurations"),
+  /** Creates it without activating it; returns the configurations as they now are. */
+  cloudGcpConfigurationCreate: (name: string) =>
+    call<GcpConfiguration[]>("cloud_gcp_configuration_create", { name }),
+  cloudGcpProjects: (configuration: string) =>
+    call<GcpProject[]>("cloud_gcp_projects", { configuration }),
+  /** Starts `gcloud components install`; events end with `finished`. Returns the run id. */
+  cloudInstallPlugin: (
+    tool: CloudTool,
+    onEvent: (event: CloudRunEvent) => void,
+  ) =>
+    call<string>("cloud_install_plugin", {
+      tool,
+      onEvent: new Channel<CloudRunEvent>(onEvent),
+    }),
   cloudDiscover: (request: DiscoverRequest) =>
     call<Discovery>("cloud_discover", { request }),
   cloudImportPrepare: (clusters: CloudCluster[]) =>
