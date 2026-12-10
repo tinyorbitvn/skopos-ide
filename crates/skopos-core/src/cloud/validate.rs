@@ -31,6 +31,21 @@ static AKS_CLUSTER: LazyLock<Regex> =
 static AZURE_LOCATION: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"^[A-Za-z0-9](?:[A-Za-z0-9 -]{0,62}[A-Za-z0-9])?$"));
 
+/// gcloud's own rule for configuration names, capped at 64 (plan deviation 53).
+static GCLOUD_CONFIGURATION: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[a-z][a-z0-9-]{0,63}$"));
+/// The documented project ID rule without its length, with an optional `domain:` prefix (plan
+/// deviation 45).
+static GCP_PROJECT: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(r"^(?:[a-z0-9](?:[a-z0-9.-]{0,61}[a-z0-9])?:)?[a-z](?:[a-z0-9-]{0,62}[a-z0-9])?$")
+});
+static GKE_CLUSTER: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"^[a-z](?:[a-z0-9-]{0,98}[a-z0-9])?$"));
+static GCP_LOCATION: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$"));
+
+/// The longest account core passes to gcloud (plan deviation 36).
+const GCLOUD_ACCOUNT_LIMIT: usize = 512;
+
 /// The longest context-name segment made from a display name (plan deviation 23).
 const SEGMENT_LIMIT: usize = 64;
 
@@ -171,6 +186,74 @@ pub fn azure_location(value: &str) -> CoreResult<()> {
     }
     Err(invalid(format!(
         "\"{}\" is not an Azure location, such as eastus.",
+        shown(value)
+    )))
+}
+
+/// A gcloud configuration name (plan deviation 53).
+pub fn gcloud_configuration(value: &str) -> CoreResult<()> {
+    if GCLOUD_CONFIGURATION.is_match(value) {
+        return Ok(());
+    }
+    Err(invalid(format!(
+        "\"{}\" is not a valid gcloud configuration name. Use lowercase letters, digits and '-', \
+         start with a letter, and use at most 64 characters.",
+        shown(value)
+    )))
+}
+
+/// A Google Cloud project ID (plan deviation 45).
+pub fn gcp_project_id(value: &str) -> CoreResult<()> {
+    if GCP_PROJECT.is_match(value) {
+        return Ok(());
+    }
+    Err(invalid(format!(
+        "\"{}\" is not a Google Cloud project ID, such as my-project-123.",
+        shown(value)
+    )))
+}
+
+/// A GKE cluster name (plan deviation 45).
+pub fn gke_cluster_name(value: &str) -> CoreResult<()> {
+    if GKE_CLUSTER.is_match(value) {
+        return Ok(());
+    }
+    Err(invalid(format!(
+        "\"{}\" is not a valid GKE cluster name.",
+        shown(value)
+    )))
+}
+
+/// A GKE location: a region or a zone. Only kept plain, like Azure's (plan deviation 45).
+pub fn gcp_location(value: &str) -> CoreResult<()> {
+    if GCP_LOCATION.is_match(value) {
+        return Ok(());
+    }
+    Err(invalid(format!(
+        "\"{}\" is not a Google Cloud location, such as us-central1 or us-central1-a.",
+        shown(value)
+    )))
+}
+
+/// The account a GKE entry is pinned to: what gcloud lists, kept to an allow list of plain
+/// argument characters (plan deviation 36). Not always an email: external accounts have other
+/// names.
+pub fn gcloud_account(value: &str) -> CoreResult<()> {
+    // Letters, digits and . _ + @ : / ' = - only: on Windows the plugin hands the account to
+    // gcloud.cmd through Go's exec.Command, which does not escape cmd.exe metacharacters.
+    let plain = value.len() <= GCLOUD_ACCOUNT_LIMIT
+        && value
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._+@:/'=-".contains(c));
+    if plain {
+        return Ok(());
+    }
+    Err(invalid(format!(
+        "\"{}\" is not an account gcloud can sign in as.",
         shown(value)
     )))
 }
@@ -336,6 +419,109 @@ mod tests {
         for bad in ["", " eastus", "eastus ", "east/us", "../x", &"e".repeat(65)] {
             assert!(azure_location(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn gcp_values() {
+        for good in ["default", "work", "a", "prod-eu-1", &"x".repeat(64)] {
+            assert!(gcloud_configuration(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "Work",
+            "1work",
+            "-x",
+            "work_1",
+            "work.1",
+            "a b",
+            "NONE",
+            &"x".repeat(65),
+        ] {
+            let error = gcloud_configuration(bad).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidInput, "{bad}");
+        }
+        for good in [
+            "my-project-123",
+            "p",
+            "p1",
+            "example.com:my-proj",
+            &"x".repeat(64),
+        ] {
+            assert!(gcp_project_id(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "My-Project",
+            "1project",
+            "project-",
+            "-p",
+            "a_b",
+            "p/x",
+            ":p",
+            "example.com:",
+            "--project=x",
+            &"x".repeat(65),
+        ] {
+            assert!(gcp_project_id(bad).is_err(), "{bad}");
+        }
+        for good in ["gke-web", "a", "a1", &"x".repeat(100)] {
+            assert!(gke_cluster_name(good).is_ok(), "{good}");
+        }
+        for bad in ["", "Web", "1web", "web-", "web_1", "-web", &"x".repeat(101)] {
+            assert!(gke_cluster_name(bad).is_err(), "{bad}");
+        }
+        for good in ["us-central1", "us-central1-a", "europe-west4", "global"] {
+            assert!(gcp_location(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "-us",
+            "us-",
+            "us central1",
+            "us/central1",
+            "US-central1",
+        ] {
+            assert!(gcp_location(bad).is_err(), "{bad}");
+        }
+        for good in [
+            "dev@example.com",
+            "o'brien@example.com",
+            "first.last+tag@example.com",
+            "sa@my-proj.iam.gserviceaccount.com",
+            "principal://iam.googleapis.com/locations/global/workforcePools/p/subject/u",
+            "_svc=1@example.com",
+        ] {
+            assert!(gcloud_account(good).is_ok(), "{good}");
+        }
+        // cmd.exe metacharacters never reach gcloud.cmd through the plugin (plan deviation 36).
+        for bad in [
+            "",
+            "-dev@example.com",
+            ".dev@example.com",
+            "dev @example.com",
+            "dev\n@example.com",
+            "dev\u{7}@example.com",
+            "a&b@x.com",
+            "a|b@x.com",
+            "a%PATH%@x.com",
+            "a\"b@x.com",
+            "a^b@x.com",
+            "a(b)@x.com",
+            "a<b@x.com",
+            "a>b@x.com",
+            "a!b@x.com",
+            "a;b@x.com",
+            "a,b@x.com",
+            "dév@example.com",
+            &"a".repeat(513),
+        ] {
+            let error = gcloud_account(bad).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidInput, "{bad:?}");
+        }
+        // A refused value is quoted sanitized and capped.
+        let error = gcp_project_id(&format!("{}\u{1b}[31m", "y".repeat(300))).unwrap_err();
+        assert!(!error.message.contains('\u{1b}'));
+        assert!(error.message.len() < 200, "{}", error.message);
     }
 
     #[test]

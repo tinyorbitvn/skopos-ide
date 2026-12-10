@@ -150,7 +150,7 @@ export function ReviewStep(props: { onCancel(): void }) {
               <tr>
                 <th className={styles.checkCol} aria-label="Add" />
                 <th>Context name</th>
-                <th>{provider === "azure" ? "Location" : "Region"}</th>
+                <th>{provider === "aws" ? "Region" : "Location"}</th>
                 <th>Credential</th>
               </tr>
             </thead>

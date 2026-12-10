@@ -7,15 +7,17 @@ import type { CloudProvider } from "./CloudProvider";
 export type CloudCluster = { provider: CloudProvider, 
 /**
  * `arn:<partition>:eks:<region>:<account>:cluster/<name>` for EKS; the AKS resource id in
- * lowercase for AKS (plan deviation 21).
+ * lowercase for AKS (plan deviation 21);
+ * `projects/<project>/locations/<location>/clusters/<name>` for GKE (plan deviation 48).
  */
 identity: string, name: string, 
 /**
- * The region (EKS) or the location (AKS).
+ * The region (EKS) or the location (AKS, GKE).
  */
 location: string, 
 /**
- * The AWS profile, or the Azure subscription id in lowercase.
+ * The AWS profile, the Azure subscription id in lowercase, or the gcloud configuration
+ * (plan deviation 52).
  */
 profile: string, 
 /**
@@ -23,7 +25,11 @@ profile: string,
  */
 resourceGroup: string | null, 
 /**
- * The default context name: `<profile>/<name>` (EKS) or `<subscription segment>/<name>`
- * (AKS, plan deviation 23).
+ * The project id (GKE only).
+ */
+project: string | null, 
+/**
+ * The default context name: `<profile>/<name>` (EKS), `<subscription segment>/<name>`
+ * (AKS, plan deviation 23) or `<configuration>/<name>` (GKE, plan deviation 47).
  */
 contextName: string, alreadyAdded: boolean, };

@@ -18,6 +18,7 @@ const WEB: CloudCluster = {
   location: "us-east-1",
   profile: "prod-admin",
   resourceGroup: null,
+  project: null,
   contextName: "prod-admin/web",
   alreadyAdded: false,
 };
@@ -241,6 +242,7 @@ test("an Azure batch reads Location and shows a local account's certificate", as
     location: "westeurope",
     profile: "0b1f6471-1bf0-4dda-aec3-111122223333",
     resourceGroup: "rg-web",
+    project: null,
     contextName: "Prod/aks-web",
     alreadyAdded: false,
   };
@@ -260,6 +262,52 @@ test("an Azure batch reads Location and shows a local account's certificate", as
   });
   renderReview();
   expect(await screen.findByText("Certificate (local account)")).toBeTruthy();
+  expect(screen.getByRole("columnheader", { name: "Location" })).toBeTruthy();
+  expect(screen.queryByRole("columnheader", { name: "Region" })).toBeNull();
+});
+
+test("a GKE batch reads Location and shows the pinned plugin", async () => {
+  const gke: CloudCluster = {
+    provider: "gcp",
+    identity: "projects/my-proj/locations/us-central1/clusters/gke-web",
+    name: "gke-web",
+    location: "us-central1",
+    profile: "work",
+    resourceGroup: null,
+    project: "my-proj",
+    contextName: "work/gke-web",
+    alreadyAdded: false,
+  };
+  useCloudWizard.setState({ provider: "gcp", selected: [gke] });
+  mockBackend({
+    cloud_import_prepare: () => [
+      {
+        prepareId: "p1",
+        identity: gke.identity,
+        name: "gke-web",
+        location: "us-central1",
+        contextName: "work/gke-web",
+        credential: {
+          kind: "exec",
+          program: "gke-gcloud-auth-plugin",
+          args: ["--account=dev@example.com"],
+          env: [
+            { name: "CLOUDSDK_ACTIVE_CONFIG_NAME", value: "work" },
+            {
+              name: "GKE_AUTH_PLUGIN_STRICT_CACHE_INVALIDATION",
+              value: "true",
+            },
+          ],
+        },
+        failure: null,
+      },
+    ],
+  });
+  renderReview();
+  expect(
+    await screen.findByText("gke-gcloud-auth-plugin --account=dev@example.com"),
+  ).toBeTruthy();
+  expect(screen.getByText("CLOUDSDK_ACTIVE_CONFIG_NAME=work")).toBeTruthy();
   expect(screen.getByRole("columnheader", { name: "Location" })).toBeTruthy();
   expect(screen.queryByRole("columnheader", { name: "Region" })).toBeNull();
 });

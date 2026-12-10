@@ -40,6 +40,21 @@ export const AZURE = {
   context: "Prod-Subscription/aks-web",
 };
 
+/** What the fake `gcloud` knows. */
+export const GCP = {
+  /** The configuration the wizard picks; `default` is the active one. */
+  configuration: "work",
+  account: "dev@example.com",
+  project: "my-proj",
+  projectName: "My project",
+  cluster: "gke-web",
+  location: "us-central1",
+  /** The cluster's identity in core. */
+  identity: "projects/my-proj/locations/us-central1/clusters/gke-web",
+  /** The default context name: the configuration, then the cluster. */
+  context: "work/gke-web",
+};
+
 const ACCESS_TOKEN = "fake-access-token";
 
 /** The folder of the fake `aws`, which the spec reads from the inherited environment. */
@@ -50,6 +65,11 @@ export function cloudDir(): string {
 /** Present while the fake `aws` is signed in: `aws eks get-token` fails without it. */
 export function signedInMarker(): string {
   return path.join(cloudDir(), "signed-in");
+}
+
+/** Present while the fake `gcloud` is signed in: the plugin's token fails without it. */
+export function gcloudSignedInMarker(): string {
+  return path.join(cloudDir(), "gcloud-signed-in");
 }
 
 /** The IAM Identity Center portal API, as much as the wizard asks of it. */
@@ -265,8 +285,128 @@ function azureRules(server: string, marker: string): unknown[] {
 }
 
 /**
- * A fake `aws`, `az` and `kubelogin` (copies of skopos-fakecloud) in their own folder, a fake
- * portal and a fakekube for the clusters. The app finds them through the e2e hooks it reads
+ * The fake `gcloud` and `gke-gcloud-auth-plugin`'s rules. `marker` appears once
+ * `gcloud auth login` ran. get-credentials writes the user as gcloud does, with the plugin by
+ * absolute path; the plugin (the `gkePlugin` builtin) asks the fake `gcloud` for the pinned
+ * account's token, which it gives only while signed in.
+ */
+function gcpRules(server: string, plugin: string, marker: string): unknown[] {
+  const user = `gke_${GCP.project}_${GCP.location}_${GCP.cluster}`;
+  const configurations = [
+    {
+      is_active: true,
+      name: "default",
+      properties: { core: { account: null, project: null } },
+    },
+    {
+      is_active: false,
+      name: GCP.configuration,
+      properties: { core: { account: GCP.account, project: GCP.project } },
+    },
+  ];
+  const kubeconfig = [
+    "apiVersion: v1",
+    "kind: Config",
+    "clusters:",
+    `- name: ${user}`,
+    "  cluster:",
+    `    server: ${server}`,
+    "contexts:",
+    `- name: ${user}`,
+    "  context:",
+    `    cluster: ${user}`,
+    `    user: ${user}`,
+    `current-context: ${user}`,
+    "users:",
+    `- name: ${user}`,
+    "  user:",
+    "    exec:",
+    "      apiVersion: client.authentication.k8s.io/v1beta1",
+    `      command: '${plugin}'`,
+    "      installHint: Install gke-gcloud-auth-plugin for use with kubectl",
+    "      provideClusterInfo: true",
+    "",
+  ].join("\n");
+  const token = {
+    credential: { access_token: "fake-token", token_expiry: "2099-01-01T00:00:00Z" },
+  };
+  return [
+    {
+      tool: "gcloud",
+      args: ["version", "--format=json"],
+      stdout: `${JSON.stringify({ "Google Cloud SDK": "589.0.0", core: "2026.10.09" })}\n`,
+    },
+    {
+      tool: "gcloud",
+      args: ["config", "configurations", "list"],
+      stdout: `${JSON.stringify(configurations)}\n`,
+    },
+    {
+      tool: "gcloud",
+      args: ["auth", "login"],
+      stderr: `You are now logged in as [${GCP.account}].\n`,
+      writeFiles: [{ path: marker, content: "" }],
+    },
+    {
+      tool: "gcloud",
+      args: ["auth", "list"],
+      ifFile: marker,
+      stdout: `${JSON.stringify([{ account: GCP.account, status: "ACTIVE" }])}\n`,
+    },
+    { tool: "gcloud", args: ["auth", "list"], stdout: "[]\n" },
+    {
+      tool: "gcloud",
+      args: ["projects", "list"],
+      stdout: `${JSON.stringify([
+        { projectId: GCP.project, name: GCP.projectName, lifecycleState: "ACTIVE" },
+      ])}\n`,
+    },
+    {
+      tool: "gcloud",
+      args: ["container", "clusters", "list"],
+      stdout: `${JSON.stringify([
+        { name: GCP.cluster, location: GCP.location, zone: GCP.location, status: "RUNNING" },
+      ])}\n`,
+    },
+    { tool: "gcloud", args: ["container", "clusters", "get-credentials"], kubeconfig },
+    {
+      tool: "gcloud",
+      args: ["config", "config-helper", "--format=json", `--account=${GCP.account}`],
+      ifFile: marker,
+      stdout: `${JSON.stringify(token)}\n`,
+    },
+    {
+      tool: "gcloud",
+      args: ["config", "config-helper"],
+      stderr:
+        "ERROR: (gcloud.config.config-helper) There was a problem refreshing your current auth tokens: Reauthentication failed. cannot prompt during non-interactive execution.\n",
+      exit: 1,
+    },
+    {
+      tool: "gke-gcloud-auth-plugin",
+      args: ["--version"],
+      stdout: "Kubernetes v0.5.10\n",
+    },
+    { tool: "gke-gcloud-auth-plugin", builtin: "gkePlugin" },
+  ];
+}
+
+/** The developer's own cloud settings, which must not reach the app. */
+const FOREIGN_ENV = [
+  "AWS_CONFIG_FILE",
+  "AWS_PROFILE",
+  "AWS_DEFAULT_PROFILE",
+  "AZURE_CONFIG_DIR",
+  "CLOUDSDK_CONFIG",
+  "CLOUDSDK_ACTIVE_CONFIG_NAME",
+  "CLOUDSDK_CORE_ACCOUNT",
+  "CLOUDSDK_CORE_PROJECT",
+  "CLOUDSDK_AUTH_ACCESS_TOKEN",
+];
+
+/**
+ * A fake `aws`, `az`, `kubelogin`, `gcloud` and `gke-gcloud-auth-plugin` (copies of skopos-fakecloud)
+ * in their own folder, a fake portal and a fakekube for the clusters. The app finds them through the e2e hooks it reads
  * from the environment.
  */
 export async function startCloudFixture() {
@@ -278,12 +418,13 @@ export async function startCloudFixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "skopos-e2e-cloud-"));
   const bin = path.join(root, "bin");
   fs.mkdirSync(bin);
-  for (const tool of ["aws", "az", "kubelogin"]) {
+  for (const tool of ["aws", "az", "kubelogin", "gcloud", "gke-gcloud-auth-plugin"]) {
     const copy = path.join(bin, `${tool}${EXE}`);
     fs.copyFileSync(BINARY, copy);
     fs.chmodSync(copy, 0o755);
   }
   const azure = path.join(root, "azure");
+  const gcloud = path.join(root, "gcloud");
   const kube = await startFakeKube({ kubeconfigPath: path.join(root, "fake"), context: "fake" });
   const portal = await startFakePortal();
   fs.writeFileSync(
@@ -292,23 +433,28 @@ export async function startCloudFixture() {
       rules: [
         ...rules(kube.url, path.join(bin, "signed-in")),
         ...azureRules(kube.url, path.join(bin, "az-signed-in")),
+        ...gcpRules(
+          kube.url,
+          path.join(bin, `gke-gcloud-auth-plugin${EXE}`),
+          path.join(bin, "gcloud-signed-in"),
+        ),
       ],
     }),
   );
-  // The developer's own AWS and Azure settings must not reach the app.
-  for (const name of ["AWS_CONFIG_FILE", "AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AZURE_CONFIG_DIR"]) {
-    delete process.env[name];
-  }
+  // The developer's own cloud settings must not reach the app.
+  for (const name of FOREIGN_ENV) delete process.env[name];
   // The app inherits these from the launcher, which starts it next, and so does the spec.
   process.env.SKOPOS_E2E_CLOUD_PATH = bin;
   process.env.SKOPOS_E2E_AWS_PORTAL = portal.url;
   process.env.SKOPOS_E2E_AZURE_CONFIG_DIR = azure;
+  process.env.SKOPOS_E2E_GCLOUD_CONFIG_DIR = gcloud;
   return {
     kubeconfigs: {},
     async stop() {
       delete process.env.SKOPOS_E2E_CLOUD_PATH;
       delete process.env.SKOPOS_E2E_AWS_PORTAL;
       delete process.env.SKOPOS_E2E_AZURE_CONFIG_DIR;
+      delete process.env.SKOPOS_E2E_GCLOUD_CONFIG_DIR;
       await portal.stop();
       await kube.stop();
       fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });

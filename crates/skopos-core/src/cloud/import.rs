@@ -14,7 +14,8 @@ use serde_yaml_ng::Value;
 use tempfile::TempDir;
 
 use super::cli::program_stem;
-use super::recognize::is_azurecli_token;
+use super::gcp::CONFIG_VAR;
+use super::recognize::{is_azurecli_token, uses_adc};
 use super::{validate, CloudCluster, CloudEnvVar, CloudProvider, PreparedCredential};
 use crate::cluster::{exec_command, ExecCommandKind};
 use crate::error::{CoreResult, ErrorCode, IpcError};
@@ -24,6 +25,13 @@ pub(crate) const UNEXPECTED: &str = "The CLI wrote an unexpected credential comm
 const UNREADABLE: &str = "The CLI wrote a kubeconfig that could not be read.";
 /// The longest context name `validate::context_name` accepts.
 const CONTEXT_LIMIT: usize = 253;
+/// The plugin GKE entries run.
+pub(crate) const GKE_PLUGIN: &str = "gke-gcloud-auth-plugin";
+/// With `true`, a plugin built after 2026-07-25 also keys its token cache on the gcloud
+/// configuration (plan deviation 35).
+const STRICT_CACHE_VAR: &str = "GKE_AUTH_PLUGIN_STRICT_CACHE_INVALIDATION";
+const ADC_REFUSED: &str = "gcloud wrote a credential that uses application default credentials \
+    (container/use_application_default_credentials), which the wizard cannot pin to an account.";
 
 /// One prepared cluster.
 pub(crate) struct Staged {
@@ -142,12 +150,21 @@ fn fit(base: &str, room: usize) -> &str {
     &base[..end]
 }
 
-/// What tells two clusters with the same default name apart: the region (EKS), or the resource
-/// group's segment (AKS, plan deviation 23).
+/// What tells two clusters with the same default name apart: the region (EKS), the resource
+/// group's segment (AKS, plan deviation 23), or the project and location (GKE, plan deviation
+/// 47).
 pub(crate) fn clash_suffix(cluster: &CloudCluster) -> String {
-    match (cluster.provider, &cluster.resource_group) {
-        (CloudProvider::Azure, Some(group)) => validate::context_segment(group),
-        _ => cluster.location.clone(),
+    match cluster.provider {
+        CloudProvider::Azure => cluster
+            .resource_group
+            .as_deref()
+            .map(validate::context_segment)
+            .unwrap_or_else(|| cluster.location.clone()),
+        CloudProvider::Gcp => match &cluster.project {
+            Some(project) => format!("{project}/{}", cluster.location),
+            None => cluster.location.clone(),
+        },
+        CloudProvider::Aws => cluster.location.clone(),
     }
 }
 
@@ -253,6 +270,110 @@ pub(crate) fn azure_credential(kubeconfig: &Kubeconfig) -> Result<PreparedCreden
     }
 }
 
+/// The staged GKE kubeconfig with its one user pinned to `account` in `configuration` (plan
+/// deviations 35 and 37): `--account=<account>` appended to the exec args, and
+/// `CLOUDSDK_ACTIVE_CONFIG_NAME` and the strict cache variable appended to its env. Everything
+/// gcloud wrote stays. A user that is not the plugin's exec, that already has an `--account`
+/// arg or either variable, or that uses application default credentials, is refused.
+pub(crate) fn pin_gke_user(
+    text: &str,
+    account: &str,
+    configuration: &str,
+) -> Result<String, String> {
+    let unexpected = || UNEXPECTED.to_owned();
+    let mut doc: Value = serde_yaml_ng::from_str(text).map_err(|_| UNREADABLE.to_owned())?;
+    let users = doc
+        .get_mut("users")
+        .and_then(Value::as_sequence_mut)
+        .ok_or_else(unexpected)?;
+    if users.len() != 1 {
+        return Err(unexpected());
+    }
+    let exec = users[0]
+        .get_mut("user")
+        .and_then(|user| user.get_mut("exec"))
+        .and_then(Value::as_mapping_mut)
+        .ok_or_else(unexpected)?;
+    let stem = program_stem(
+        exec.get("command")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    );
+    if stem != GKE_PLUGIN {
+        return Err(unexpected());
+    }
+    let mut args: Vec<String> = match exec.get("args") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Sequence(items)) => items
+            .iter()
+            .map(|item| item.as_str().map(str::to_owned).ok_or_else(unexpected))
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err(unexpected()),
+    };
+    if uses_adc(&args) {
+        return Err(ADC_REFUSED.to_owned());
+    }
+    if args
+        .iter()
+        .any(|arg| arg == "--account" || arg.starts_with("--account="))
+    {
+        return Err(unexpected());
+    }
+    let mut env: Vec<Value> = match exec.get("env") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Sequence(items)) => items.clone(),
+        Some(_) => return Err(unexpected()),
+    };
+    let named = |item: &Value, name: &str| item.get("name").and_then(Value::as_str) == Some(name);
+    if env
+        .iter()
+        .any(|item| named(item, CONFIG_VAR) || named(item, STRICT_CACHE_VAR))
+    {
+        return Err(unexpected());
+    }
+    args.push(format!("--account={account}"));
+    env.push(env_entry(CONFIG_VAR, configuration));
+    env.push(env_entry(STRICT_CACHE_VAR, "true"));
+    exec.insert(
+        Value::from("args"),
+        Value::Sequence(args.into_iter().map(Value::from).collect()),
+    );
+    exec.insert(Value::from("env"), Value::Sequence(env));
+    serde_yaml_ng::to_string(&doc).map_err(|_| UNREADABLE.to_owned())
+}
+
+fn env_entry(name: &str, value: &str) -> Value {
+    let mut entry = serde_yaml_ng::Mapping::new();
+    entry.insert(Value::from("name"), Value::from(name));
+    entry.insert(Value::from("value"), Value::from(value));
+    Value::Mapping(entry)
+}
+
+/// The credential a pinned GKE kubeconfig carries (spec §7.2, plan deviation 35): the plugin
+/// with exactly one `--account=` arg, no application default credentials, and the
+/// configuration in its env.
+pub(crate) fn gcp_credential(kubeconfig: &Kubeconfig) -> Result<PreparedCredential, String> {
+    let credential = exec_credential(kubeconfig, |program, args| {
+        program_stem(program) == GKE_PLUGIN
+            && args
+                .iter()
+                .filter(|arg| arg.starts_with("--account="))
+                .count()
+                == 1
+            && !args.iter().any(|arg| arg == "--account")
+            && !uses_adc(args)
+    })?;
+    let pinned = matches!(
+        &credential,
+        PreparedCredential::Exec { env, .. } if env.iter().any(|var| var.name == CONFIG_VAR)
+    );
+    if pinned {
+        Ok(credential)
+    } else {
+        Err(UNEXPECTED.to_owned())
+    }
+}
+
 /// A kubeconfig the CLI wrote into staging, as text.
 fn read_staged(file: &Path) -> Result<String, String> {
     let meta = std::fs::metadata(file).map_err(|_| "The CLI wrote no kubeconfig.".to_owned())?;
@@ -269,6 +390,17 @@ pub(crate) fn aks_user_in(file: &Path) -> Result<AksUser, String> {
     aks_user(&kubeconfig)
 }
 
+/// Pins the user of a staged GKE kubeconfig in place (plan deviation 35).
+pub(crate) fn pin_gke_user_in(
+    file: &Path,
+    account: &str,
+    configuration: &str,
+) -> Result<(), String> {
+    let text = read_staged(file)?;
+    let pinned = pin_gke_user(&text, account, configuration)?;
+    crate::kubeconfig::write_private(file, pinned.as_bytes()).map_err(|e| e.message)
+}
+
 /// Renames and checks a file the CLI wrote.
 pub(crate) fn post_process(
     file: &Path,
@@ -282,7 +414,7 @@ pub(crate) fn post_process(
     match provider {
         CloudProvider::Aws => aws_credential(&kubeconfig),
         CloudProvider::Azure => azure_credential(&kubeconfig),
-        CloudProvider::Gcp => Err(UNEXPECTED.to_owned()),
+        CloudProvider::Gcp => gcp_credential(&kubeconfig),
     }
 }
 
@@ -459,5 +591,136 @@ mod tests {
         assert_eq!(azure_credential(&aws).unwrap_err(), UNEXPECTED);
         let ready_azure = with_user(&kubelogin("kubelogin", "get-token, -l, azurecli"));
         assert_eq!(aws_credential(&ready_azure).unwrap_err(), UNEXPECTED);
+    }
+
+    /// What `gcloud container clusters get-credentials` writes (facts §8), with the SDK path as
+    /// the command.
+    const GKE_STAGED: &str = "apiVersion: v1\nkind: Config\nclusters:\n- name: gke_p_l_c\n  cluster:\n    server: https://x.example\n\
+        contexts:\n- name: gke_p_l_c\n  context:\n    cluster: gke_p_l_c\n    user: gke_p_l_c\ncurrent-context: gke_p_l_c\n\
+        users:\n- name: gke_p_l_c\n  user:\n    exec:\n      apiVersion: client.authentication.k8s.io/v1beta1\n\
+        \x20     command: /opt/google-cloud-sdk/bin/gke-gcloud-auth-plugin\n      installHint: Install it\n      provideClusterInfo: true\n";
+
+    fn exec_parts(text: &str) -> (String, Vec<String>, Vec<(String, String)>) {
+        let kubeconfig = Kubeconfig::from_yaml(text).unwrap();
+        match gcp_credential(&kubeconfig) {
+            Ok(PreparedCredential::Exec { program, args, env }) => (
+                program,
+                args,
+                env.into_iter().map(|var| (var.name, var.value)).collect(),
+            ),
+            other => panic!("{other:?}\n{text}"),
+        }
+    }
+
+    fn named(items: &[(&str, &str)]) -> Vec<(String, String)> {
+        items
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn gke_users_are_pinned_by_appending() {
+        let pinned = pin_gke_user(GKE_STAGED, "dev@example.com", "work").unwrap();
+        let (program, args, env) = exec_parts(&pinned);
+        assert_eq!(program, "/opt/google-cloud-sdk/bin/gke-gcloud-auth-plugin");
+        assert_eq!(args, ["--account=dev@example.com"]);
+        assert_eq!(
+            env,
+            named(&[
+                ("CLOUDSDK_ACTIVE_CONFIG_NAME", "work"),
+                ("GKE_AUTH_PLUGIN_STRICT_CACHE_INVALIDATION", "true")
+            ])
+        );
+        // What gcloud wrote stays.
+        let doc: Value = serde_yaml_ng::from_str(&pinned).unwrap();
+        let exec = &doc["users"][0]["user"]["exec"];
+        assert_eq!(exec["provideClusterInfo"].as_bool(), Some(true));
+        assert_eq!(exec["installHint"].as_str(), Some("Install it"));
+        assert!(rename_context(&pinned, "work/gke-web").is_ok());
+
+        // Impersonation and env gcloud wrote stay, before the pin (plan deviation 37).
+        let impersonating = format!(
+            "{GKE_STAGED}      args: ['--impersonate_service_account=sa@p.iam.gserviceaccount.com']\n\
+             \x20     env:\n      - name: OTHER\n        value: x\n"
+        );
+        let pinned = pin_gke_user(&impersonating, "dev@example.com", "work").unwrap();
+        let (_, args, env) = exec_parts(&pinned);
+        assert_eq!(
+            args,
+            [
+                "--impersonate_service_account=sa@p.iam.gserviceaccount.com",
+                "--account=dev@example.com"
+            ]
+        );
+        assert_eq!(
+            env,
+            named(&[
+                ("OTHER", "x"),
+                ("CLOUDSDK_ACTIVE_CONFIG_NAME", "work"),
+                ("GKE_AUTH_PLUGIN_STRICT_CACHE_INVALIDATION", "true")
+            ])
+        );
+        // An ADC flag Go reads as false is not ADC.
+        let off =
+            format!("{GKE_STAGED}      args: ['--use_application_default_credentials=false']\n");
+        assert!(pin_gke_user(&off, "dev@example.com", "work").is_ok());
+    }
+
+    #[test]
+    fn pins_refuse_what_they_cannot_pin() {
+        let with = |extra: &str| format!("{GKE_STAGED}{extra}");
+        for refused in [
+            with("      args: ['--account=other@example.com']\n"),
+            with("      args: ['--account', 'other@example.com']\n"),
+            with("      env:\n      - name: CLOUDSDK_ACTIVE_CONFIG_NAME\n        value: other\n"),
+            with("      env:\n      - name: GKE_AUTH_PLUGIN_STRICT_CACHE_INVALIDATION\n        value: 'false'\n"),
+            with("- name: second\n  user:\n    token: x\n"),
+            GKE_STAGED.replace("/opt/google-cloud-sdk/bin/gke-gcloud-auth-plugin", "/bin/sh"),
+        ] {
+            assert_eq!(
+                pin_gke_user(&refused, "dev@example.com", "work").unwrap_err(),
+                UNEXPECTED,
+                "{refused}"
+            );
+        }
+        for adc in [
+            "--use_application_default_credentials",
+            "--use_application_default_credentials=true",
+            "--use_application_default_credentials=1",
+        ] {
+            let text = with(&format!("      args: ['{adc}']\n"));
+            assert_eq!(
+                pin_gke_user(&text, "dev@example.com", "work").unwrap_err(),
+                ADC_REFUSED
+            );
+        }
+        assert_eq!(
+            pin_gke_user("not: [yaml", "dev@example.com", "work").unwrap_err(),
+            UNREADABLE
+        );
+        // An entry the wizard did not pin never passes the credential check.
+        let kubeconfig = Kubeconfig::from_yaml(GKE_STAGED).unwrap();
+        assert_eq!(gcp_credential(&kubeconfig).unwrap_err(), UNEXPECTED);
+    }
+
+    #[test]
+    fn gke_clashes_name_the_project_and_location() {
+        let cluster = CloudCluster {
+            provider: CloudProvider::Gcp,
+            identity: "projects/my-proj/locations/us-central1/clusters/web".into(),
+            name: "web".into(),
+            location: "us-central1".into(),
+            profile: "work".into(),
+            resource_group: None,
+            project: Some("example.com:my-proj".into()),
+            context_name: "work/web".into(),
+            already_added: false,
+        };
+        assert_eq!(clash_suffix(&cluster), "example.com:my-proj/us-central1");
+        let taken: HashSet<String> = ["work/web".to_owned()].into();
+        let name = unique_name("work/web", &clash_suffix(&cluster), &taken);
+        assert_eq!(name, "work/web/example.com:my-proj/us-central1");
+        assert!(validate::context_name(&name).is_ok());
     }
 }

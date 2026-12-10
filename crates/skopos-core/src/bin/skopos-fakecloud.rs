@@ -1,6 +1,8 @@
 //! A scripted stand-in for the cloud CLIs (`aws`, `az`, `gcloud`, `kubelogin`,
-//! `gke-gcloud-auth-plugin`) in tests. It plays the CLI its file is named after, so tests copy it
-//! under those names. It reads `fakecloud.json` and appends to `fakecloud.log` in its own folder.
+//! `gke-gcloud-auth-plugin`) in tests. It plays the CLI its file is named after, so tests link or
+//! copy it under those names. It reads `fakecloud.json` and appends to `fakecloud.log` in its own
+//! folder. The `gkePlugin` rule plays `gke-gcloud-auth-plugin`: it runs the fake `gcloud` beside
+//! it through `PATH`, as the real plugin does.
 //! Never shipped.
 
 use std::collections::BTreeMap;
@@ -37,13 +39,15 @@ struct WriteFile {
     content: String,
 }
 
-const LOGGED_ENV: [&str; 7] = [
+const LOGGED_ENV: [&str; 9] = [
     "AWS_PROFILE",
     "AWS_CONFIG_FILE",
     "AZURE_CONFIG_DIR",
     "AZURE_CORE_LOGIN_EXPERIENCE_V2",
     "CLOUDSDK_ACTIVE_CONFIG_NAME",
     "CLOUDSDK_CONFIG",
+    "CLOUDSDK_CORE_DISABLE_PROMPTS",
+    "GKE_AUTH_PLUGIN_STRICT_CACHE_INVALIDATION",
     "KUBECONFIG",
 ];
 
@@ -51,16 +55,7 @@ fn main() {
     let mut argv = std::env::args();
     let me = argv.next().unwrap_or_default();
     let args: Vec<String> = argv.collect();
-    let folder = Path::new(&me)
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .map(Path::to_path_buf)
-        .or_else(|| {
-            std::env::current_exe()
-                .ok()
-                .and_then(|exe| exe.parent().map(Path::to_path_buf))
-        })
-        .unwrap_or_default();
+    let folder = own_folder(&me);
     let tool = Path::new(&me)
         .file_stem()
         .map(|stem| stem.to_string_lossy().to_lowercase())
@@ -102,6 +97,9 @@ fn main() {
     if rule.builtin.as_deref() == Some("awsConfigureSet") {
         aws_configure_set(&args);
     }
+    if rule.builtin.as_deref() == Some("gkePlugin") {
+        gke_plugin(&folder, &args);
+    }
     print!("{}", fill(&rule.stdout, &me, &args));
     eprint!("{}", fill(&rule.stderr, &me, &args));
     let _ = std::io::stdout().flush();
@@ -112,6 +110,96 @@ fn main() {
 fn fail(code: i32, message: &str) -> ! {
     eprintln!("{message}");
     std::process::exit(code)
+}
+
+/// The folder the fake was started from, which holds its script and log. A bare name (a fake
+/// that the fake plugin ran through `PATH`) is looked up on `PATH`, because `current_exe`
+/// resolves a test's link to the build folder.
+fn own_folder(me: &str) -> PathBuf {
+    let path = Path::new(me);
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        return parent.to_path_buf();
+    }
+    let on_path = std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|dir| dir.join(me))
+            .find(|candidate| candidate.is_file())
+    });
+    on_path
+        .and_then(|found| found.parent().map(Path::to_path_buf))
+        .or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        })
+        .unwrap_or_default()
+}
+
+/// Plays `gke-gcloud-auth-plugin` (plan deviation 49): `gcloud config config-helper` by bare
+/// name through a `PATH` that holds only this folder, so a test never reaches a real gcloud,
+/// in this process's environment, as the real plugin runs it.
+fn gke_plugin(folder: &Path, args: &[String]) -> ! {
+    let mut gcloud_args: Vec<String> = vec![
+        "config".into(),
+        "config-helper".into(),
+        "--format=json".into(),
+    ];
+    for (flag, forwarded) in [
+        ("--project=", "--project="),
+        ("--account=", "--account="),
+        (
+            "--impersonate_service_account=",
+            "--impersonate-service-account=",
+        ),
+    ] {
+        if let Some(value) = args.iter().find_map(|arg| arg.strip_prefix(flag)) {
+            gcloud_args.push(format!("{forwarded}{value}"));
+        }
+    }
+    let ran = std::process::Command::new("gcloud")
+        .args(&gcloud_args)
+        .env("PATH", folder)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap_or_else(|e| fail(1, &format!("skopos-fakecloud: cannot run gcloud: {e}")));
+    if !ran.status.success() {
+        fail(
+            1,
+            &format!(
+                "print credential failed with error: failed to retrieve access token: failure \
+                 while executing gcloud, with args [{}]: exit status {} (err: {})",
+                gcloud_args.join(" "),
+                ran.status.code().unwrap_or(-1),
+                String::from_utf8_lossy(&ran.stderr).trim()
+            ),
+        );
+    }
+    let answer: serde_json::Value = serde_json::from_slice(&ran.stdout).unwrap_or_else(|e| {
+        fail(
+            1,
+            &format!("skopos-fakecloud: bad config-helper answer: {e}"),
+        )
+    });
+    let token = answer
+        .pointer("/credential/access_token")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_else(|| fail(1, "skopos-fakecloud: config-helper printed no access_token"));
+    let expiry = answer
+        .pointer("/credential/token_expiry")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("2099-01-01T00:00:00Z");
+    let credential = serde_json::json!({
+        "kind": "ExecCredential",
+        "apiVersion": "client.authentication.k8s.io/v1beta1",
+        "spec": { "interactive": false },
+        "status": { "expirationTimestamp": expiry, "token": token },
+    });
+    println!("{credential}");
+    let _ = std::io::stdout().flush();
+    std::process::exit(0)
 }
 
 fn matches(rule: &Rule, tool: &str, args: &[String]) -> bool {

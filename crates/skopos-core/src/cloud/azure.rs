@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 use super::aws::os_args;
 use super::cli::{cap, capture, succeeded, Cli};
 use super::import::{self, AksUser};
-use super::runs::SignInCommand;
+use super::runs::{RunCommand, RunKind};
 use super::{
     validate, AzureSubscription, AzureSubscriptionRef, CloudCluster, CloudProvider, CloudTool,
     Discovery, LocationFailure, PreparedCredential, SignInStatus,
@@ -97,14 +97,15 @@ fn account_name(stdout: &[u8]) -> Option<String> {
 
 /// The wizard's `az login`. The subscription selector is off, since the run has no terminal to
 /// answer it (phase 1 deviation 17).
-pub(crate) fn sign_in_command(cli: &Cli) -> CoreResult<SignInCommand> {
+pub(crate) fn sign_in_command(cli: &Cli) -> CoreResult<RunCommand> {
     let mut env = cli.azure_env();
     env.push(("AZURE_CORE_LOGIN_EXPERIENCE_V2".into(), "off".into()));
-    Ok(SignInCommand {
+    Ok(RunCommand {
         program: cli.require(CloudTool::Az)?,
         args: os_args(&["login"]),
         env,
         tool: "az login".to_owned(),
+        kind: RunKind::SignIn,
     })
 }
 
@@ -270,6 +271,7 @@ fn listed_cluster(
         location,
         profile: subscription.id.clone(),
         resource_group: Some(group),
+        project: None,
         name,
     })
 }

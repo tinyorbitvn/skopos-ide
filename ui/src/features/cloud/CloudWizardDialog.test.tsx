@@ -82,7 +82,50 @@ test("closing during a sign-in asks first, then cancels the run", async () => {
   expect(channel).toBeDefined();
   fireEvent.click(screen.getByTestId("cloud-cancel"));
   expect(await screen.findByTestId("cloud-stop-confirm")).toBeTruthy();
+  expect(screen.getByText("Stop the sign-in?")).toBeTruthy();
   expect(useCloudWizard.getState().open).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Stop and close" }));
+  await waitFor(() =>
+    expect(ipc.callsTo("cloud_run_cancel")[0]).toEqual({ runId: "run-1" }),
+  );
+  expect(useCloudWizard.getState().open).toBe(false);
+});
+
+test("closing during an install asks first, then cancels the run", async () => {
+  const ipc = mockBackend({
+    cloud_tools: () => [
+      {
+        tool: "gcloud",
+        binary: "gcloud",
+        path: "/usr/bin/gcloud",
+        version: "589.0.0",
+        problem: null,
+        installUrl: "https://cloud.google.com/sdk/docs/install",
+      },
+      {
+        tool: "gkeGcloudAuthPlugin",
+        binary: "gke-gcloud-auth-plugin",
+        path: null,
+        version: null,
+        problem: null,
+        installUrl:
+          "https://cloud.google.com/kubernetes-engine/docs/how-to/cluster-access-for-kubectl",
+      },
+    ],
+    cloud_install_plugin: () => "run-1",
+    cloud_run_cancel: () => null,
+  });
+  useCloudWizard.getState().setProvider("gcp");
+  renderWizard();
+  fireEvent.click(await screen.findByTestId("cloud-plugin-install"));
+  await waitFor(() => expect(useCloudWizard.getState().runId).toBe("run-1"));
+  fireEvent.click(screen.getByTestId("cloud-cancel"));
+  expect(await screen.findByText("Stop the install?")).toBeTruthy();
+  expect(
+    screen.getByText(
+      "The install that is running stops, and the wizard closes.",
+    ),
+  ).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Stop and close" }));
   await waitFor(() =>
     expect(ipc.callsTo("cloud_run_cancel")[0]).toEqual({ runId: "run-1" }),

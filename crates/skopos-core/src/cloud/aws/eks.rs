@@ -193,6 +193,7 @@ pub(crate) async fn discover(
                 location: region.clone(),
                 profile: profile.name.clone(),
                 resource_group: None,
+                project: None,
                 name,
             });
         }

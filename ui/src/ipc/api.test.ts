@@ -6,6 +6,7 @@ import type { AzureSubscription } from "./generated/AzureSubscription";
 import type { ChatEvent } from "./generated/ChatEvent";
 import type { ChatScope } from "./generated/ChatScope";
 import type { CloudRunEvent } from "./generated/CloudRunEvent";
+import type { GcpConfiguration } from "./generated/GcpConfiguration";
 import type { GraphEvent } from "./generated/GraphEvent";
 import type { HelmInstallRequest } from "./generated/HelmInstallRequest";
 import type { HelmReleasesEvent } from "./generated/HelmReleasesEvent";
@@ -832,6 +833,52 @@ test("the Azure wrappers send what core reads", async () => {
   const request = {
     provider: "azure" as const,
     subscriptions: [{ id: subscription.id, name: "Prod" }],
+  };
+  await api.cloudDiscover(request);
+  expect(backend.callsTo("cloud_discover")[0]).toEqual({ request });
+});
+
+test("the Google Cloud wrappers send what core reads", async () => {
+  const work: GcpConfiguration = {
+    name: "work",
+    isActive: false,
+    account: "dev@example.com",
+    project: "my-proj",
+  };
+  const backend = mockBackend({
+    cloud_gcp_configurations: () => [work],
+    cloud_gcp_configuration_create: () => [work],
+    cloud_gcp_projects: () => [{ id: "my-proj", name: "My project" }],
+    cloud_install_plugin: () => "cloud-run-2",
+    cloud_discover: () => ({ clusters: [], failures: [] }),
+  });
+  await expect(api.cloudGcpConfigurations()).resolves.toEqual([work]);
+  await api.cloudGcpConfigurationCreate("work");
+  expect(backend.callsTo("cloud_gcp_configuration_create")[0]).toEqual({
+    name: "work",
+  });
+  await expect(api.cloudGcpProjects("work")).resolves.toEqual([
+    { id: "my-proj", name: "My project" },
+  ]);
+  expect(backend.callsTo("cloud_gcp_projects")[0]).toEqual({
+    configuration: "work",
+  });
+  const seen: CloudRunEvent[] = [];
+  await expect(
+    api.cloudInstallPlugin("gkeGcloudAuthPlugin", (event) => seen.push(event)),
+  ).resolves.toBe("cloud-run-2");
+  const sent = backend.callsTo("cloud_install_plugin")[0] ?? {};
+  expect(sent.tool).toBe("gkeGcloudAuthPlugin");
+  (sent.onEvent as Channel<CloudRunEvent>).onmessage({
+    type: "finished",
+    ok: true,
+    message: null,
+  });
+  expect(seen).toEqual([{ type: "finished", ok: true, message: null }]);
+  const request = {
+    provider: "gcp" as const,
+    configuration: "work",
+    projects: ["my-proj"],
   };
   await api.cloudDiscover(request);
   expect(backend.callsTo("cloud_discover")[0]).toEqual({ request });

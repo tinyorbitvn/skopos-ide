@@ -1,8 +1,9 @@
-//! Cloud sign-in: a wizard that adds EKS clusters from an AWS IAM Identity Center account and
-//! AKS clusters from the Azure CLI's subscriptions to the catalog, and Sign in again for
-//! clusters whose exec plugin's sign-in has expired.
+//! Cloud sign-in: a wizard that adds EKS clusters from an AWS IAM Identity Center account, AKS
+//! clusters from the Azure CLI's subscriptions and GKE clusters from a gcloud configuration's
+//! projects to the catalog, and Sign in again for clusters whose exec plugin's sign-in has
+//! expired.
 //!
-//! Core drives the cloud CLIs the person installed (`aws`, `az`, `gcloud`) with
+//! Core drives the cloud CLIs the person installed (`aws`, `az`, `kubelogin`, `gcloud`) with
 //! non-interactive commands through `process.rs`. The only cloud config write core makes itself
 //! is appending an `[sso-session]` section to the AWS config file. The AWS SSO access token is
 //! read from the CLI's cache only to list accounts and roles, and never leaves core.
@@ -13,6 +14,7 @@ mod api;
 pub(crate) mod aws;
 pub(crate) mod azure;
 pub(crate) mod cli;
+pub(crate) mod gcp;
 pub(crate) mod import;
 pub(crate) mod imports;
 pub(crate) mod recognize;
@@ -47,7 +49,7 @@ use ts_rs::TS;
 
 use crate::cluster::SignInPrompt;
 
-/// A cloud the wizard can add clusters from. It offers `Aws` and `Azure`.
+/// A cloud the wizard can add clusters from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export)]
@@ -199,6 +201,11 @@ pub enum SignInTarget {
     /// The account the Azure CLI is signed in to. It takes nothing from the window: core picks
     /// the CLI's config folder (plan deviation 24).
     Azure {},
+    /// A gcloud configuration: the sign-in and every run after it use it, never gcloud's
+    /// active one (plan deviation 39).
+    Gcp {
+        configuration: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -234,7 +241,28 @@ pub struct AzureSubscriptionRef {
     pub name: String,
 }
 
-/// One event of a sign-in run, sent to the window that started it.
+/// A gcloud configuration (spec §6.3). `account` and `project` are its `core` properties, as
+/// `gcloud config configurations list` shows them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct GcpConfiguration {
+    pub name: String,
+    pub is_active: bool,
+    pub account: Option<String>,
+    pub project: Option<String>,
+}
+
+/// An active project from `gcloud projects list`. The name is only shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct GcpProject {
+    pub id: String,
+    pub name: String,
+}
+
+/// One event of a sign-in or install run, sent to the window that started it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[serde(tag = "type", rename_all = "camelCase")]
 #[ts(export)]
@@ -251,6 +279,13 @@ pub enum CloudRunEvent {
         ok: bool,
         message: Option<String>,
     },
+    /// Sent just before `Finished` when gcloud itself failed an install (plan deviation 44):
+    /// the window shows the package commands when `packaged` (a package manager owns gcloud),
+    /// else the command to run in a terminal. Never sent after a cancel, a timeout or the
+    /// after-install `PATH` check.
+    InstallFailed {
+        packaged: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, TS)]
@@ -264,6 +299,11 @@ pub enum DiscoverRequest {
     Azure {
         subscriptions: Vec<AzureSubscriptionRef>,
     },
+    /// Project ids only: a project's display name never reaches a command line.
+    Gcp {
+        configuration: String,
+        projects: Vec<String>,
+    },
 }
 
 /// A cluster the account can see.
@@ -273,17 +313,21 @@ pub enum DiscoverRequest {
 pub struct CloudCluster {
     pub provider: CloudProvider,
     /// `arn:<partition>:eks:<region>:<account>:cluster/<name>` for EKS; the AKS resource id in
-    /// lowercase for AKS (plan deviation 21).
+    /// lowercase for AKS (plan deviation 21);
+    /// `projects/<project>/locations/<location>/clusters/<name>` for GKE (plan deviation 48).
     pub identity: String,
     pub name: String,
-    /// The region (EKS) or the location (AKS).
+    /// The region (EKS) or the location (AKS, GKE).
     pub location: String,
-    /// The AWS profile, or the Azure subscription id in lowercase.
+    /// The AWS profile, the Azure subscription id in lowercase, or the gcloud configuration
+    /// (plan deviation 52).
     pub profile: String,
     /// The resource group, as the CLI spelled it (AKS only).
     pub resource_group: Option<String>,
-    /// The default context name: `<profile>/<name>` (EKS) or `<subscription segment>/<name>`
-    /// (AKS, plan deviation 23).
+    /// The project id (GKE only).
+    pub project: Option<String>,
+    /// The default context name: `<profile>/<name>` (EKS), `<subscription segment>/<name>`
+    /// (AKS, plan deviation 23) or `<configuration>/<name>` (GKE, plan deviation 47).
     pub context_name: String,
     pub already_added: bool,
 }
@@ -367,6 +411,9 @@ pub struct ClusterSignIn {
     pub tool: CloudTool,
     /// The command as shown, such as `aws sso login --profile prod-admin`.
     pub display: String,
+    /// The account the cluster's entry is pinned to, when it names one (GKE, plan deviation
+    /// 38). The sign-in must use it.
+    pub account: Option<String>,
     pub tool_found: bool,
     pub install_url: String,
 }
@@ -466,5 +513,55 @@ mod tests {
             serde_json::to_string(&subscription).unwrap(),
             r#"{"id":"s","name":"Prod","tenantId":"t","isDefault":true}"#
         );
+        // A Google Cloud sign-in and discovery name a gcloud configuration (plan deviation 52).
+        let gcp: SignInTarget =
+            serde_json::from_str(r#"{"kind":"gcp","configuration":"work"}"#).unwrap();
+        assert_eq!(
+            gcp,
+            SignInTarget::Gcp {
+                configuration: "work".into()
+            }
+        );
+        let request: DiscoverRequest = serde_json::from_str(
+            r#"{"provider":"gcp","configuration":"work","projects":["my-proj"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            request,
+            DiscoverRequest::Gcp {
+                configuration: "work".into(),
+                projects: vec!["my-proj".into()]
+            }
+        );
+        // A cluster from the window without a project is not a GKE cluster.
+        assert_eq!(cluster.project, None);
+        let configuration = GcpConfiguration {
+            name: "work".into(),
+            is_active: false,
+            account: Some("dev@example.com".into()),
+            project: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&configuration).unwrap(),
+            r#"{"name":"work","isActive":false,"account":"dev@example.com","project":null}"#
+        );
+        let project = GcpProject {
+            id: "my-proj".into(),
+            name: "My project".into(),
+        };
+        assert_eq!(
+            serde_json::to_string(&project).unwrap(),
+            r#"{"id":"my-proj","name":"My project"}"#
+        );
+        let sign_in = ClusterSignIn {
+            tool: CloudTool::Gcloud,
+            display: "gcloud auth login".into(),
+            account: Some("dev@example.com".into()),
+            tool_found: true,
+            install_url: CloudTool::Gcloud.install_url().into(),
+        };
+        assert!(serde_json::to_string(&sign_in)
+            .unwrap()
+            .contains(r#""account":"dev@example.com""#));
     }
 }

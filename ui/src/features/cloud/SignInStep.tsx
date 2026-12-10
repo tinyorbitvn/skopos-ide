@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import { Button, ErrorNotice, Spinner } from "../../design";
 import { api } from "../../ipc/api";
-import type { SignInStatus } from "../../ipc/generated/SignInStatus";
 import type { SignInTarget } from "../../ipc/generated/SignInTarget";
 import {
   signInTarget,
@@ -11,27 +10,10 @@ import {
 } from "../../stores/cloudWizard";
 import { SignInPromptCard } from "../cluster/SignInPromptCard";
 import styles from "./CloudWizardDialog.module.css";
+import { statusText } from "./signInText";
 import { useCloudRun } from "./useCloudRun";
 import { useLoad } from "./useLoad";
 import { WizardFooter } from "./WizardFooter";
-
-/** "Signed in until 14:32", or without the time when the cache gives none. */
-export function signedInText(expiresAt: string | null): string {
-  if (expiresAt === null) return "Signed in";
-  const at = new Date(expiresAt);
-  if (Number.isNaN(at.getTime())) return "Signed in";
-  return `Signed in until ${at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
-}
-
-/**
- * The account when the CLI names one (Azure), else the expiry (AWS). A truthiness check, so
- * test mocks written before `account` existed still read as AWS.
- */
-export function statusText(status: SignInStatus): string {
-  if (!status.signedIn) return "Not signed in";
-  if (status.account) return `Signed in as ${status.account}`;
-  return signedInText(status.expiresAt);
-}
 
 /** The command the sign-in runs, as the person would type it. */
 export function signInCommand(choice: WizardChoice): string {
@@ -43,26 +25,44 @@ export function signInCommand(choice: WizardChoice): string {
 export function SignInStep(props: { onCancel(): void }) {
   const provider = useCloudWizard((s) => s.provider);
   const choice = useCloudWizard((s) => s.choice);
-  if (provider === "azure") {
-    return (
-      <SignInPanel
-        target={{ kind: "azure" }}
-        command="az login"
-        tool="az login"
-        onCancel={props.onCancel}
-      />
-    );
+  const configuration = useCloudWizard((s) => s.gcpConfiguration);
+  switch (provider) {
+    case "azure":
+      return (
+        <SignInPanel
+          target={{ kind: "azure" }}
+          command="az login"
+          tool="az login"
+          hint=" and shows what it asks you to do."
+          onCancel={props.onCancel}
+        />
+      );
+    case "gcp":
+      // The Google Cloud Profile step's Next needs a configuration.
+      if (configuration === null) return null;
+      return (
+        <SignInPanel
+          target={{ kind: "gcp", configuration: configuration.name }}
+          command="gcloud auth login"
+          tool="gcloud auth login"
+          hint={` for the configuration ${configuration.name}, which opens the sign-in page in the browser.`}
+          terminal={`gcloud auth login --configuration ${configuration.name}`}
+          onCancel={props.onCancel}
+        />
+      );
+    case "aws":
+      // The AWS Profile step's Next needs a choice, so step 3 always has one.
+      if (choice === null) return null;
+      return (
+        <SignInPanel
+          target={signInTarget(choice)}
+          command={signInCommand(choice)}
+          tool="aws sso login"
+          hint=", which opens the sign-in page in the browser."
+          onCancel={props.onCancel}
+        />
+      );
   }
-  // The AWS Profile step's Next needs a choice, so step 3 always has one.
-  if (choice === null) return null;
-  return (
-    <SignInPanel
-      target={signInTarget(choice)}
-      command={signInCommand(choice)}
-      tool="aws sso login"
-      onCancel={props.onCancel}
-    />
-  );
 }
 
 function SignInPanel(props: {
@@ -71,6 +71,13 @@ function SignInPanel(props: {
   command: string;
   /** The tool's name in messages. */
   tool: string;
+  /** What follows the command in the hint under the status. */
+  hint: string;
+  /**
+   * The command to type in a terminal when the run cannot open a browser (plan deviation 42),
+   * shown after a failure. Google Cloud only.
+   */
+  terminal?: string;
   onCancel(): void;
 }) {
   const { target, command, tool } = props;
@@ -93,6 +100,12 @@ function SignInPanel(props: {
   function signIn(): void {
     setFailed(false);
     void run.start((onEvent) => api.cloudSignIn(target, onEvent));
+  }
+
+  function checkAgain(): void {
+    run.clear();
+    setFailed(false);
+    reload();
   }
 
   let body: ReactNode;
@@ -118,11 +131,26 @@ function SignInPanel(props: {
     );
   } else if (result !== null && !result.ok) {
     body = (
-      <ErrorNotice
-        title="Sign-in failed"
-        message={result.message ?? `${tool} failed.`}
-        onRetry={signIn}
-      />
+      <>
+        <ErrorNotice
+          title="Sign-in failed"
+          message={result.message ?? `${tool} failed.`}
+          onRetry={signIn}
+        />
+        {props.terminal !== undefined ? (
+          <>
+            <p className={styles.hint} data-testid="cloud-sign-in-terminal">
+              Without a browser on this computer, run{" "}
+              <code>{props.terminal}</code> in a terminal, then check again.
+            </p>
+            <div>
+              <Button onClick={checkAgain} data-testid="cloud-sign-in-recheck">
+                Check again
+              </Button>
+            </div>
+          </>
+        ) : null}
+      </>
     );
   } else if (status.state === "loading") {
     body = <Spinner label="Checking the sign-in" />;
@@ -141,9 +169,7 @@ function SignInPanel(props: {
         <p data-testid="cloud-sign-in-status">{statusText(status.value)}</p>
         <p className={styles.hint}>
           Runs <code>{command}</code>
-          {target.kind === "azure"
-            ? " and shows what it asks you to do."
-            : ", which opens the sign-in page in the browser."}
+          {props.hint}
         </p>
         <div>
           <Button

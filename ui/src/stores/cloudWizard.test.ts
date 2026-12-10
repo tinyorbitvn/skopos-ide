@@ -60,6 +60,7 @@ test("each sign-in target has its own key", () => {
     "awsSession:corp",
   );
   expect(targetKey({ kind: "azure" })).toBe("azure");
+  expect(targetKey({ kind: "gcp", configuration: "work" })).toBe("gcp:work");
 });
 
 test("changing the cloud forgets what the other cloud chose", () => {
@@ -76,4 +77,25 @@ test("changing the cloud forgets what the other cloud chose", () => {
   expect(state.profile).toBeNull();
   expect(state.selected).toEqual([]);
   expect(state.failed).toBe(false);
+});
+
+test("Google Cloud keeps its configuration until the cloud changes", () => {
+  const work = {
+    name: "work",
+    isActive: false,
+    account: "dev@example.com",
+    project: "my-proj",
+  };
+  const wizard = useCloudWizard.getState();
+  wizard.openWizard();
+  wizard.setProvider("gcp");
+  wizard.setGcpConfiguration(work);
+  expect(useCloudWizard.getState().gcpConfiguration).toEqual(work);
+  wizard.setProvider("aws");
+  expect(useCloudWizard.getState().gcpConfiguration).toBeNull();
+  wizard.setProvider("gcp");
+  wizard.setGcpConfiguration(work);
+  wizard.close();
+  wizard.openWizard();
+  expect(useCloudWizard.getState().gcpConfiguration).toBeNull();
 });

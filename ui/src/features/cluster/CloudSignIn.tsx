@@ -48,7 +48,11 @@ export function useClusterSignIn(
   return answer !== null && answer.id === id ? answer.value : undefined;
 }
 
-/** Sign in again (spec §9.3): the CLI's sign-in, then core reconnects the cluster. */
+/**
+ * Sign in again (spec §9.3): the CLI's sign-in, then core reconnects the cluster. A GKE entry
+ * pinned to an account names it and signs in with `gcloud auth login --force <account>` (plan
+ * deviation 38): signing in as another account fails with gcloud's message.
+ */
 export function CloudSignIn(props: { id: string; target: ClusterSignIn }) {
   const { target } = props;
   const run = useCloudRun();
@@ -107,6 +111,14 @@ export function CloudSignIn(props: { id: string; target: ClusterSignIn }) {
       {result !== null && !result.ok ? (
         <p role="alert" className={styles.message}>
           {result.message ?? `${target.display} failed.`}
+        </p>
+      ) : null}
+      {target.account ? (
+        <p
+          className={styles.message}
+          data-testid="cluster-cloud-sign-in-account"
+        >
+          This cluster signs in as {target.account}. Sign in with that account.
         </p>
       ) : null}
       <div>

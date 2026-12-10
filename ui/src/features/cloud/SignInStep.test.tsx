@@ -13,7 +13,7 @@ import {
   useCloudWizard,
 } from "../../stores/cloudWizard";
 import { mockBackend } from "../../test/ipc";
-import { SignInStep, signedInText, statusText } from "./SignInStep";
+import { SignInStep } from "./SignInStep";
 
 const NOT_SIGNED_IN = { signedIn: false, expiresAt: null };
 
@@ -30,12 +30,6 @@ beforeEach(() => {
     },
   });
   wizard.goTo(3);
-});
-
-test("the expiry reads as a time, and a missing or bad one is left out", () => {
-  expect(signedInText("2099-01-01T14:32:00Z")).toMatch(/^Signed in until \S/);
-  expect(signedInText(null)).toBe("Signed in");
-  expect(signedInText("soon")).toBe("Signed in");
 });
 
 test("a signed-in session says so and goes on", async () => {
@@ -128,6 +122,7 @@ test("a failed sign-in shows the message, marks the step and retries", async () 
     }),
   );
   expect(screen.getByText("Error: the token was refused")).toBeTruthy();
+  expect(screen.queryByTestId("cloud-sign-in-terminal")).toBeNull();
   expect(useCloudWizard.getState().failed).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   await waitFor(() => expect(runs).toBe(2));
@@ -169,18 +164,6 @@ test("leaving the step during a run cancels it", async () => {
   );
   // A done step of the stepper unmounts this one: closing later must not ask about a dead run.
   expect(useCloudWizard.getState().runId).toBeNull();
-});
-
-test("the status names the Azure account when the CLI gives one", () => {
-  expect(
-    statusText({ signedIn: true, expiresAt: null, account: "dev@example.com" }),
-  ).toBe("Signed in as dev@example.com");
-  expect(statusText({ signedIn: true, expiresAt: null, account: null })).toBe(
-    "Signed in",
-  );
-  expect(statusText({ signedIn: false, expiresAt: null, account: null })).toBe(
-    "Not signed in",
-  );
 });
 
 test("Azure runs az login, streams its prompt and shows its failure", async () => {
@@ -225,4 +208,93 @@ test("Azure runs az login, streams its prompt and shows its failure", async () =
   act(() => channel?.onmessage({ type: "finished", ok: false, message: null }));
   expect(screen.getByText("az login failed.")).toBeTruthy();
   expect(useCloudWizard.getState().failed).toBe(true);
+});
+
+const WORK = {
+  name: "work",
+  isActive: false,
+  account: null,
+  project: "my-proj",
+};
+
+test("Google Cloud signs in the configuration with gcloud auth login", async () => {
+  useCloudWizard.getState().setProvider("gcp");
+  useCloudWizard.getState().setGcpConfiguration(WORK);
+  useCloudWizard.getState().goTo(3);
+  let channel: Channel<CloudRunEvent> | undefined;
+  const ipc = mockBackend({
+    cloud_sign_in_status: () => ({
+      signedIn: false,
+      expiresAt: null,
+      account: null,
+    }),
+    cloud_sign_in: (args: { onEvent: Channel<CloudRunEvent> }) => {
+      channel = args.onEvent;
+      return "run-1";
+    },
+  });
+  render(<SignInStep onCancel={() => undefined} />);
+  expect((await screen.findByTestId("cloud-sign-in-status")).textContent).toBe(
+    "Not signed in",
+  );
+  expect(ipc.callsTo("cloud_sign_in_status")[0]).toEqual({
+    target: { kind: "gcp", configuration: "work" },
+  });
+  expect(
+    screen.getByText(
+      /for the configuration work, which opens the sign-in page in the browser\.$/,
+    ),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByTestId("cloud-sign-in"));
+  await waitFor(() => expect(useCloudWizard.getState().runId).toBe("run-1"));
+  expect(ipc.callsTo("cloud_sign_in")[0]?.target).toEqual({
+    kind: "gcp",
+    configuration: "work",
+  });
+  act(() => channel?.onmessage({ type: "finished", ok: true, message: null }));
+  expect(useCloudWizard.getState().step).toBe(4);
+});
+
+test("a failed gcloud sign-in offers the terminal and checks again", async () => {
+  useCloudWizard.getState().setProvider("gcp");
+  useCloudWizard.getState().setGcpConfiguration(WORK);
+  useCloudWizard.getState().goTo(3);
+  let checks = 0;
+  let channel: Channel<CloudRunEvent> | undefined;
+  mockBackend({
+    cloud_sign_in_status: () => {
+      checks += 1;
+      return {
+        signedIn: checks > 1,
+        expiresAt: null,
+        account: checks > 1 ? "dev@example.com" : null,
+      };
+    },
+    cloud_sign_in: (args: { onEvent: Channel<CloudRunEvent> }) => {
+      channel = args.onEvent;
+      return "run-1";
+    },
+  });
+  render(<SignInStep onCancel={() => undefined} />);
+  fireEvent.click(await screen.findByTestId("cloud-sign-in"));
+  await waitFor(() => expect(useCloudWizard.getState().runId).toBe("run-1"));
+  act(() =>
+    channel?.onmessage({
+      type: "finished",
+      ok: false,
+      message: "EOFError: EOF when reading a line",
+    }),
+  );
+  expect(screen.getByText("EOFError: EOF when reading a line")).toBeTruthy();
+  expect(screen.getByTestId("cloud-sign-in-terminal").textContent).toBe(
+    "Without a browser on this computer, run gcloud auth login --configuration work in a terminal, then check again.",
+  );
+  fireEvent.click(screen.getByTestId("cloud-sign-in-recheck"));
+  expect((await screen.findByTestId("cloud-sign-in-status")).textContent).toBe(
+    "Signed in as dev@example.com",
+  );
+  expect(useCloudWizard.getState().failed).toBe(false);
+  expect((screen.getByTestId("cloud-next") as HTMLButtonElement).disabled).toBe(
+    false,
+  );
 });

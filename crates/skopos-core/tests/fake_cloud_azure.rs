@@ -111,6 +111,7 @@ fn aks_web(context_name: &str) -> CloudCluster {
         location: "westeurope".into(),
         profile: SUBSCRIPTION.into(),
         resource_group: Some("rg-Web(prod)".into()),
+        project: None,
         context_name: context_name.into(),
         already_added: false,
     }
@@ -662,7 +663,7 @@ async fn prepare_refuses_azure_values_the_rules_refuse() {
         assert_eq!(refused.code, ErrorCode::InvalidInput, "{cluster:?}");
     }
 
-    // One cloud per batch (plan deviation 30), and no Google Cloud yet.
+    // One cloud per batch (plan deviation 30); a GKE cluster must pass the GKE rules.
     let mut aws = aks_web("p/web");
     aws.provider = CloudProvider::Aws;
     let mixed = core
@@ -673,11 +674,11 @@ async fn prepare_refuses_azure_values_the_rules_refuse() {
     assert_eq!(mixed.message, "Pick clusters from one cloud at a time.");
     let mut gcp = aks_web("p/web");
     gcp.provider = CloudProvider::Gcp;
-    let later = core
+    let refused = core
         .cloud_import_prepare("main".into(), vec![gcp])
         .await
         .unwrap_err();
-    assert_eq!(later.code, ErrorCode::Unsupported);
+    assert_eq!(refused.code, ErrorCode::InvalidInput);
     assert!(fake.calls().is_empty());
 
     // Without kubelogin nothing runs either.

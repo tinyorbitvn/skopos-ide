@@ -10,6 +10,7 @@ import { AzureClusters } from "./AzureClusters";
 import { AWS_REGIONS } from "./awsRegions";
 import styles from "./CloudWizardDialog.module.css";
 import { ClusterList } from "./ClusterList";
+import { GcpClusters } from "./GcpClusters";
 import { type Load, useLoad } from "./useLoad";
 import { WizardFooter } from "./WizardFooter";
 
@@ -24,19 +25,32 @@ export function suggestProfileName(account: string, role: string): string {
 /**
  * Step 4 (cloud wizard spec §8.3). AWS: a chosen profile opens at the regions; a session first
  * makes a profile (account, role, name and region, then Save profile and list clusters).
- * Azure: subscriptions, then clusters.
+ * Azure: subscriptions, then clusters. Google Cloud:
+ * projects, then clusters.
  */
 export function ClustersStep(props: { onCancel(): void }) {
   const provider = useCloudWizard((s) => s.provider);
   const choice = useCloudWizard((s) => s.choice);
   const profile = useCloudWizard((s) => s.profile);
-  if (provider === "azure") return <AzureClusters onCancel={props.onCancel} />;
-  if (profile !== null)
-    return <ClusterPicker profile={profile} onCancel={props.onCancel} />;
-  if (choice?.kind === "session") {
-    return <ProfileForm session={choice.session} onCancel={props.onCancel} />;
+  const configuration = useCloudWizard((s) => s.gcpConfiguration);
+  switch (provider) {
+    case "azure":
+      return <AzureClusters onCancel={props.onCancel} />;
+    case "gcp":
+      // The Google Cloud Profile step's Next needs a configuration.
+      return configuration === null ? null : (
+        <GcpClusters configuration={configuration} onCancel={props.onCancel} />
+      );
+    case "aws":
+      if (profile !== null)
+        return <ClusterPicker profile={profile} onCancel={props.onCancel} />;
+      if (choice?.kind === "session") {
+        return (
+          <ProfileForm session={choice.session} onCancel={props.onCancel} />
+        );
+      }
+      return null;
   }
-  return null;
 }
 
 function ProfileForm(props: { session: AwsSsoSession; onCancel(): void }) {

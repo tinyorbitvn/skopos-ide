@@ -527,6 +527,7 @@ fn web(context_name: &str) -> CloudCluster {
         location: "us-east-1".into(),
         profile: "prod-admin".into(),
         resource_group: None,
+        project: None,
         context_name: context_name.into(),
         already_added: false,
     }

@@ -14,14 +14,16 @@ use super::aws::eks;
 use super::aws::portal::{self, Portal};
 use super::aws::{self, os_args};
 use super::azure;
-use super::cli::{capture, succeeded, QUICK_TIMEOUT};
+use super::cli::{capture, succeeded, Cli, QUICK_TIMEOUT};
+use super::gcp;
 use super::import::{self, Staged};
-use super::runs::{self, SignInCommand};
+use super::runs::{self, RunCommand, RunKind};
 use super::CloudRunEvent;
 use super::{
     validate, AwsAccount, AwsConfigView, AwsProfile, AwsProfileSave, AwsSsoSession,
     AzureSubscription, AzureSubscriptionRef, CloudProvider, CloudTestHooks, CloudTool,
-    CloudToolStatus, DiscoverRequest, Discovery, SignInStatus, SignInTarget,
+    CloudToolStatus, DiscoverRequest, Discovery, GcpConfiguration, GcpProject, SignInStatus,
+    SignInTarget,
 };
 use super::{
     CloudCluster, CloudImport, ImportItem, ImportOutcome, PreparedCluster, PreparedCredential,
@@ -42,15 +44,23 @@ pub(crate) enum AfterRun {
     Check(SignInTarget),
     /// Sign in again: reconnect the cluster and every cluster waiting on the same sign-in.
     Reconnect { cluster: ClusterId, key: String },
+    /// An install: the plugin must now be on the search path (plan deviation 44).
+    Install,
 }
 
 /// The CLIs one prepare batch runs (plan deviation 30).
 enum Programs {
     Aws(PathBuf),
-    Azure { az: PathBuf, kubelogin: PathBuf },
+    Azure {
+        az: PathBuf,
+        kubelogin: PathBuf,
+    },
+    /// gcloud, and each configuration's pinned account or the message its rows show.
+    Gcp {
+        gcloud: PathBuf,
+        accounts: HashMap<String, Result<String, String>>,
+    },
 }
-
-const GCP_LATER: &str = "Google Cloud clusters cannot be added in this version.";
 
 impl AppCore {
     /// The regions enabled for `profile`'s account.
@@ -64,7 +74,28 @@ impl AppCore {
         azure::subscriptions(&self.cloud().cli).await
     }
 
-    /// The clusters the request can see in its locations (spec §6.1.6, §6.2).
+    /// gcloud's configurations (spec §6.3).
+    pub async fn cloud_gcp_configurations(&self) -> CoreResult<Vec<GcpConfiguration>> {
+        gcp::configurations(&self.cloud().cli).await
+    }
+
+    /// Creates a gcloud configuration without activating it (plan deviation 40) and returns
+    /// the configurations as they now are.
+    pub async fn cloud_gcp_configuration_create(
+        &self,
+        name: String,
+    ) -> CoreResult<Vec<GcpConfiguration>> {
+        let cli = &self.cloud().cli;
+        gcp::create_configuration(cli, &name).await?;
+        gcp::configurations(cli).await
+    }
+
+    /// The projects a gcloud configuration's account can see (spec §6.3).
+    pub async fn cloud_gcp_projects(&self, configuration: String) -> CoreResult<Vec<GcpProject>> {
+        gcp::projects(&self.cloud().cli, &configuration).await
+    }
+
+    /// The clusters the request can see in its locations (spec §6.1.6, §6.2, §6.3).
     pub async fn cloud_discover(&self, request: DiscoverRequest) -> CoreResult<Discovery> {
         let catalog: HashSet<String> = self
             .catalog_list()
@@ -120,6 +151,32 @@ impl AppCore {
                     ));
                 }
                 azure::discover(&self.cloud().cli, picked, &added).await
+            }
+            DiscoverRequest::Gcp {
+                configuration,
+                projects,
+            } => {
+                if projects.is_empty() || projects.len() > 40 {
+                    return Err(IpcError::new(
+                        ErrorCode::InvalidInput,
+                        "Pick between 1 and 40 projects.",
+                    ));
+                }
+                validate::gcloud_configuration(&configuration)?;
+                let mut unique: Vec<String> = Vec::new();
+                for project in projects {
+                    validate::gcp_project_id(&project)?;
+                    if !unique.contains(&project) {
+                        unique.push(project);
+                    }
+                }
+                let cli = &self.cloud().cli;
+                gcp::require_configuration(cli, cli.gcloud_env(), &configuration).await?;
+                let added =
+                    self.cloud()
+                        .imports
+                        .added(&catalog, CloudProvider::Gcp, &configuration);
+                gcp::discover(cli, &configuration, unique, &added).await
             }
         }
     }
@@ -239,11 +296,15 @@ impl AppCore {
     }
 
     /// Whether the target is signed in. AWS: the cache holds a token good for 5 more minutes
-    /// (spec §6.1.3). Azure: `az account show` succeeds (spec §6.2).
+    /// (spec §6.1.3). Azure: `az account show` succeeds (spec §6.2). Google Cloud: `gcloud auth list` marks an account active (plan deviation 42).
     pub async fn cloud_sign_in_status(&self, target: SignInTarget) -> CoreResult<SignInStatus> {
-        if let SignInTarget::Azure {} = target {
-            return azure::status(&self.cloud().cli).await;
-        }
+        let target = match target {
+            SignInTarget::Azure {} => return azure::status(&self.cloud().cli).await,
+            SignInTarget::Gcp { configuration } => {
+                return gcp::status(&self.cloud().cli, &configuration).await
+            }
+            aws => aws,
+        };
         let view = self.cloud_aws_config().await?;
         let key = cache::cache_key(&aws::session_key(&view, &target)?);
         let dir = self.cloud().cli.aws_cache_dir();
@@ -327,7 +388,7 @@ impl AppCore {
     }
 
     /// Starts the wizard's sign-in in window `owner`: `aws sso login` for an AWS session or
-    /// profile, `az login` for Azure.
+    /// profile, `az login` for Azure, `gcloud auth login` for a gcloud configuration.
     pub async fn cloud_sign_in(
         &self,
         target: SignInTarget,
@@ -335,20 +396,55 @@ impl AppCore {
         events: mpsc::Sender<CloudRunEvent>,
     ) -> CoreResult<String> {
         let cli = &self.cloud().cli;
-        let command = match aws_login_flag(&target) {
-            None => azure::sign_in_command(cli)?,
-            Some((flag, name)) => {
-                let view = self.cloud_aws_config().await?;
-                aws::session_key(&view, &target)?;
-                SignInCommand {
-                    program: cli.require(CloudTool::Aws)?,
-                    args: os_args(&["sso", "login", flag, &name]),
-                    env: cli.aws_env(),
-                    tool: "aws sso login".to_owned(),
-                }
+        let command = match &target {
+            SignInTarget::AwsSession { name } => {
+                self.aws_sign_in_command(&target, "--sso-session", name)
+                    .await?
             }
+            SignInTarget::AwsProfile { name } => {
+                self.aws_sign_in_command(&target, "--profile", name).await?
+            }
+            SignInTarget::Azure {} => azure::sign_in_command(cli)?,
+            SignInTarget::Gcp { configuration } => gcp::sign_in_command(cli, configuration).await?,
         };
         self.cloud_run_spawn(&owner, command, events, AfterRun::Check(target))
+    }
+
+    /// Installs a missing tool in window `owner` (spec §5.1): only the GKE plugin, with
+    /// gcloud's component manager (plan deviation 44). One run per window, sign-ins included.
+    pub async fn cloud_install_plugin(
+        &self,
+        tool: CloudTool,
+        owner: String,
+        events: mpsc::Sender<CloudRunEvent>,
+    ) -> CoreResult<String> {
+        if tool != CloudTool::GkeGcloudAuthPlugin {
+            return Err(IpcError::new(
+                ErrorCode::InvalidInput,
+                "Only gke-gcloud-auth-plugin can be installed from the app.",
+            ));
+        }
+        let command = gcp::install_command(&self.cloud().cli)?;
+        self.cloud_run_spawn(&owner, command, events, AfterRun::Install)
+    }
+
+    /// `aws sso login` for a session or profile the AWS config file has.
+    async fn aws_sign_in_command(
+        &self,
+        target: &SignInTarget,
+        flag: &str,
+        name: &str,
+    ) -> CoreResult<RunCommand> {
+        let view = self.cloud_aws_config().await?;
+        aws::session_key(&view, target)?;
+        let cli = &self.cloud().cli;
+        Ok(RunCommand {
+            program: cli.require(CloudTool::Aws)?,
+            args: os_args(&["sso", "login", flag, name]),
+            env: cli.aws_env(),
+            tool: "aws sso login".to_owned(),
+            kind: RunKind::SignIn,
+        })
     }
 
     /// What Sign in again would run for cluster `id`, or `None` when its kubeconfig uses no
@@ -362,9 +458,10 @@ impl AppCore {
         };
         Ok(Some(ClusterSignIn {
             tool: found.tool,
-            display: found.display,
             tool_found: self.cloud().cli.find(found.tool).is_some(),
             install_url: found.tool.install_url().to_owned(),
+            display: found.display,
+            account: found.account,
         }))
     }
 
@@ -383,23 +480,45 @@ impl AppCore {
             ));
         };
         let cli = &self.cloud().cli;
-        let mut env = if found.tool == CloudTool::Aws {
-            cli.aws_env()
-        } else {
-            Vec::new()
+        let mut env = match found.tool {
+            CloudTool::Aws => cli.aws_env(),
+            // Prompts stay on: the sign-in may ask (plan deviation 41).
+            CloudTool::Gcloud => cli.gcloud_folder_env(),
+            _ => Vec::new(),
         };
-        // Later entries win, so the plugin's own config file replaces the default.
+        // Later entries win, so the plugin's own config file or folder replaces the default.
         env.extend(
             found
                 .env
                 .iter()
                 .map(|(name, value)| (name.into(), value.into())),
         );
-        let command = SignInCommand {
+        // gcloud auth login writes the account into the entry's configuration, which must
+        // still exist (plan deviation 39). An entry without one signs in to the active
+        // configuration, as its plugin runs in it.
+        let configuration = found
+            .env
+            .iter()
+            .rev()
+            .find(|(name, _)| name == gcp::CONFIG_VAR)
+            .map(|(_, value)| value.clone());
+        if let (CloudTool::Gcloud, Some(configuration)) = (found.tool, configuration) {
+            let mut listing = cli.gcloud_env();
+            listing.extend(
+                found
+                    .env
+                    .iter()
+                    .filter(|(name, _)| name == "CLOUDSDK_CONFIG")
+                    .map(|(name, value)| (name.into(), value.into())),
+            );
+            gcp::require_configuration(cli, listing, &configuration).await?;
+        }
+        let command = RunCommand {
             program: cli.require(found.tool)?,
             args: found.args.iter().map(OsString::from).collect(),
             env,
             tool: found.display.clone(),
+            kind: RunKind::SignIn,
         };
         self.cloud_run_spawn(
             &owner,
@@ -448,15 +567,23 @@ impl AppCore {
     pub(crate) fn cloud_run_spawn(
         &self,
         owner: &str,
-        command: SignInCommand,
+        command: RunCommand,
         events: mpsc::Sender<CloudRunEvent>,
         after: AfterRun,
     ) -> CoreResult<String> {
-        let (id, stop) = self.cloud().runs.start(owner)?;
+        let (id, stop) = self.cloud().runs.start(owner, command.kind)?;
         let core = self.clone();
         let run_id = id.clone();
         tokio::spawn(async move {
-            let mut finished = runs::drive(command, stop, &events).await;
+            let (mut finished, cli_failed) = runs::drive(command, stop, &events).await;
+            if cli_failed && matches!(after, AfterRun::Install) {
+                let packaged = matches!(
+                    &finished,
+                    CloudRunEvent::Finished { message: Some(message), .. }
+                        if gcp::package_managed(message)
+                );
+                let _ = events.send(CloudRunEvent::InstallFailed { packaged }).await;
+            }
             if matches!(finished, CloudRunEvent::Finished { ok: true, .. }) {
                 finished = core.cloud_after_run(after).await;
             }
@@ -470,7 +597,7 @@ impl AppCore {
     async fn cloud_after_run(&self, after: AfterRun) -> CloudRunEvent {
         match after {
             AfterRun::Check(target) => {
-                let azure = matches!(target, SignInTarget::Azure {});
+                let signed_out = still_signed_out(&self.cloud().cli, &target);
                 match self.cloud_sign_in_status(target).await {
                     Ok(status) if status.signed_in => CloudRunEvent::Finished {
                         ok: true,
@@ -478,15 +605,7 @@ impl AppCore {
                     },
                     Ok(_) => CloudRunEvent::Finished {
                         ok: false,
-                        message: Some(if azure {
-                            "az login finished, but az account show still finds no sign-in."
-                                .to_owned()
-                        } else {
-                            format!(
-                                "aws sso login finished, but no sign-in was found in {}.",
-                                self.cloud().cli.aws_cache_dir().display()
-                            )
-                        }),
+                        message: Some(signed_out),
                     },
                     Err(error) => CloudRunEvent::Finished {
                         ok: false,
@@ -494,6 +613,16 @@ impl AppCore {
                     },
                 }
             }
+            AfterRun::Install => match gcp::after_install(&self.cloud().cli) {
+                Ok(()) => CloudRunEvent::Finished {
+                    ok: true,
+                    message: None,
+                },
+                Err(message) => CloudRunEvent::Finished {
+                    ok: false,
+                    message: Some(message),
+                },
+            },
             AfterRun::Reconnect { cluster, key } => {
                 let mut targets = vec![cluster.clone()];
                 for entry in self.catalog_list() {
@@ -560,7 +689,21 @@ impl AppCore {
                 az: cli.require(CloudTool::Az)?,
                 kubelogin: cli.require(CloudTool::Kubelogin)?,
             },
-            CloudProvider::Gcp => return Err(IpcError::new(ErrorCode::Unsupported, GCP_LATER)),
+            CloudProvider::Gcp => {
+                let gcloud = cli.require(CloudTool::Gcloud)?;
+                // Every entry runs the plugin, so none is added without it (plan deviation 54).
+                cli.require(CloudTool::GkeGcloudAuthPlugin)?;
+                let mut accounts = HashMap::new();
+                for cluster in &clusters {
+                    if accounts.contains_key(&cluster.profile) {
+                        continue;
+                    }
+                    gcp::require_configuration(cli, cli.gcloud_env(), &cluster.profile).await?;
+                    let account = gcp::pinned_account(cli, &cluster.profile).await;
+                    accounts.insert(cluster.profile.clone(), account);
+                }
+                Programs::Gcp { gcloud, accounts }
+            }
         };
         let mut taken: HashSet<String> = self
             .catalog_list()
@@ -587,6 +730,13 @@ impl AppCore {
                 Programs::Azure { az, kubelogin } => {
                     azure::prepare(cli, az, kubelogin, &cluster, &context_name, &file).await
                 }
+                Programs::Gcp { gcloud, accounts } => match accounts.get(&cluster.profile) {
+                    Some(Ok(account)) => {
+                        gcp::prepare(cli, gcloud, account, &cluster, &context_name, &file).await
+                    }
+                    Some(Err(message)) => Err(message.clone()),
+                    None => Err(import::UNEXPECTED.to_owned()),
+                },
             };
             let (credential, failure) = match outcome {
                 Ok(credential) => (Some(credential), None),
@@ -652,7 +802,23 @@ impl AppCore {
                 }
                 Ok(())
             }
-            CloudProvider::Gcp => Err(IpcError::new(ErrorCode::Unsupported, GCP_LATER)),
+            CloudProvider::Gcp => {
+                validate::gke_cluster_name(&cluster.name)?;
+                validate::gcp_location(&cluster.location)?;
+                validate::context_name(&cluster.context_name)?;
+                validate::gcloud_configuration(&cluster.profile)?;
+                let project = cluster.project.as_deref().ok_or_else(|| {
+                    IpcError::new(ErrorCode::InvalidInput, "The cluster has no project.")
+                })?;
+                validate::gcp_project_id(project)?;
+                if cluster.identity != gcp::identity(project, &cluster.location, &cluster.name) {
+                    return Err(IpcError::new(
+                        ErrorCode::InvalidInput,
+                        "The cluster does not match its project and location.",
+                    ));
+                }
+                Ok(())
+            }
         }
     }
 
@@ -838,11 +1004,19 @@ fn refused(item: &ImportItem, message: String) -> ImportOutcome {
     }
 }
 
-/// `aws sso login`'s flag and name for an AWS target; `None` for Azure.
-fn aws_login_flag(target: &SignInTarget) -> Option<(&'static str, String)> {
+/// What a sign-in that ended well but left no sign-in says, per target (phase 2 ledger T3).
+fn still_signed_out(cli: &Cli, target: &SignInTarget) -> String {
     match target {
-        SignInTarget::AwsSession { name } => Some(("--sso-session", name.clone())),
-        SignInTarget::AwsProfile { name } => Some(("--profile", name.clone())),
-        SignInTarget::Azure {} => None,
+        SignInTarget::AwsSession { .. } | SignInTarget::AwsProfile { .. } => format!(
+            "aws sso login finished, but no sign-in was found in {}.",
+            cli.aws_cache_dir().display()
+        ),
+        SignInTarget::Azure {} => {
+            "az login finished, but az account show still finds no sign-in.".to_owned()
+        }
+        SignInTarget::Gcp { configuration } => format!(
+            "gcloud auth login finished, but gcloud auth list shows no active account for the \
+             configuration {configuration}."
+        ),
     }
 }

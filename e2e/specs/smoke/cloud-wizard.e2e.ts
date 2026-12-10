@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { AZURE, CLOUD, signedInMarker } from "../../helpers/fakecloud";
+import { AZURE, CLOUD, GCP, gcloudSignedInMarker, signedInMarker } from "../../helpers/fakecloud";
 import { byTestId, clickWhenShown, expectConnected, gone, shown } from "../../helpers/ui";
 
 /** The step's Next, once it is enabled. */
@@ -129,4 +129,69 @@ describe("cloud wizard", () => {
     await expectConnected();
     expect(await byTestId("exec-consent-dialog").isExisting()).toBe(false);
   });
+
+  it("adds a GKE cluster from a gcloud configuration, pinned to its account", async () => {
+    await clickWhenShown("nav-catalog");
+    await clickWhenShown("catalog-add");
+    await clickWhenShown("catalog-add-source-cloud");
+    await shown("cloud-wizard");
+
+    // Cloud: Google Cloud needs gcloud and the plugin.
+    await clickWhenShown("cloud-provider-gcp");
+    await browser.waitUntil(
+      async () =>
+        (await (await shown("cloud-tool-gcloud")).getText()).includes("589.0.0") &&
+        (await (await shown("cloud-tool-gkeGcloudAuthPlugin")).getText()).includes("v0.5.10"),
+      { timeout: 15000, timeoutMsg: "the gcloud and plugin versions never showed" },
+    );
+    await next();
+
+    // Profile: the configuration that is not the active one.
+    await clickWhenShown(`cloud-gcp-configuration-${GCP.configuration}`);
+    await next();
+
+    // Sign in: gcloud auth login in that configuration, and the wizard moves on by itself.
+    expect(await (await shown("cloud-sign-in-status")).getText()).toBe("Not signed in");
+    await clickWhenShown("cloud-sign-in");
+
+    // Clusters: the configuration's project starts ticked.
+    const project = await shown(`cloud-project-${GCP.project}`, 30000);
+    expect(await project.isSelected()).toBe(true);
+    await clickWhenShown("cloud-list-clusters");
+    await clickWhenShown(`cloud-cluster-check-${GCP.identity}`);
+    await next();
+
+    // Review: the plugin is pinned to the account and the configuration.
+    const context = await shown(`cloud-context-${GCP.cluster}`, 30000);
+    expect(await context.getValue()).toBe(GCP.context);
+    const row = await (await shown("cloud-review-row")).getText();
+    expect(row).toContain(`--account=${GCP.account}`);
+    expect(row).toContain(`CLOUDSDK_ACTIVE_CONFIG_NAME=${GCP.configuration}`);
+    await clickWhenShown("cloud-add");
+    await browser.waitUntil(
+      async () => (await (await shown("cloud-result")).getText()) === "Added 1 cluster",
+      { timeout: 30000, timeoutMsg: "the GKE cluster was never added" },
+    );
+    await clickWhenShown("cloud-open");
+    await gone("cloud-wizard");
+
+    await expectConnected();
+    expect(await byTestId("exec-consent-dialog").isExisting()).toBe(false);
+  });
+
+  it("names the GKE cluster's account in Sign in again, then reconnects", async () => {
+    fs.rmSync(gcloudSignedInMarker(), { force: true });
+    await clickWhenShown("cluster-disconnect");
+    await clickWhenShown("cluster-reconnect");
+    const account = await shown("cluster-cloud-sign-in-account", 60000);
+    expect(await account.getText()).toBe(
+      `This cluster signs in as ${GCP.account}. Sign in with that account.`,
+    );
+    expect(await (await shown("cluster-cloud-sign-in-command")).getText()).toBe(
+      `gcloud auth login --force ${GCP.account}`,
+    );
+    await clickWhenShown("cluster-cloud-sign-in");
+    await expectConnected();
+  });
+
 });

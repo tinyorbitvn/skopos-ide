@@ -12,6 +12,11 @@ release notes (see `docs/releasing.md`).
 - **Clusters from Azure subscriptions:** the cloud wizard also signs in with the Azure CLI, lists the AKS clusters in
   the subscriptions you pick and adds them to the catalog. Entra ID clusters connect with `kubelogin` and the Azure
   CLI's sign-in, and clusters with local accounts keep their certificate.
+- **Clusters from Google Cloud projects:** the cloud wizard also signs in a gcloud configuration with
+  `gcloud auth login`, lists the GKE clusters in the projects you pick and adds them to the catalog. Each cluster
+  connects through `gke-gcloud-auth-plugin` as that configuration's account, and Sign in again names the account
+  and signs in with `gcloud auth login --force <account>`, so another account is refused.
+  When the plugin is missing, the wizard can install it with `gcloud components install`.
 - **Sign in again:** a cluster whose `aws`, `kubelogin` or `gke-gcloud-auth-plugin` sign-in has expired offers the
   CLI's sign-in in its connection panel and reconnects afterwards.
 
