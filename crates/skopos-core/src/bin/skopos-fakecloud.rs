@@ -195,7 +195,8 @@ fn log(folder: &Path, tool: &str, args: &[String]) {
         .append(true)
         .open(folder.join("fakecloud.log"))
     {
-        let _ = writeln!(file, "{line}");
+        // One write call, so lines from concurrent fakes never interleave in the log.
+        let _ = file.write_all(format!("{line}\n").as_bytes());
     }
 }
 
