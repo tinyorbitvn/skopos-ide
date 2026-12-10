@@ -22,7 +22,8 @@ use super::CloudRunEvent;
 use super::{
     validate, AwsAccount, AwsConfigView, AwsProfile, AwsProfileSave, AwsSsoSession,
     AzureSubscription, AzureSubscriptionRef, CloudProvider, CloudTestHooks, CloudTool,
-    CloudToolStatus, DiscoverRequest, Discovery, GcpConfiguration, SignInStatus, SignInTarget,
+    CloudToolStatus, DiscoverRequest, Discovery, GcpConfiguration, GcpProject, SignInStatus,
+    SignInTarget,
 };
 use super::{
     CloudCluster, CloudImport, ImportItem, ImportOutcome, PreparedCluster, PreparedCredential,
@@ -81,7 +82,12 @@ impl AppCore {
         gcp::configurations(cli).await
     }
 
-    /// The clusters the request can see in its locations (spec §6.1.6, §6.2).
+    /// The projects a gcloud configuration's account can see (spec §6.3).
+    pub async fn cloud_gcp_projects(&self, configuration: String) -> CoreResult<Vec<GcpProject>> {
+        gcp::projects(&self.cloud().cli, &configuration).await
+    }
+
+    /// The clusters the request can see in its locations (spec §6.1.6, §6.2, §6.3).
     pub async fn cloud_discover(&self, request: DiscoverRequest) -> CoreResult<Discovery> {
         let catalog: HashSet<String> = self
             .catalog_list()
@@ -138,7 +144,32 @@ impl AppCore {
                 }
                 azure::discover(&self.cloud().cli, picked, &added).await
             }
-            DiscoverRequest::Gcp { .. } => Err(IpcError::new(ErrorCode::Unsupported, GCP_LATER)),
+            DiscoverRequest::Gcp {
+                configuration,
+                projects,
+            } => {
+                if projects.is_empty() || projects.len() > 40 {
+                    return Err(IpcError::new(
+                        ErrorCode::InvalidInput,
+                        "Pick between 1 and 40 projects.",
+                    ));
+                }
+                validate::gcloud_configuration(&configuration)?;
+                let mut unique: Vec<String> = Vec::new();
+                for project in projects {
+                    validate::gcp_project_id(&project)?;
+                    if !unique.contains(&project) {
+                        unique.push(project);
+                    }
+                }
+                let cli = &self.cloud().cli;
+                gcp::require_configuration(cli, cli.gcloud_env(), &configuration).await?;
+                let added =
+                    self.cloud()
+                        .imports
+                        .added(&catalog, CloudProvider::Gcp, &configuration);
+                gcp::discover(cli, &configuration, unique, &added).await
+            }
         }
     }
 

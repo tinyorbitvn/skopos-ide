@@ -7,7 +7,9 @@ mod cloud_support;
 
 use cloud_support::{start_core, until_finished, FakeCloud};
 use serde_json::json;
-use skopos_core::cloud::{CloudProvider, CloudRunEvent, GcpConfiguration, SignInTarget};
+use skopos_core::cloud::{
+    CloudProvider, CloudRunEvent, DiscoverRequest, GcpConfiguration, GcpProject, SignInTarget,
+};
 use skopos_core::error::ErrorCode;
 use tempfile::TempDir;
 use tokio::sync::mpsc;
@@ -282,4 +284,137 @@ async fn a_sign_in_without_a_browser_fails_with_gcloud_s_message() {
     }
     // Nothing checks the status after a failed run.
     assert!(fake.calls_to("gcloud", &["auth", "list"]).is_empty());
+}
+
+#[tokio::test]
+async fn projects_and_gke_discovery_run_in_the_configuration() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["gcloud"]);
+    let core = start_core(&root, &fake).await;
+    let projects = json!([
+        { "projectId": PROJECT, "name": "My project", "lifecycleState": "ACTIVE" },
+        { "projectId": "denied-proj", "name": "Denied", "lifecycleState": "ACTIVE" }
+    ]);
+    let clusters = json!([
+        { "name": "gke-web", "location": "us-central1", "zone": "us-central1",
+          "status": "RUNNING" },
+        { "name": "Bad Name", "location": "us-central1" }
+    ]);
+    fake.script(json!([
+        configurations_rule(),
+        { "tool": "gcloud", "args": ["projects", "list"], "stdout": projects.to_string() },
+        { "tool": "gcloud", "args": ["container", "clusters", "list", "--project", PROJECT],
+          "stdout": clusters.to_string() },
+        { "tool": "gcloud", "args": ["container", "clusters", "list", "--project", "denied-proj"],
+          "stderr": "ERROR: (gcloud.container.clusters.list) ResponseError: code=403, message=Kubernetes Engine API has not been used in project denied-proj before or it is disabled.\n",
+          "exit": 1 }
+    ]));
+    let found = core.cloud_gcp_projects("work".into()).await.unwrap();
+    assert_eq!(
+        found,
+        vec![
+            GcpProject {
+                id: "denied-proj".into(),
+                name: "Denied".into()
+            },
+            GcpProject {
+                id: PROJECT.into(),
+                name: "My project".into()
+            },
+        ]
+    );
+    let call = &fake.calls_to("gcloud", &["projects", "list"])[0];
+    assert_eq!(call["args"], json!(["projects", "list", "--format=json"]));
+    assert_eq!(call["env"]["CLOUDSDK_ACTIVE_CONFIG_NAME"], "work");
+    assert_eq!(call["env"]["CLOUDSDK_CORE_DISABLE_PROMPTS"], "1");
+
+    let discovery = core
+        .cloud_discover(DiscoverRequest::Gcp {
+            configuration: "work".into(),
+            projects: vec![PROJECT.into(), "denied-proj".into(), PROJECT.into()],
+        })
+        .await
+        .unwrap();
+    assert_eq!(discovery.clusters.len(), 1);
+    let web = &discovery.clusters[0];
+    assert_eq!(
+        web.identity,
+        format!("projects/{PROJECT}/locations/us-central1/clusters/gke-web")
+    );
+    assert_eq!(web.context_name, "work/gke-web");
+    assert_eq!(web.profile, "work");
+    assert_eq!(web.project.as_deref(), Some(PROJECT));
+    assert!(!web.already_added);
+    assert_eq!(discovery.failures.len(), 2);
+    assert_eq!(discovery.failures[0].location, "denied-proj");
+    assert!(discovery.failures[0]
+        .message
+        .contains("Kubernetes Engine API has not been used"));
+    assert_eq!(discovery.failures[1].location, PROJECT);
+    assert_eq!(
+        discovery.failures[1].message,
+        "The CLI listed a cluster whose name is not valid: Bad Name"
+    );
+    // One listing per project, once each, in the configuration, with no location.
+    let lists = fake.calls_to("gcloud", &["container", "clusters", "list"]);
+    assert_eq!(lists.len(), 2);
+    assert_eq!(
+        lists[0]["args"],
+        json!([
+            "container",
+            "clusters",
+            "list",
+            "--project",
+            PROJECT,
+            "--format=json"
+        ])
+    );
+    for call in &lists {
+        assert_eq!(call["env"]["CLOUDSDK_ACTIVE_CONFIG_NAME"], "work");
+        assert_eq!(call["env"]["CLOUDSDK_CORE_DISABLE_PROMPTS"], "1");
+    }
+}
+
+#[tokio::test]
+async fn discovery_refuses_values_the_rules_refuse() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["gcloud"]);
+    let core = start_core(&root, &fake).await;
+    fake.script(json!([configurations_rule()]));
+    let cases: Vec<(&str, Vec<String>)> = vec![
+        ("work", vec![]),
+        ("work", vec!["p".to_owned(); 41]),
+        ("work", vec!["--impersonate-service-account=x".to_owned()]),
+        ("work", vec!["My-Project".to_owned()]),
+        ("Work", vec![PROJECT.to_owned()]),
+        ("--configuration=x", vec![PROJECT.to_owned()]),
+    ];
+    for (configuration, projects) in cases {
+        let error = core
+            .cloud_discover(DiscoverRequest::Gcp {
+                configuration: configuration.into(),
+                projects: projects.clone(),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.code,
+            ErrorCode::InvalidInput,
+            "{configuration} {projects:?}"
+        );
+    }
+    assert!(fake.calls().is_empty());
+    // A configuration gcloud does not list: one list, then nothing runs in it.
+    let error = core
+        .cloud_discover(DiscoverRequest::Gcp {
+            configuration: "gone".into(),
+            projects: vec![PROJECT.into()],
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound);
+    let error = core.cloud_gcp_projects("gone".into()).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound);
+    assert!(fake.calls_to("gcloud", &["container"]).is_empty());
+    assert!(fake.calls_to("gcloud", &["projects"]).is_empty());
 }

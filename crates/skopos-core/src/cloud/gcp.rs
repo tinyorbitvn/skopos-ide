@@ -4,6 +4,7 @@
 //! gcloud lists it (plan deviation 39). Core never runs `gcloud config set`, never activates a
 //! configuration and never reads gcloud's config folder.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::time::Duration;
 
@@ -13,7 +14,10 @@ use tokio_util::sync::CancellationToken;
 use super::aws::os_args;
 use super::cli::{cap, capture_with_limit, succeeded, Cli, LISTING_LIMIT};
 use super::runs::SignInCommand;
-use super::{validate, CloudTool, GcpConfiguration, SignInStatus};
+use super::{
+    validate, CloudCluster, CloudProvider, CloudTool, Discovery, GcpConfiguration, GcpProject,
+    LocationFailure, SignInStatus,
+};
 use crate::error::{sanitize_text, CoreResult, ErrorCode, IpcError};
 use crate::process::ProcessOutput;
 
@@ -31,6 +35,16 @@ fn text(item: &Value, pointer: &str) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
+}
+
+/// A value the rules refused, as a message may quote it.
+fn shown(value: &str) -> String {
+    cap(&sanitize_text(value), 100)
+}
+
+/// A GKE cluster's identity (spec §6.3, plan deviation 48).
+pub(crate) fn identity(project: &str, location: &str, name: &str) -> String {
+    format!("projects/{project}/locations/{location}/clusters/{name}")
 }
 
 /// The environment of a run in `configuration`: the folder, no prompts, the configuration.
@@ -198,6 +212,147 @@ pub(crate) async fn sign_in_command(cli: &Cli, configuration: &str) -> CoreResul
     })
 }
 
+/// The projects the configuration's account can see (spec §6.3), by name. gcloud leaves out
+/// deleted projects by itself (facts §6).
+pub(crate) async fn projects(cli: &Cli, configuration: &str) -> CoreResult<Vec<GcpProject>> {
+    require_configuration(cli, cli.gcloud_env(), configuration).await?;
+    let output = run(
+        cli,
+        &["projects", "list", "--format=json"],
+        env_for(cli, configuration),
+    )
+    .await
+    .and_then(|output| succeeded("gcloud", output))?;
+    parse_projects(&output.stdout).map_err(|message| IpcError::new(ErrorCode::Internal, message))
+}
+
+/// Entries whose `lifecycleState`, when there, is `ACTIVE` and whose `projectId` passes the
+/// rule, once each (plan deviation 45). A missing name shows the id.
+fn parse_projects(stdout: &[u8]) -> Result<Vec<GcpProject>, String> {
+    let items: Vec<Value> = serde_json::from_slice(stdout).map_err(|_| {
+        "gcloud projects list printed something other than its JSON answer.".to_owned()
+    })?;
+    let mut found: Vec<GcpProject> = Vec::new();
+    for item in &items {
+        if text(item, "/lifecycleState").is_some_and(|state| state != "ACTIVE") {
+            continue;
+        }
+        let Some(id) = text(item, "/projectId") else {
+            continue;
+        };
+        if validate::gcp_project_id(&id).is_err() || found.iter().any(|p| p.id == id) {
+            continue;
+        }
+        let name = text(item, "/name")
+            .map(|name| cap(&sanitize_text(&name), 100))
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| id.clone());
+        found.push(GcpProject { id, name });
+    }
+    found.sort_by_cached_key(|p| (p.name.to_lowercase(), p.id.clone()));
+    Ok(found)
+}
+
+/// The GKE clusters in each project, in every location, one `gcloud container clusters list` at
+/// a time (plan deviation 26), in the configuration. `projects` are checked and unique, the
+/// configuration exists, and `added` holds the identities already in the catalog. A project
+/// that fails, such as one whose Kubernetes Engine API is off, is that project's failure line.
+pub(crate) async fn discover(
+    cli: &Cli,
+    configuration: &str,
+    projects: Vec<String>,
+    added: &HashSet<String>,
+) -> CoreResult<Discovery> {
+    let mut clusters = Vec::new();
+    let mut failures = Vec::new();
+    for project in projects {
+        let listed = run(
+            cli,
+            &[
+                "container",
+                "clusters",
+                "list",
+                "--project",
+                &project,
+                "--format=json",
+            ],
+            env_for(cli, configuration),
+        )
+        .await
+        .and_then(|output| succeeded("gcloud", output))
+        .map_err(|error| error.message)
+        .and_then(|output| parse_listing(&output.stdout));
+        let items = match listed {
+            Ok(items) => items,
+            Err(message) => {
+                failures.push(LocationFailure {
+                    location: project.clone(),
+                    message,
+                });
+                continue;
+            }
+        };
+        for item in &items {
+            match listed_cluster(configuration, &project, item, added) {
+                Ok(cluster) => clusters.push(cluster),
+                Err(message) => failures.push(LocationFailure {
+                    location: project.clone(),
+                    message,
+                }),
+            }
+        }
+    }
+    clusters.sort_by(|a, b| {
+        (&a.project, &a.name, &a.identity).cmp(&(&b.project, &b.name, &b.identity))
+    });
+    failures.sort_by(|a, b| (&a.location, &a.message).cmp(&(&b.location, &b.message)));
+    Ok(Discovery { clusters, failures })
+}
+
+fn parse_listing(stdout: &[u8]) -> Result<Vec<Value>, String> {
+    serde_json::from_slice(stdout).map_err(|_| {
+        "gcloud container clusters list printed something other than its JSON answer.".to_owned()
+    })
+}
+
+/// One `gcloud container clusters list` entry, if its values pass the rules. Only `name` and
+/// `location` (else the older `zone`) are read (facts §7).
+fn listed_cluster(
+    configuration: &str,
+    project: &str,
+    item: &Value,
+    added: &HashSet<String>,
+) -> Result<CloudCluster, String> {
+    let name = text(item, "/name").unwrap_or_default();
+    if validate::gke_cluster_name(&name).is_err() {
+        return Err(format!(
+            "The CLI listed a cluster whose name is not valid: {}",
+            shown(&name)
+        ));
+    }
+    let location = text(item, "/location")
+        .or_else(|| text(item, "/zone"))
+        .unwrap_or_default();
+    if validate::gcp_location(&location).is_err() {
+        return Err(format!(
+            "The CLI listed the cluster {name} with a location that is not valid: {}",
+            shown(&location)
+        ));
+    }
+    let identity = identity(project, &location, &name);
+    Ok(CloudCluster {
+        provider: CloudProvider::Gcp,
+        already_added: added.contains(&identity),
+        identity,
+        context_name: format!("{configuration}/{name}"),
+        location,
+        profile: configuration.to_owned(),
+        resource_group: None,
+        project: Some(project.to_owned()),
+        name,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,5 +423,89 @@ mod tests {
             ..ProcessOutput::default()
         };
         assert!(complete(whole).is_ok());
+    }
+
+    #[test]
+    fn projects_keep_the_active_valid_ones_once() {
+        let listed = json!([
+            { "projectId": "web-prod", "name": "Web (prod)", "lifecycleState": "ACTIVE",
+              "projectNumber": "111" },
+            { "projectId": "old-one", "name": "Old", "lifecycleState": "DELETE_REQUESTED" },
+            { "projectId": "example.com:legacy", "name": "Legacy" },
+            { "projectId": "Bad_Id", "name": "Bad", "lifecycleState": "ACTIVE" },
+            { "projectId": "web-prod", "name": "Again", "lifecycleState": "ACTIVE" },
+            { "projectId": "no-name", "lifecycleState": "ACTIVE" }
+        ]);
+        let found = parse_projects(listed.to_string().as_bytes()).unwrap();
+        let shown: Vec<(&str, &str)> = found
+            .iter()
+            .map(|project| (project.id.as_str(), project.name.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("example.com:legacy", "Legacy"),
+                ("no-name", "no-name"),
+                ("web-prod", "Web (prod)")
+            ]
+        );
+        assert!(parse_projects(b"ERROR: (gcloud.projects.list)").is_err());
+    }
+
+    #[test]
+    fn listed_clusters_pass_the_rules() {
+        let added = HashSet::from([identity("web-prod", "us-central1-a", "gke-old")]);
+        let web = listed_cluster(
+            "work",
+            "web-prod",
+            &json!({ "name": "gke-web", "location": "us-central1", "zone": "us-central1",
+                     "status": "RUNNING" }),
+            &added,
+        )
+        .unwrap();
+        assert_eq!(
+            web,
+            CloudCluster {
+                provider: CloudProvider::Gcp,
+                identity: "projects/web-prod/locations/us-central1/clusters/gke-web".into(),
+                name: "gke-web".into(),
+                location: "us-central1".into(),
+                profile: "work".into(),
+                resource_group: None,
+                project: Some("web-prod".into()),
+                context_name: "work/gke-web".into(),
+                already_added: false,
+            }
+        );
+        // The older `zone` stands in for a missing `location`.
+        let old = listed_cluster(
+            "work",
+            "web-prod",
+            &json!({ "name": "gke-old", "zone": "us-central1-a" }),
+            &added,
+        )
+        .unwrap();
+        assert_eq!(old.location, "us-central1-a");
+        assert!(old.already_added);
+        assert_eq!(
+            listed_cluster(
+                "work",
+                "web-prod",
+                &json!({ "name": "Web App", "location": "us-central1" }),
+                &added
+            )
+            .unwrap_err(),
+            "The CLI listed a cluster whose name is not valid: Web App"
+        );
+        assert_eq!(
+            listed_cluster(
+                "work",
+                "web-prod",
+                &json!({ "name": "gke-x", "location": "--zone=x" }),
+                &added
+            )
+            .unwrap_err(),
+            "The CLI listed the cluster gke-x with a location that is not valid: --zone=x"
+        );
     }
 }
