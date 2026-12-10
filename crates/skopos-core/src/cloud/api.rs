@@ -13,6 +13,7 @@ use super::aws::cache;
 use super::aws::eks;
 use super::aws::portal::{self, Portal};
 use super::aws::{self, os_args};
+use super::azure;
 use super::cli::{capture, succeeded, QUICK_TIMEOUT};
 use super::import::{self, Staged};
 use super::runs::{self, SignInCommand};
@@ -38,7 +39,7 @@ use crate::secrets::Secret;
 /// What a run that ended well still needs before it counts as signed in.
 pub(crate) enum AfterRun {
     /// The wizard: the CLI's token cache must now hold a fresh token for the target.
-    CheckAws(SignInTarget),
+    Check(SignInTarget),
     /// Sign in again: reconnect the cluster and every cluster waiting on the same sign-in.
     Reconnect { cluster: ClusterId, key: String },
 }
@@ -197,8 +198,12 @@ impl AppCore {
             })
     }
 
-    /// Whether the target has a token that is good for 5 more minutes (spec §6.1.3).
+    /// Whether the target is signed in. AWS: the cache holds a token good for 5 more minutes
+    /// (spec §6.1.3). Azure: `az account show` succeeds (spec §6.2).
     pub async fn cloud_sign_in_status(&self, target: SignInTarget) -> CoreResult<SignInStatus> {
+        if let SignInTarget::Azure {} = target {
+            return azure::status(&self.cloud().cli).await;
+        }
         let view = self.cloud_aws_config().await?;
         let key = cache::cache_key(&aws::session_key(&view, &target)?);
         let dir = self.cloud().cli.aws_cache_dir();
@@ -281,34 +286,29 @@ impl AppCore {
         Ok((portal, token.token))
     }
 
-    /// Starts `aws sso login` for the wizard's session or profile in window `owner`.
+    /// Starts the wizard's sign-in in window `owner`: `aws sso login` for an AWS session or
+    /// profile, `az login` for Azure.
     pub async fn cloud_sign_in(
         &self,
         target: SignInTarget,
         owner: String,
         events: mpsc::Sender<CloudRunEvent>,
     ) -> CoreResult<String> {
-        let view = self.cloud_aws_config().await?;
-        aws::session_key(&view, &target)?;
-        let (flag, name) = match &target {
-            SignInTarget::AwsSession { name } => ("--sso-session", name.clone()),
-            SignInTarget::AwsProfile { name } => ("--profile", name.clone()),
-            // `aws::session_key` refused it above; Task 3 runs `az login` here.
-            SignInTarget::Azure {} => {
-                return Err(IpcError::new(
-                    ErrorCode::Unsupported,
-                    "Azure sign-in is not available yet.",
-                ))
+        let cli = &self.cloud().cli;
+        let command = match aws_login_flag(&target) {
+            None => azure::sign_in_command(cli)?,
+            Some((flag, name)) => {
+                let view = self.cloud_aws_config().await?;
+                aws::session_key(&view, &target)?;
+                SignInCommand {
+                    program: cli.require(CloudTool::Aws)?,
+                    args: os_args(&["sso", "login", flag, &name]),
+                    env: cli.aws_env(),
+                    tool: "aws sso login".to_owned(),
+                }
             }
         };
-        let cli = &self.cloud().cli;
-        let command = SignInCommand {
-            program: cli.require(CloudTool::Aws)?,
-            args: os_args(&["sso", "login", flag, &name]),
-            env: cli.aws_env(),
-            tool: "aws sso login".to_owned(),
-        };
-        self.cloud_run_spawn(&owner, command, events, AfterRun::CheckAws(target))
+        self.cloud_run_spawn(&owner, command, events, AfterRun::Check(target))
     }
 
     /// What Sign in again would run for cluster `id`, or `None` when its kubeconfig uses no
@@ -429,23 +429,31 @@ impl AppCore {
 
     async fn cloud_after_run(&self, after: AfterRun) -> CloudRunEvent {
         match after {
-            AfterRun::CheckAws(target) => match self.cloud_sign_in_status(target).await {
-                Ok(status) if status.signed_in => CloudRunEvent::Finished {
-                    ok: true,
-                    message: None,
-                },
-                Ok(_) => CloudRunEvent::Finished {
-                    ok: false,
-                    message: Some(format!(
-                        "aws sso login finished, but no sign-in was found in {}.",
-                        self.cloud().cli.aws_cache_dir().display()
-                    )),
-                },
-                Err(error) => CloudRunEvent::Finished {
-                    ok: false,
-                    message: Some(error.message),
-                },
-            },
+            AfterRun::Check(target) => {
+                let azure = matches!(target, SignInTarget::Azure {});
+                match self.cloud_sign_in_status(target).await {
+                    Ok(status) if status.signed_in => CloudRunEvent::Finished {
+                        ok: true,
+                        message: None,
+                    },
+                    Ok(_) => CloudRunEvent::Finished {
+                        ok: false,
+                        message: Some(if azure {
+                            "az login finished, but az account show still finds no sign-in."
+                                .to_owned()
+                        } else {
+                            format!(
+                                "aws sso login finished, but no sign-in was found in {}.",
+                                self.cloud().cli.aws_cache_dir().display()
+                            )
+                        }),
+                    },
+                    Err(error) => CloudRunEvent::Finished {
+                        ok: false,
+                        message: Some(error.message),
+                    },
+                }
+            }
             AfterRun::Reconnect { cluster, key } => {
                 let mut targets = vec![cluster.clone()];
                 for entry in self.catalog_list() {
@@ -738,5 +746,14 @@ fn refused(item: &ImportItem, message: String) -> ImportOutcome {
         cluster_id: None,
         context_name: item.context_name.clone(),
         message: Some(message),
+    }
+}
+
+/// `aws sso login`'s flag and name for an AWS target; `None` for Azure.
+fn aws_login_flag(target: &SignInTarget) -> Option<(&'static str, String)> {
+    match target {
+        SignInTarget::AwsSession { name } => Some(("--sso-session", name.clone())),
+        SignInTarget::AwsProfile { name } => Some(("--profile", name.clone())),
+        SignInTarget::Azure {} => None,
     }
 }

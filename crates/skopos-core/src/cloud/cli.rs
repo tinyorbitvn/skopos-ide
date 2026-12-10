@@ -112,6 +112,16 @@ impl Cli {
         ]
     }
 
+    /// The environment of every `az` run core starts for the wizard: the hook's config folder
+    /// in tests, else nothing, so the CLI keeps its own (`AZURE_CONFIG_DIR` or `~/.azure`).
+    pub(crate) fn azure_env(&self) -> Vec<(OsString, OsString)> {
+        self.hooks()
+            .azure_config_dir
+            .map(|dir| (OsString::from("AZURE_CONFIG_DIR"), dir.into_os_string()))
+            .into_iter()
+            .collect()
+    }
+
     pub(crate) async fn status(&self, tool: CloudTool) -> CloudToolStatus {
         let mut status = CloudToolStatus {
             tool,
@@ -125,22 +135,20 @@ impl Cli {
             return status;
         };
         status.path = Some(path.display().to_string());
-        let env = if tool == CloudTool::Aws {
-            self.aws_env()
-        } else {
-            Vec::new()
+        // Spec §5.1: `az version` answers in JSON (facts §5); the others take `--version`.
+        let (probe, args, env): (&str, Vec<OsString>, _) = match tool {
+            CloudTool::Aws => ("--version", vec!["--version".into()], self.aws_env()),
+            CloudTool::Az => (
+                "version",
+                vec!["version".into(), "--output".into(), "json".into()],
+                self.azure_env(),
+            ),
+            _ => ("--version", vec!["--version".into()], Vec::new()),
         };
-        let ran = capture(
-            &path,
-            vec!["--version".into()],
-            env,
-            VERSION_TIMEOUT,
-            CancellationToken::new(),
-        )
-        .await;
+        let ran = capture(&path, args, env, VERSION_TIMEOUT, CancellationToken::new()).await;
         match ran {
             Ok(output) => {
-                // AWS CLI version 1 printed its version on stderr.
+                // AWS CLI version 1 printed its version on stderr. Stdout comes first.
                 let text = format!(
                     "{}\n{}",
                     String::from_utf8_lossy(&output.stdout),
@@ -150,7 +158,7 @@ impl Cli {
             }
             Err(error) => {
                 status.problem = Some(format!(
-                    "{} --version failed: {}",
+                    "{} {probe} failed: {}",
                     tool.binary(),
                     error.message
                 ));
@@ -160,16 +168,47 @@ impl Cli {
     }
 }
 
-/// The version `--version` printed, and why it cannot be used.
+/// The version a probe printed, and why it cannot be used.
 fn check_version(tool: CloudTool, text: &str) -> (Option<String>, Option<String>) {
-    if tool != CloudTool::Aws {
-        let line = text
-            .lines()
-            .map(str::trim)
-            .find(|line| !line.is_empty())
-            .map(|line| cap(&sanitize_text(line), 80));
-        return (line, None);
+    match tool {
+        CloudTool::Aws => aws_version(text),
+        // No minimum for these (plan deviation 28): an answer the wizard cannot read shows no
+        // version and blocks nothing.
+        CloudTool::Az => (az_version(text), None),
+        CloudTool::Kubelogin => (kubelogin_version(text).or_else(|| first_line(text)), None),
+        _ => (first_line(text), None),
     }
+}
+
+fn first_line(text: &str) -> Option<String> {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| cap(&sanitize_text(line), 80))
+}
+
+/// `azure-cli` from the JSON `az version` prints (facts §5).
+fn az_version(text: &str) -> Option<String> {
+    let answer = serde_json::Deserializer::from_str(text)
+        .into_iter::<serde_json::Value>()
+        .next()?
+        .ok()?;
+    let version = answer.get("azure-cli")?.as_str()?.trim();
+    (!version.is_empty()).then(|| cap(&sanitize_text(version), 80))
+}
+
+/// The tag of kubelogin's `git hash: <tag>/<sha>` line. The shape is inferred from kubelogin's
+/// source (facts §5), so the caller falls back to the first line.
+fn kubelogin_version(text: &str) -> Option<String> {
+    let value = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("git hash:"))?
+        .trim();
+    let tag = value.split('/').next().unwrap_or(value).trim();
+    (!tag.is_empty()).then(|| cap(&sanitize_text(tag), 80))
+}
+
+fn aws_version(text: &str) -> (Option<String>, Option<String>) {
     let Some(found) = AWS_VERSION.captures(text) else {
         return (
             None,
@@ -396,5 +435,24 @@ mod tests {
             "gke-gcloud-auth-plugin"
         );
         assert_eq!(program_stem("/opt/aws-wrapper"), "aws-wrapper");
+    }
+
+    #[test]
+    fn azure_versions() {
+        let az = "{\n  \"azure-cli\": \"2.80.0\",\n  \"azure-cli-core\": \"2.80.0\",\n  \"extensions\": {}\n}\n\nWARNING: a newer version is available\n";
+        assert_eq!(
+            check_version(CloudTool::Az, az),
+            (Some("2.80.0".to_owned()), None)
+        );
+        assert_eq!(check_version(CloudTool::Az, "not json\n"), (None, None));
+        let kubelogin = "kubelogin version \ngit hash: v0.2.10/0123abc\nGo version: go1.24.0\n";
+        assert_eq!(
+            check_version(CloudTool::Kubelogin, kubelogin),
+            (Some("v0.2.10".to_owned()), None)
+        );
+        assert_eq!(
+            check_version(CloudTool::Kubelogin, "kubelogin dev build\n"),
+            (Some("kubelogin dev build".to_owned()), None)
+        );
     }
 }

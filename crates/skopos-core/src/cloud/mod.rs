@@ -11,6 +11,7 @@ pub mod validate;
 
 mod api;
 pub(crate) mod aws;
+pub(crate) mod azure;
 pub(crate) mod cli;
 pub(crate) mod import;
 pub(crate) mod imports;
