@@ -386,6 +386,7 @@ const EXPIRED = {
 const AWS_SIGN_IN = {
   tool: "aws",
   display: "aws sso login --profile prod-admin",
+  account: null,
   toolFound: true,
   installUrl:
     "https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html",
@@ -403,6 +404,7 @@ test("a recognised plugin offers Sign in again and streams the run", async () =>
   expect(
     (await screen.findByTestId("cluster-cloud-sign-in-command")).textContent,
   ).toBe("aws sso login --profile prod-admin");
+  expect(screen.queryByTestId("cluster-cloud-sign-in-account")).toBeNull();
   expect(screen.queryByTestId("cluster-sign-in-hint")).toBeNull();
   expect(ipc.callsTo("cluster_cloud_sign_in_target")[0]).toEqual({
     id: "id-x",
@@ -473,4 +475,32 @@ test("a failed target call keeps the plain hint", async () => {
   });
   expect(await screen.findByTestId("cluster-sign-in-hint")).toBeTruthy();
   expect(screen.queryByTestId("cluster-cloud-sign-in")).toBeNull();
+});
+
+test("Sign in again for a GKE cluster names the account it signs in as", async () => {
+  await show(
+    {
+      ...EXPIRED,
+      message:
+        "print credential failed with error: failed to retrieve access token: failure while executing gcloud, with args [config config-helper --format=json --account=dev@example.com]: exit status 1",
+    },
+    {
+      cluster_cloud_sign_in_target: () => ({
+        tool: "gcloud",
+        display: "gcloud auth login --force dev@example.com",
+        account: "dev@example.com",
+        toolFound: true,
+        installUrl: "https://cloud.google.com/sdk/docs/install",
+      }),
+    },
+  );
+  expect(
+    (await screen.findByTestId("cluster-cloud-sign-in-account")).textContent,
+  ).toBe(
+    "This cluster signs in as dev@example.com. Sign in with that account.",
+  );
+  // The exact command core runs (plan deviation 38).
+  expect(screen.getByTestId("cluster-cloud-sign-in-command").textContent).toBe(
+    "gcloud auth login --force dev@example.com",
+  );
 });

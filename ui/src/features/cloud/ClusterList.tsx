@@ -11,9 +11,9 @@ export interface ClusterListProps {
   listing: Load<Discovery> | null;
   onRetry(): void;
   emptyTitle: string;
-  /** The location column's header: Region (AWS) or Location (Azure). */
+  /** The location column's header: Region (AWS) or Location (Azure, Google Cloud). */
   locationLabel: string;
-  /** The profile column's header: Profile (AWS) or Subscription (Azure). */
+  /** The profile column's header: Profile (AWS), Subscription (Azure) or Project (Google Cloud). */
   profileLabel: string;
   /** A cluster checkbox's test id, after `cloud-cluster-check-`. */
   checkId(cluster: CloudCluster): string;
