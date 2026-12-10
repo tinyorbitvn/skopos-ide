@@ -149,10 +149,29 @@ describe("SHOTS", () => {
     assert.deepEqual([...canvas].sort(), [...names].sort());
   });
 
-  test("puts each picture on a page of the site", () => {
-    for (const name of names) {
-      assert.ok(pages.some((html) => html.includes(`{{image:${name}.png}}`)), name);
-    }
+  test("puts each picture on a page of the site, in the README or in the link preview card", () => {
+    const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
+    const card = fs.readFileSync(path.join(ROOT, "scripts", "social-card.html"), "utf8");
+    const inReadme = (name) =>
+      readme.includes(`(site/images/${name}.png)`) || readme.includes(`src="site/images/${name}.png"`);
+    const inCard = (name) => card.includes(`src="images/${name}.png"`);
+    const onPage = (name) => pages.some((html) => html.includes(`{{image:${name}.png}}`));
+    for (const name of names) assert.ok(onPage(name) || inReadme(name) || inCard(name), name);
+    // Clips took these pictures' places on the landing page; the README still shows them.
+    assert.deepEqual(
+      names.filter((name) => !onPage(name)).sort(),
+      [
+        "canvas-ai",
+        "canvas-argo",
+        "canvas-catalog",
+        "canvas-helm",
+        "canvas-logs",
+        "canvas-map",
+        "canvas-metrics",
+        "canvas-pods-drawer-dark",
+      ],
+    );
+    assert.deepEqual(names.filter(inCard), ["canvas-pods-drawer-dark"]);
   });
 
   test("writes steps and clips the browser can run", () => {

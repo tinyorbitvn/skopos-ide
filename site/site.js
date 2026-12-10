@@ -3,7 +3,9 @@
  * visitor's system, and marks that system's card in the download section. The page works
  * without this script: both buttons then lead to the download section and no card is marked.
  * The targets come from the download section's own links; nothing is fetched. It also opens
- * the feature pictures larger in a dialog (initLightbox).
+ * the tabs' pictures larger in a dialog (initLightbox), lets the hero title's second line take
+ * turns (initTurn), turns the stacked panels of the window's parts into tabs (initTabs) and
+ * plays each clip while it is in view (initClips).
  */
 (function (global) {
   "use strict";
@@ -129,14 +131,14 @@
     });
   }
 
-  // Lets each feature picture open larger in the page's #lightbox dialog, on a click or on
+  // Lets each tab's picture open larger in the page's #lightbox dialog, on a click or on
   // Enter or Space, with its alt text as the caption. Escape, the close button or a click
   // beside the picture closes it and gives the focus back to the picture. Without the script,
   // or without dialog support, the pictures stay as they are. Returns how many it set up.
   function initLightbox(doc) {
     const dialog = doc.getElementById("lightbox");
     if (!dialog || typeof dialog.showModal !== "function") return 0;
-    const pictures = Array.from(doc.querySelectorAll(".card__media img"));
+    const pictures = Array.from(doc.querySelectorAll(".panel__media img"));
     if (pictures.length === 0) return 0;
     const figure = dialog.querySelector(".lightbox__figure");
     const caption = dialog.querySelector(".lightbox__caption");
@@ -175,9 +177,189 @@
     return pictures.length;
   }
 
-  global.SkoposSite = { detectOs, detectArch, pickDownload, init, initLightbox };
+  // Whether the visitor asked the system for less motion: then nothing on the page moves by itself.
+  function reducedMotion(win) {
+    return Boolean(win?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+  }
+
+  function setClass(el, name, on) {
+    if (on) el.classList.add(name);
+    else el.classList.remove(name);
+  }
+
+  const TURN_EVERY_MS = 3200;
+  const TURN_FADE_MS = 220; // --dur-base, the fade of .hero__turn in site.css
+
+  // Lets the second line of the hero title take turns: the phrase in the page, then each one in
+  // its data-turn, split at "|". The heading keeps its first wording as its name for assistive
+  // technology. Nothing changes without the script or when the visitor asked for less motion.
+  // Returns how many phrases take turns.
+  function initTurn(doc, win) {
+    const title = doc.getElementById("hero-title");
+    const line = doc.getElementById("hero-turn");
+    const more = String(line?.getAttribute("data-turn") ?? "")
+      .split("|")
+      .map((phrase) => phrase.trim())
+      .filter(Boolean);
+    if (!title || !line || more.length === 0) return 0;
+    if (reducedMotion(win) || typeof win?.setInterval !== "function" || typeof win?.setTimeout !== "function") return 0;
+    const phrases = [line.textContent, ...more];
+    title.setAttribute("aria-label", title.textContent.replace(/\s+/g, " ").trim());
+    let at = 0;
+    win.setInterval(() => {
+      if (doc.hidden) return;
+      at = (at + 1) % phrases.length;
+      line.classList.add("hero__turn--out");
+      win.setTimeout(() => {
+        line.textContent = phrases[at];
+        line.classList.remove("hero__turn--out");
+      }, TURN_FADE_MS);
+    }, TURN_EVERY_MS);
+    return phrases.length;
+  }
+
+  // Turns the panels of #window-tabs, which follow one another without the script, into tabs:
+  // shows the tab row and one panel at a time. A click or the arrow, Home and End keys pick a
+  // tab. Until the visitor picks one, and while the tabs are in view, the line under the
+  // current tab fills (site.css) and its end moves to the next tab; the pointer or the focus
+  // on the tabs holds it, and less motion turns it off. Returns how many tabs it set up.
+  function initTabs(doc, win) {
+    const root = doc.getElementById("window-tabs");
+    const list = root?.querySelector('[role="tablist"]');
+    const tabs = Array.from(root?.querySelectorAll('[role="tab"]') ?? []);
+    const panels = tabs.map((tab) => doc.getElementById(tab.getAttribute("aria-controls")));
+    if (!root || !list || tabs.length < 2 || panels.some((panel) => !panel)) return 0;
+    let current = 0;
+    const select = (index, focus) => {
+      current = index;
+      tabs.forEach((tab, i) => {
+        tab.setAttribute("aria-selected", i === index ? "true" : "false");
+        tab.setAttribute("tabindex", i === index ? "0" : "-1");
+        setClass(panels[i], "panel--off", i !== index);
+      });
+      if (focus) tabs[index].focus();
+      // On a narrow screen the row scrolls sideways: keep the current tab in it, without moving the page.
+      if (typeof list.scrollTo === "function" && list.scrollWidth > list.clientWidth) {
+        const tab = tabs[index];
+        list.scrollTo({ left: tab.offsetLeft - (list.clientWidth - tab.offsetWidth) / 2 });
+      }
+    };
+    panels.forEach((panel, i) => {
+      panel.setAttribute("role", "tabpanel");
+      panel.setAttribute("aria-labelledby", tabs[i].getAttribute("id"));
+    });
+    list.hidden = false;
+    root.classList.add("tabs--on");
+    select(0, false);
+
+    let auto = !reducedMotion(win) && typeof win?.IntersectionObserver === "function";
+    let observer = null;
+    const stop = () => {
+      auto = false;
+      root.classList.remove("tabs--auto");
+      if (observer) observer.disconnect();
+    };
+    tabs.forEach((tab, i) => {
+      tab.addEventListener("click", () => {
+        stop();
+        select(i, false);
+      });
+      tab.addEventListener("keydown", (event) => {
+        const last = tabs.length - 1;
+        const to = { ArrowRight: i === last ? 0 : i + 1, ArrowLeft: i === 0 ? last : i - 1, Home: 0, End: last }[event.key];
+        if (to === undefined) return;
+        event.preventDefault();
+        stop();
+        select(to, true);
+      });
+    });
+    if (auto) {
+      list.addEventListener("animationend", (event) => {
+        if (auto && event.target?.classList?.contains("tabs__fill")) select((current + 1) % tabs.length, false);
+      });
+      observer = new win.IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) setClass(root, "tabs--auto", auto && entry.isIntersecting);
+        },
+        { threshold: 0.4 },
+      );
+      observer.observe(root);
+    }
+    return tabs.length;
+  }
+
+  // Sets up each clip: a short silent video that loops. The bar under it takes over from the
+  // browser's controls, with a button that pauses or plays the clip and one that starts it
+  // again. A clip plays while at least half of it is in view and stops when it leaves; one the
+  // visitor paused stays paused. When the visitor asked for less motion, or the browser cannot
+  // tell what is in view, a clip starts only from its Play button. Nothing is fetched until a
+  // clip first plays. Returns how many clips it set up.
+  function initClips(doc, win) {
+    const figures = Array.from(doc.querySelectorAll?.(".clip") ?? []);
+    const starts = !reducedMotion(win);
+    const inView = new Map();
+    const observer =
+      typeof win?.IntersectionObserver === "function"
+        ? new win.IntersectionObserver(
+            (entries) => {
+              for (const entry of entries) inView.get(entry.target)?.(entry.isIntersecting);
+            },
+            { threshold: 0.5 },
+          )
+        : null;
+    let count = 0;
+    for (const figure of figures) {
+      const video = figure.querySelector("video");
+      const bar = figure.querySelector(".clip__bar");
+      const toggle = figure.querySelector('[data-clip="toggle"]');
+      const restart = figure.querySelector('[data-clip="restart"]');
+      if (!video || !bar || !toggle || !restart || typeof video.play !== "function") continue;
+      count += 1;
+      video.removeAttribute("controls");
+      video.muted = true;
+      bar.hidden = false;
+      // Set when the visitor pauses the clip: coming into view does not start it again.
+      let held = false;
+      // A browser that refuses to play leaves the clip paused, with the Play button showing.
+      const play = () =>
+        Promise.resolve()
+          .then(() => video.play())
+          .catch(() => {});
+      const show = () => {
+        const playing = !video.paused;
+        setClass(figure, "clip--playing", playing);
+        toggle.setAttribute("aria-label", playing ? "Pause the clip" : "Play the clip");
+      };
+      video.addEventListener("play", show);
+      video.addEventListener("pause", show);
+      toggle.addEventListener("click", () => {
+        held = !video.paused;
+        if (held) video.pause();
+        else play();
+      });
+      restart.addEventListener("click", () => {
+        held = false;
+        video.currentTime = 0;
+        play();
+      });
+      show();
+      if (observer) {
+        inView.set(video, (visible) => {
+          if (!visible) video.pause();
+          else if (starts && !held) play();
+        });
+        observer.observe(video);
+      }
+    }
+    return count;
+  }
+
+  global.SkoposSite = { detectOs, detectArch, pickDownload, init, initLightbox, initTurn, initTabs, initClips };
   if (typeof document !== "undefined" && typeof navigator !== "undefined") {
     init(document, navigator);
     initLightbox(document);
+    initTurn(document, global);
+    initTabs(document, global);
+    initClips(document, global);
   }
 })(globalThis);

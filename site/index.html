@@ -54,21 +54,21 @@
   <section class="hero" aria-labelledby="hero-title">
     <div class="glow" aria-hidden="true"></div>
     <canvas class="ribbon" data-ribbon data-ribbon-angle="0.74" data-ribbon-offset="4" aria-hidden="true"></canvas>
-    <div class="wrap hero__copy">
-      <p class="overline">Free to use · Source available</p>
-      <h1 class="hero__title" id="hero-title">A desktop IDE for <span class="grad grad--move">the clusters you already run.</span></h1>
-      <p class="hero__lead">Live resources, logs, shells, YAML and metrics for every context in your kubeconfig, in one window. For Linux, macOS and Windows.</p>
-      <div class="actions">
-        <a class="button button--primary" id="hero-download" href="#download"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg><span data-label>Download</span><svg class="icon" aria-hidden="true"><use href="#i-chevron-right"/></svg></a>
-        <a class="store-badge" id="hero-store" href="https://apps.microsoft.com/detail/9PC8GNRRQB5Q" hidden><img src="images/ms-store-badge.svg" alt="Download from the Microsoft Store" width="161" height="44"></a>
-        <a class="button button--line" href="https://github.com/tinyorbitvn/skopos-ide"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg>View the source</a>
+    <div class="wrap hero__grid">
+      <div class="hero__copy">
+        <p class="overline">Free to use · Source available</p>
+        <h1 class="hero__title" id="hero-title">A desktop IDE for <span class="grad grad--move hero__turn" id="hero-turn" data-turn="every context in your kubeconfig.|live resources, logs and shells.|Helm releases and Argo CD.|the agent CLI you already use.">the clusters you already run.</span></h1>
+        <p class="hero__lead">Live resources, logs, shells, YAML and metrics for every context in your kubeconfig, in one window. For Linux, macOS and Windows.</p>
+        <div class="actions">
+          <a class="button button--primary" id="hero-download" href="#download"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg><span data-label>Download</span><svg class="icon" aria-hidden="true"><use href="#i-chevron-right"/></svg></a>
+          <a class="store-badge" id="hero-store" href="https://apps.microsoft.com/detail/9PC8GNRRQB5Q" hidden><img src="images/ms-store-badge.svg" alt="Download from the Microsoft Store" width="161" height="44"></a>
+          <a class="button button--line" href="https://github.com/tinyorbitvn/skopos-ide"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg>View the source</a>
+        </div>
+        <p class="hero__meta"><span class="mono">v{{release.version}}<span id="hero-file"></span></span><span>Released {{release.date}}</span><a href="#download">Other platforms →</a></p>
+        <p class="hero__alt" id="hero-alt" hidden></p>
       </div>
-      <p class="hero__meta"><span class="mono">v{{release.version}}<span id="hero-file"></span></span><span>Released {{release.date}}</span><a href="#download">Other platforms →</a></p>
-      <p class="hero__alt" id="hero-alt" hidden></p>
-    </div>
-    <div class="wrap hero__shot">
-      <figure class="shot shot--fade">
-        <img {{image:canvas-pods-drawer-dark.png}} alt="SkoposIDE with the Pods of the prod-eu-west cluster and the details drawer of a payments-api Pod">
+      <figure class="shot hero__shot">
+        <img src="video/tour-hero.webp" alt="The Pods of prod-eu-west in SkoposIDE, with the details of a payments-api Pod open beside the list" width="2000" height="1104" decoding="async">
       </figure>
     </div>
   </section>
@@ -90,227 +90,346 @@
     <p class="overline overline--accent">What works today</p>
     <h2 class="section__title" id="features-title"><span class="grad">One window</span> for the clusters you already run.</h2>
     <p class="section__lead">Everything here is in release {{release.version}}, except where marked Next release. What is not built yet is on the roadmap, further down.</p>
-    <div class="bento">
-      <article class="card card--half">
-        <div class="card__text">
-          <span class="card__icon"><svg class="icon icon--md" aria-hidden="true"><use href="#i-layout-grid"/></svg></span>
-          <h3 class="card__title">Every kubeconfig, one catalog</h3>
-          <p>SkoposIDE reads your kubeconfig files and lists every context in a catalog. Pin the clusters you use to the hotbar and keep several connected at once.</p>
-          <ul class="ticks">
-            <li>Connection state for each cluster</li>
-            <li>Pinned clusters on the hotbar, one click away</li>
-            <li>Several clusters connected at the same time</li>
-            <li>Clusters behind a proxy, through a named tunnel</li>
-            <li>Clusters behind an SSH bastion or jump host, with the system's ssh</li>
-            <li>Clusters from an AWS account, Azure subscriptions or Google Cloud projects, added by a sign-in wizard <span class="badge next-release">Next release</span></li>
-          </ul>
-        </div>
-        <figure class="card__media">
-          <img {{image:canvas-catalog.png}} alt="The catalog: kubeconfig contexts in folders, each with its source, distribution and connection state" loading="lazy" decoding="async">
-        </figure>
-      </article>
+    <!-- Without site.js every panel shows, one under the other. The script shows the tab row and one panel at a time. -->
+    <div class="tabs" id="window-tabs">
+      <div class="tabs__list" role="tablist" aria-label="Parts of the window" hidden>
+        <button class="tabs__tab" type="button" role="tab" id="tab-overview" aria-controls="panel-overview">Overview<span class="tabs__fill" aria-hidden="true"></span></button>
+        <button class="tabs__tab" type="button" role="tab" id="tab-topology" aria-controls="panel-topology">Topology<span class="tabs__fill" aria-hidden="true"></span></button>
+        <button class="tabs__tab" type="button" role="tab" id="tab-tables" aria-controls="panel-tables">Tables<span class="tabs__fill" aria-hidden="true"></span></button>
+        <button class="tabs__tab" type="button" role="tab" id="tab-filter" aria-controls="panel-filter">Filter<span class="tabs__fill" aria-hidden="true"></span></button>
+        <button class="tabs__tab" type="button" role="tab" id="tab-yaml" aria-controls="panel-yaml">YAML<span class="tabs__fill" aria-hidden="true"></span></button>
+        <button class="tabs__tab" type="button" role="tab" id="tab-splits" aria-controls="panel-splits">Splits<span class="tabs__fill" aria-hidden="true"></span></button>
+        <button class="tabs__tab" type="button" role="tab" id="tab-palette" aria-controls="panel-palette">Palette<span class="tabs__fill" aria-hidden="true"></span></button>
+      </div>
 
-      <article class="card card--half">
-        <div class="card__text">
-          <span class="card__icon"><svg class="icon icon--md" aria-hidden="true"><use href="#i-pen"/></svg></span>
-          <h3 class="card__title">YAML beside the API docs</h3>
-          <p>Edit or create any object in a YAML editor. The fields of its kind come from the cluster's own API docs, right next to the text.</p>
-          <ul class="ticks">
-            <li>Search and a field tree for the kind</li>
-            <li>Each field's type, default and description</li>
-            <li>The same panel in edit and create tabs</li>
-            <li>Field hints as you type, and AI proposals you accept or reject in the tab</li>
-          </ul>
-        </div>
-        <figure class="card__media">
-          <img {{image:canvas-yaml.png}} alt="The Deployments list above an edit tab in the dock: the YAML of Deployment payments-api and the API docs of its kind beside it" loading="lazy" decoding="async">
-        </figure>
-      </article>
-
-      <article class="card card--wide">
-        <div class="card__text">
-          <span class="card__icon"><svg class="icon icon--md" aria-hidden="true"><use href="#i-columns-2"/></svg></span>
-          <h3 class="card__title">Tabs, splits and windows</h3>
-          <p>Open each page in a tab, split the main view to see two or three side by side, or give a tab a window of its own.</p>
-          <ul class="ticks">
-            <li>Up to three panes side by side</li>
-            <li>Move a tab to another pane or a new window</li>
-            <li>Tabs and windows come back on restart</li>
-          </ul>
-        </div>
-        <figure class="card__media">
-          <img {{image:canvas-split.png}} alt="The main view split in two panes: the Pods of prod-eu-west on the left and the cluster's Overview on the right" loading="lazy" decoding="async">
-        </figure>
-      </article>
-
-      <article class="card card--half">
-        <div class="card__text">
-          <span class="card__icon"><svg class="icon icon--md" aria-hidden="true"><use href="#i-layout-dashboard"/></svg></span>
-          <h3 class="card__title">A cluster at a glance</h3>
-          <p>The Overview opens on what to look at first: how full the cluster is, what is failing and what uses the most.</p>
-          <ul class="ticks">
-            <li>CPU, memory and Pods against what the nodes can give</li>
-            <li>Health tiles that open the failing lists</li>
-            <li>The control plane's checks and the top consumers</li>
-          </ul>
-        </div>
-        <figure class="card__media">
-          <img {{image:canvas-overview.png}} alt="The Overview of prod-eu-west: CPU, memory and Pods donuts, health tiles for nodes, Pods, workloads and warnings, and the top consumers" loading="lazy" decoding="async">
-        </figure>
-      </article>
-
-      <article class="card card--half">
-        <div class="card__text">
-          <span class="card__icon"><svg class="icon icon--md" aria-hidden="true"><use href="#i-layout-grid"/></svg></span>
-          <h3 class="card__title">Node topology</h3>
-          <p>The cluster drawn as an architecture diagram: regions and zones as boxes, a card for each node.</p>
-          <ul class="ticks">
-            <li>Health, roles, conditions and taints per node</li>
-            <li>CPU and memory against what the node can give</li>
-            <li>Its Pods as squares colored by status</li>
-          </ul>
-        </div>
-        <figure class="card__media">
-          <img {{image:canvas-topology.png}} alt="The Node topology of prod-eu-west: region eu-west-1 with three zones, each holding node cards with CPU and memory donuts and their Pods" loading="lazy" decoding="async">
-        </figure>
-      </article>
-
-      <article class="card card--third">
-        <div class="card__text">
-          <span class="card__icon"><svg class="icon icon--md" aria-hidden="true"><use href="#i-scroll-text"/></svg></span>
-          <h3 class="card__title">Logs, shell and port forward</h3>
-          <p>Open a container's logs, a shell or a port forward from the details drawer. Each one opens as a tab in the dock below the list, so the list stays in view.</p>
-          <ul class="ticks">
-            <li>Logs of each container</li>
-            <li>A shell in a running container</li>
-            <li>Port forwards from the details drawer</li>
-          </ul>
-        </div>
-        <figure class="card__media">
-          <img {{image:canvas-logs.png}} alt="The Pods list with the dock below it, showing the logs of a payments-api Pod with Follow and Timestamps on" loading="lazy" decoding="async">
-        </figure>
-      </article>
-
-      <article class="card card--third">
-        <div class="card__text">
-          <span class="card__icon"><svg class="icon icon--md" aria-hidden="true"><use href="#i-network"/></svg></span>
-          <h3 class="card__title">Resource map</h3>
-          <p>See how an object connects to the rest of the cluster: what owns it and which Pods a Service selects.</p>
-          <ul class="ticks">
-            <li>Each Argo CD Application drawn as a box around what it manages, down to its Pods</li>
-            <li>RBAC access links</li>
-            <li>Export the whole map or the current view as PNG or PDF</li>
-          </ul>
-        </div>
-        <figure class="card__media">
-          <img {{image:canvas-map.png}} alt="The resource map of prod-eu-west: load balancers, Services, Deployments and their Pods, grouped by namespace" loading="lazy" decoding="async">
-        </figure>
-      </article>
-
-      <article class="card card--third">
-        <div class="card__text">
-          <span class="card__icon"><svg class="icon icon--md" aria-hidden="true"><use href="#i-activity"/></svg></span>
-          <h3 class="card__title">Metrics where you look</h3>
-          <p>CPU and memory for Pods, workloads and Nodes, from metrics-server or a Prometheus-compatible API in the cluster.</p>
-          <ul class="ticks">
-            <li>Grafana Mimir and other multi-tenant APIs: scheme, path prefix and tenant</li>
-            <li>A cluster label for backends that hold several clusters</li>
-            <li>Errors and empty answers say which setting to check</li>
-          </ul>
-          <a class="card__link" href="docs/metrics.html">What a cluster needs for metrics<svg class="icon icon--sm" aria-hidden="true"><use href="#i-chevron-right"/></svg></a>
-        </div>
-        <figure class="card__media">
-          <img {{image:canvas-metrics.png}} alt="The Metrics tab of a Pod's details: CPU and memory over the last hour against their requests and limits, read from Prometheus through the API server proxy" loading="lazy" decoding="async">
-        </figure>
-      </article>
-
-      <article class="card card--wide">
-        <div class="card__text">
-          <span class="card__icon"><svg class="icon icon--md" aria-hidden="true"><use href="#i-package"/></svg></span>
-          <h3 class="card__title">Helm and Argo CD</h3>
-          <p>Helm releases and Argo CD Applications have their own lists in the sidebar.</p>
-          <ul class="ticks">
-            <li>Each release's chart, revision and status</li>
-            <li>Each Application's sync state and health</li>
-            <li>Sync an Application from the app</li>
-          </ul>
-        </div>
-        <figure class="card__media card__media--stack">
-          <img {{image:canvas-helm.png}} alt="Five Helm releases with their charts, app versions, revisions and status" loading="lazy" decoding="async">
-          <img {{image:canvas-argo.png}} alt="Seven Argo CD Applications with their sync state and health" loading="lazy" decoding="async">
-        </figure>
-      </article>
-
-      <article class="card card--third">
-        <div class="card__text">
-          <span class="card__icon"><svg class="icon icon--md" aria-hidden="true"><use href="#i-list"/></svg></span>
-          <h3 class="card__title">Live resource tables</h3>
-          <p>Each kind has its own columns, status and actions, such as scale, restart and node drain. Lists follow the cluster as it changes.</p>
-        </div>
-        <figure class="card__media">
-          <img {{image:canvas-pods.png}} alt="The Pods of prod-eu-west with their namespace, readiness, status and restarts" loading="lazy" decoding="async">
-        </figure>
-      </article>
-
-      <article class="card card--third">
-        <div class="card__text">
-          <span class="card__icon"><svg class="icon icon--md" aria-hidden="true"><use href="#i-search"/></svg></span>
-          <h3 class="card__title">Filter by any column</h3>
-          <p>Type a value to search every column, the hidden ones too, or name a column, as in <code>status != Running</code> or <code>restarts &gt; 0</code>.</p>
-        </div>
-        <figure class="card__media">
-          <img {{image:canvas-filter.png}} alt="The Pods of prod-eu-west filtered by the status is not Running token: the Pending, failing and completed Pods" loading="lazy" decoding="async">
-        </figure>
-      </article>
-
-      <article class="card card--third">
-        <div class="card__text">
-          <span class="card__icon"><svg class="icon icon--md" aria-hidden="true"><use href="#i-command"/></svg></span>
-          <h3 class="card__title">Keyboard first</h3>
-          <p>A command palette and shortcuts for every view, from switching clusters to opening a shell.</p>
-        </div>
-        <figure class="card__media">
-          <img {{image:canvas-palette.png}} alt="The command palette: commands with their shortcuts, then the clusters with their state" loading="lazy" decoding="async">
-        </figure>
-      </article>
-
-      <article class="card card--half">
-        <div class="card__text">
-          <div class="card__head">
-            <span class="card__icon"><svg class="icon icon--md" aria-hidden="true"><use href="#i-sparkles"/></svg></span>
+      <div class="tabs__panels">
+        <article class="panel" id="panel-overview">
+          <div class="panel__text">
+            <span class="chip"><svg class="icon icon--md" aria-hidden="true"><use href="#i-layout-dashboard"/></svg></span>
+            <h3 class="panel__title">A cluster at a glance</h3>
+            <p>The Overview opens on what to look at first: how full the cluster is, what is failing and what uses the most.</p>
+            <ul class="ticks ticks--rows">
+              <li>CPU, memory and Pods against what the nodes can give</li>
+              <li>Health tiles that open the failing lists</li>
+              <li>The control plane's checks and the top consumers</li>
+            </ul>
           </div>
-          <h3 class="card__title">AI agents that ask first</h3>
-          <p>Chat with the agent CLI you already use, such as Claude Code, Codex, OpenCode or Gemini CLI. It runs as you, with a kubeconfig that holds only the chat's clusters, and asks in the chat before it runs a command or changes a cluster.</p>
-          <ul class="ticks">
-            <li>Each read shown as a tool card</li>
-            <li>Changes per cluster: Ask every time, Read only or Don't ask</li>
-            <li>Kiro CLI among the built-in agents</li>
-            <li>On Linux and macOS</li>
-          </ul>
-        </div>
-        <figure class="card__media">
-          <img {{image:canvas-ai.png}} alt="The agent panel beside the Pods list: the agent's plan, three tool cards, its finding and a change to Deployment payments/api waiting for Approve" loading="lazy" decoding="async">
-        </figure>
-      </article>
+          <figure class="panel__media">
+            <img {{image:canvas-overview.png}} alt="The Overview of prod-eu-west: CPU, memory and Pods donuts, health tiles for nodes, Pods, workloads and warnings, and the top consumers" loading="lazy" decoding="async">
+          </figure>
+        </article>
 
-      <article class="card card--half">
-        <div class="card__text">
-          <span class="card__icon"><svg class="icon icon--md" aria-hidden="true"><use href="#i-cpu"/></svg></span>
-          <h3 class="card__title">Tauri 2 and a Rust core</h3>
-          <p>A Rust core and a React UI in a native shell. The Windows installer is {{asset:x64-setup.exe:size}}.</p>
-          <ul class="ticks">
-            <li>Installers for Linux, macOS and Windows</li>
-            <li>Signed updates from inside the app</li>
-            <li>Credentials stay in the core; the UI sees cluster IDs only</li>
-          </ul>
-        </div>
-        <figure class="card__media">
-          <img {{image:canvas-about.png}} alt="The About dialog: version, build, the Tauri runtime and the open-source components with their licenses" loading="lazy" decoding="async">
-        </figure>
-      </article>
+        <article class="panel" id="panel-topology">
+          <div class="panel__text">
+            <span class="chip"><svg class="icon icon--md" aria-hidden="true"><use href="#i-layout-grid"/></svg></span>
+            <h3 class="panel__title">Node topology</h3>
+            <p>The cluster drawn as an architecture diagram: regions and zones as boxes, a card for each node.</p>
+            <ul class="ticks ticks--rows">
+              <li>Health, roles, conditions and taints per node</li>
+              <li>CPU and memory against what the node can give</li>
+              <li>Its Pods as squares colored by status</li>
+            </ul>
+          </div>
+          <figure class="panel__media">
+            <img {{image:canvas-topology.png}} alt="The Node topology of prod-eu-west: region eu-west-1 with three zones, each holding node cards with CPU and memory donuts and their Pods" loading="lazy" decoding="async">
+          </figure>
+        </article>
+
+        <article class="panel" id="panel-tables">
+          <div class="panel__text">
+            <span class="chip"><svg class="icon icon--md" aria-hidden="true"><use href="#i-list"/></svg></span>
+            <h3 class="panel__title">Live resource tables</h3>
+            <p>Each kind has its own columns, status and actions.</p>
+            <ul class="ticks ticks--rows">
+              <li>Actions such as scale, restart and node drain</li>
+              <li>Lists follow the cluster as it changes</li>
+              <li>A details drawer beside the list</li>
+            </ul>
+          </div>
+          <figure class="panel__media">
+            <img {{image:canvas-pods.png}} alt="The Pods of prod-eu-west with their namespace, readiness, status and restarts" loading="lazy" decoding="async">
+          </figure>
+        </article>
+
+        <article class="panel" id="panel-filter">
+          <div class="panel__text">
+            <span class="chip"><svg class="icon icon--md" aria-hidden="true"><use href="#i-search"/></svg></span>
+            <h3 class="panel__title">Filter by any column</h3>
+            <p>Type a value to search every column, the hidden ones too, or name a column.</p>
+            <ul class="ticks ticks--rows">
+              <li>A value alone searches every column</li>
+              <li>A column by name, as in <code>status != Running</code></li>
+              <li>Numbers compared, as in <code>restarts &gt; 0</code></li>
+            </ul>
+          </div>
+          <figure class="panel__media">
+            <img {{image:canvas-filter.png}} alt="The Pods of prod-eu-west filtered by the status is not Running token: the Pending, failing and completed Pods" loading="lazy" decoding="async">
+          </figure>
+        </article>
+
+        <article class="panel" id="panel-yaml">
+          <div class="panel__text">
+            <span class="chip"><svg class="icon icon--md" aria-hidden="true"><use href="#i-pen"/></svg></span>
+            <h3 class="panel__title">YAML beside the API docs</h3>
+            <p>Edit or create any object in a YAML editor. The fields of its kind come from the cluster's own API docs, right next to the text.</p>
+            <ul class="ticks ticks--rows">
+              <li>Search and a field tree for the kind</li>
+              <li>Each field's type, default and description</li>
+              <li>The same panel in edit and create tabs</li>
+              <li>Field hints as you type, and AI proposals you accept or reject in the tab</li>
+            </ul>
+          </div>
+          <figure class="panel__media">
+            <img {{image:canvas-yaml.png}} alt="The Deployments list above an edit tab in the dock: the YAML of Deployment payments-api and the API docs of its kind beside it" loading="lazy" decoding="async">
+          </figure>
+        </article>
+
+        <article class="panel" id="panel-splits">
+          <div class="panel__text">
+            <span class="chip"><svg class="icon icon--md" aria-hidden="true"><use href="#i-columns-2"/></svg></span>
+            <h3 class="panel__title">Tabs, splits and windows</h3>
+            <p>Open each page in a tab, split the main view to see two or three side by side, or give a tab a window of its own.</p>
+            <ul class="ticks ticks--rows">
+              <li>Up to three panes side by side</li>
+              <li>Move a tab to another pane or a new window</li>
+              <li>Tabs and windows come back on restart</li>
+            </ul>
+          </div>
+          <figure class="panel__media">
+            <img {{image:canvas-split.png}} alt="The main view split in two panes: the Pods of prod-eu-west on the left and the cluster's Overview on the right" loading="lazy" decoding="async">
+          </figure>
+        </article>
+
+        <article class="panel" id="panel-palette">
+          <div class="panel__text">
+            <span class="chip"><svg class="icon icon--md" aria-hidden="true"><use href="#i-command"/></svg></span>
+            <h3 class="panel__title">Keyboard first</h3>
+            <p>A command palette and shortcuts for every view, from switching clusters to opening a shell.</p>
+            <ul class="ticks ticks--rows">
+              <li>Commands listed with their shortcuts</li>
+              <li>Clusters listed with their state</li>
+            </ul>
+          </div>
+          <figure class="panel__media">
+            <img {{image:canvas-palette.png}} alt="The command palette: commands with their shortcuts, then the clusters with their state" loading="lazy" decoding="async">
+          </figure>
+        </article>
+      </div>
     </div>
-    <p class="bento__note">The pictures on this page come from the app's design canvas, which shows every screen with sample clusters.</p>
   </section>
+
+  <div class="rule" aria-hidden="true"><svg class="rule__star rule__star--start"><use href="#frame-star"/></svg><svg class="rule__star rule__star--end"><use href="#frame-star"/></svg></div>
+
+  <!-- Each clip is a few silent seconds of the app that loop. site.js plays the one in view and adds the Pause button;
+       without the script, or when the visitor asks for less motion, a clip stays on its first frame until it is played. -->
+  <div class="wrap features">
+    <section class="feature" aria-labelledby="feature-catalog-title">
+      <div class="feature__head">
+        <p class="overline overline--accent feature__over"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-layout-grid"/></svg>Catalog</p>
+        <h2 class="section__title" id="feature-catalog-title">Every kubeconfig, one catalog</h2>
+        <p class="section__lead">SkoposIDE reads your kubeconfig files and lists every context in a catalog. Pin the clusters you use to the hotbar and keep several connected at once.</p>
+      </div>
+      <div class="feature__body">
+        <figure class="clip">
+          <video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-catalog.webp" width="1280" height="708" aria-label="A clip of the catalog: the pointer presses Connect on a context, and its state changes to Connected">
+            <source src="video/clip-catalog.mp4" type="video/mp4">
+            <source src="video/clip-catalog.webm" type="video/webm">
+          </video>
+          <div class="clip__bar" hidden>
+            <button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip"><span class="clip__when-paused"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-play"/></svg></span><span class="clip__when-playing"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-pause"/></svg></span></button>
+            <button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>
+          </div>
+        </figure>
+        <ul class="points">
+          <li class="point">
+            <h3 class="point__title">Folders and a hotbar</h3>
+            <p>Contexts sit in folders, each with its connection state. Pinned clusters stay on the hotbar, one click away.</p>
+          </li>
+          <li class="point">
+            <h3 class="point__title">Several clusters at once</h3>
+            <p>Keep several clusters connected at the same time. One that fails never affects another.</p>
+          </li>
+          <li class="point">
+            <h3 class="point__title">Clusters from a cloud account <span class="badge next-release">Next release</span></h3>
+            <p>Clusters from an AWS account, Azure subscriptions or Google Cloud projects, added by a sign-in wizard.</p>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="feature feature--flip" aria-labelledby="feature-resources-title">
+      <div class="feature__head">
+        <p class="overline overline--accent feature__over"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-scroll-text"/></svg>Resources</p>
+        <h2 class="section__title" id="feature-resources-title">Live tables, logs and shells</h2>
+        <p class="section__lead">Open a container's logs, a shell or a port forward from the details drawer. Each one opens as a tab in the dock below the list, so the list stays in view.</p>
+      </div>
+      <div class="feature__body">
+        <figure class="clip">
+          <video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-resources.webp" width="1280" height="708" aria-label="A clip of the Pods list: a row opens the details drawer, then the Pod's logs and a shell open in the dock below the list">
+            <source src="video/clip-resources.mp4" type="video/mp4">
+            <source src="video/clip-resources.webm" type="video/webm">
+          </video>
+          <div class="clip__bar" hidden>
+            <button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip"><span class="clip__when-paused"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-play"/></svg></span><span class="clip__when-playing"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-pause"/></svg></span></button>
+            <button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>
+          </div>
+        </figure>
+        <ul class="points">
+          <li class="point">
+            <h3 class="point__title">Details beside the list</h3>
+            <p>A row opens its object in a drawer, with its summary, metrics, resource map and events.</p>
+          </li>
+          <li class="point">
+            <h3 class="point__title">Logs of each container</h3>
+            <p>Follow a container's logs in the dock, with timestamps when you want them.</p>
+          </li>
+          <li class="point">
+            <h3 class="point__title">A shell in a running container</h3>
+            <p>The shell opens as another tab in the dock, next to the logs.</p>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="feature" aria-labelledby="feature-map-title">
+      <div class="feature__head">
+        <p class="overline overline--accent feature__over"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-network"/></svg>Resource map</p>
+        <h2 class="section__title" id="feature-map-title">A resource map in five layouts</h2>
+        <p class="section__lead">See how an object connects to the rest of the cluster: what owns it and which Pods a Service selects.</p>
+      </div>
+      <div class="feature__body">
+        <figure class="clip">
+          <video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-map.webp" width="1280" height="708" aria-label="A clip of the resource map: the pointer switches from the Architecture layout to Grouped and to Lanes, and the map is drawn again each time">
+            <source src="video/clip-map.mp4" type="video/mp4">
+            <source src="video/clip-map.webm" type="video/webm">
+          </video>
+          <div class="clip__bar" hidden>
+            <button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip"><span class="clip__when-paused"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-play"/></svg></span><span class="clip__when-playing"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-pause"/></svg></span></button>
+            <button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>
+          </div>
+        </figure>
+        <ul class="points">
+          <li class="point">
+            <h3 class="point__title">Five ways to draw it</h3>
+            <p>Architecture, Grouped, Lanes, Layered and Force lay out the same objects, switched above the map.</p>
+          </li>
+          <li class="point">
+            <h3 class="point__title">Argo CD Applications as boxes</h3>
+            <p>Each Argo CD Application drawn as a box around what it manages, down to its Pods.</p>
+          </li>
+          <li class="point">
+            <h3 class="point__title">Access links and export</h3>
+            <p>RBAC access links on the map, and the whole map or the current view exported as PNG or PDF.</p>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="feature feature--flip" aria-labelledby="feature-apps-title">
+      <div class="feature__head">
+        <p class="overline overline--accent feature__over"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-package"/></svg>Apps and metrics</p>
+        <h2 class="section__title" id="feature-apps-title">Helm, Argo CD and metrics</h2>
+        <p class="section__lead">Helm releases and Argo CD Applications have their own lists in the sidebar, and CPU and memory show where you look at a resource.</p>
+      </div>
+      <div class="feature__body">
+        <figure class="clip">
+          <video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-apps.webp" width="1280" height="708" aria-label="A clip of three screens in turn: the Helm releases of a cluster, its Argo CD Applications with their sync state and health, and the CPU and memory charts of a Pod">
+            <source src="video/clip-apps.mp4" type="video/mp4">
+            <source src="video/clip-apps.webm" type="video/webm">
+          </video>
+          <div class="clip__bar" hidden>
+            <button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip"><span class="clip__when-paused"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-play"/></svg></span><span class="clip__when-playing"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-pause"/></svg></span></button>
+            <button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>
+          </div>
+        </figure>
+        <ul class="points">
+          <li class="point">
+            <h3 class="point__title">Helm releases</h3>
+            <p>Each release's chart, revision and status.</p>
+          </li>
+          <li class="point">
+            <h3 class="point__title">Argo CD Applications</h3>
+            <p>Each Application's sync state and health. Sync an Application from the app.</p>
+          </li>
+          <li class="point">
+            <h3 class="point__title">Metrics where you look</h3>
+            <p>CPU and memory for Pods, workloads and Nodes, from metrics-server or a Prometheus-compatible API in the cluster. Grafana Mimir and other multi-tenant APIs take a scheme, path prefix and tenant, and a cluster label serves backends that hold several clusters. Errors and empty answers say which setting to check.</p>
+            <a class="point__link" href="docs/metrics.html">What a cluster needs for metrics<svg class="icon icon--sm" aria-hidden="true"><use href="#i-chevron-right"/></svg></a>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="feature" aria-labelledby="feature-network-title">
+      <div class="feature__head">
+        <p class="overline overline--accent feature__over"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-arrow-left-right"/></svg>Network</p>
+        <h2 class="section__title" id="feature-network-title">Port forwards and tunnels</h2>
+        <p class="section__lead">Reach a Service from your own machine, and reach a cluster that sits behind a proxy or a bastion.</p>
+      </div>
+      <div class="feature__body">
+        <figure class="clip">
+          <video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-network.webp" width="1280" height="708" aria-label="A clip of two screens in turn: the saved port forwards of a cluster with their local addresses, and the list of proxy and SSH tunnels in Preferences">
+            <source src="video/clip-network.mp4" type="video/mp4">
+            <source src="video/clip-network.webm" type="video/webm">
+          </video>
+          <div class="clip__bar" hidden>
+            <button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip"><span class="clip__when-paused"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-play"/></svg></span><span class="clip__when-playing"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-pause"/></svg></span></button>
+            <button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>
+          </div>
+        </figure>
+        <ul class="points">
+          <li class="point">
+            <h3 class="point__title">Saved port forwards</h3>
+            <p>A port forward is saved with its cluster. It runs when you start it and never by itself.</p>
+          </li>
+          <li class="point">
+            <h3 class="point__title">On 127.0.0.1 only</h3>
+            <p>A forward listens on your own machine and on no other address.</p>
+          </li>
+          <li class="point">
+            <h3 class="point__title">Proxy and SSH tunnels</h3>
+            <p>Clusters behind a proxy, through a named tunnel. Clusters behind an SSH bastion or jump host, with the system's ssh.</p>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="feature feature--flip" aria-labelledby="feature-agents-title">
+      <div class="feature__head">
+        <p class="overline overline--accent feature__over"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-sparkles"/></svg>AI agents</p>
+        <h2 class="section__title" id="feature-agents-title">AI agents that ask first</h2>
+        <p class="section__lead">Chat with the agent CLI you already use, such as Claude Code, Codex, OpenCode or Gemini CLI. It runs as you, with a kubeconfig that holds only the chat's clusters, and asks in the chat before it runs a command or changes a cluster.</p>
+      </div>
+      <div class="feature__body">
+        <figure class="clip">
+          <video class="clip__video" controls muted loop playsinline preload="none" poster="video/clip-agents.webp" width="1280" height="708" aria-label="A clip of the agent panel beside the Pods list: the agent's plan and tool cards, then a change to a Deployment that waits until the pointer presses Approve">
+            <source src="video/clip-agents.mp4" type="video/mp4">
+            <source src="video/clip-agents.webm" type="video/webm">
+          </video>
+          <div class="clip__bar" hidden>
+            <button class="clip__button" type="button" data-clip="toggle" aria-label="Play the clip"><span class="clip__when-paused"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-play"/></svg></span><span class="clip__when-playing"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-pause"/></svg></span></button>
+            <button class="clip__button" type="button" data-clip="restart" aria-label="Play the clip from its start"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-rotate-ccw"/></svg></button>
+          </div>
+        </figure>
+        <ul class="points">
+          <li class="point">
+            <h3 class="point__title">Each read shown as a tool card</h3>
+            <p>The chat shows what the agent looked at in the cluster, one card for each call.</p>
+          </li>
+          <li class="point">
+            <h3 class="point__title">Changes on your terms</h3>
+            <p>Changes per cluster: Ask every time, Read only or Don't ask.</p>
+          </li>
+          <li class="point">
+            <h3 class="point__title">Built-in agents</h3>
+            <p>Claude Code, Codex, OpenCode, Gemini CLI and Kiro CLI, on Linux, macOS and Windows.</p>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <p class="features__note">The pictures and clips on this page come from the app's design canvas, which shows every screen with sample clusters. The clips have no sound.</p>
+  </div>
 
   <div class="rule" aria-hidden="true"><svg class="rule__star rule__star--start"><use href="#frame-star"/></svg><svg class="rule__star rule__star--end"><use href="#frame-star"/></svg></div>
 
@@ -327,6 +446,38 @@
       <figure class="shot themes__shot" data-theme="light">
         <img {{image:canvas-pods-drawer-light.png}} alt="The same Pods list and details drawer in the light theme" loading="lazy" decoding="async">
       </figure>
+    </div>
+  </section>
+
+  <div class="rule" aria-hidden="true"><svg class="rule__star rule__star--start"><use href="#frame-star"/></svg><svg class="rule__star rule__star--end"><use href="#frame-star"/></svg></div>
+
+  <section class="wrap section" id="build" aria-labelledby="build-title">
+    <div class="feature feature--still">
+      <div class="feature__head">
+        <p class="overline overline--accent feature__over"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-cpu"/></svg>Under the hood</p>
+        <h2 class="section__title" id="build-title">Tauri 2 and a Rust core</h2>
+        <p class="section__lead">A Rust core and a React UI in a native shell. The Windows installer is {{asset:x64-setup.exe:size}}.</p>
+      </div>
+      <div class="feature__body">
+        <figure class="panel__media feature__still">
+          <img {{image:canvas-about.png}} alt="The About dialog: version, build, the Tauri runtime and the open-source components with their licenses" loading="lazy" decoding="async">
+        </figure>
+        <ul class="points">
+          <li class="point">
+            <h3 class="point__title">Source you can read</h3>
+            <p>Free to use, with the source on GitHub under the PolyForm Shield license.</p>
+            <a class="point__link" href="https://github.com/tinyorbitvn/skopos-ide">View the source<svg class="icon icon--sm" aria-hidden="true"><use href="#i-chevron-right"/></svg></a>
+          </li>
+          <li class="point">
+            <h3 class="point__title">Credentials stay in the core</h3>
+            <p>The Rust core does the Kubernetes work. The UI sees cluster IDs only.</p>
+          </li>
+          <li class="point">
+            <h3 class="point__title">Signed updates</h3>
+            <p>Installers for Linux, macOS and Windows, and signed updates from inside the app.</p>
+          </li>
+        </ul>
+      </div>
     </div>
   </section>
 

@@ -411,8 +411,8 @@ a:hover {
   pointer-events: none;
 }
 
-/* Hero: pulled up under the glass navigation, so the ribbon runs behind it */
-
+/* Hero: pulled up under the glass navigation, so the ribbon runs behind it. The copy sits on
+   the left; the app's picture on the right is wider than its column and runs to the window's edge. */
 .hero {
   position: relative;
   overflow: hidden;
@@ -420,34 +420,54 @@ a:hover {
   padding-top: 57px;
 }
 
+.hero__grid {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 480px) minmax(0, 1fr);
+  align-items: center;
+  gap: 56px;
+  padding-block: 96px 104px;
+}
+
 .hero__copy {
   position: relative;
   z-index: 1;
   width: fit-content;
-  margin-top: 104px;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
   gap: 20px;
-  text-align: center;
 }
 
 .hero__title {
   margin: 0;
   font: var(--type-display-2);
-  font-size: 68px;
-  line-height: 1.04;
+  font-size: 52px;
+  line-height: 1.06;
   letter-spacing: -0.03em;
-  text-wrap: balance;
 }
 
 .hero__title .grad {
   display: block;
 }
 
+/* The second line takes turns (site.js). It keeps the height of two lines, so a shorter
+   phrase does not move the copy under it. The gradient is painted inside the box only: the
+   padding gives the last line's descenders room, and the margin takes it back. */
+.hero__turn {
+  min-height: 2.26em;
+  padding-bottom: 0.14em;
+  margin-bottom: -0.14em;
+  transition: opacity var(--dur-base) var(--ease-out);
+}
+
+.hero__turn--out {
+  opacity: 0;
+}
+
 .hero__lead {
   margin: 0;
-  max-width: 56ch;
+  max-width: 46ch;
   font: var(--type-body-lg);
   color: var(--text-secondary);
   text-wrap: pretty;
@@ -455,13 +475,13 @@ a:hover {
 
 .hero .actions {
   margin-top: 10px;
+  justify-content: flex-start;
 }
 
 .hero__meta {
   margin: 0;
   display: flex;
   flex-wrap: wrap;
-  justify-content: center;
   gap: 6px 14px;
   font: var(--type-caption);
   color: var(--text-secondary);
@@ -473,10 +493,11 @@ a:hover {
   color: var(--text-secondary);
 }
 
+/* Above the orbit frame's rail, which the picture crosses on its way to the edge. */
 .hero__shot {
   position: relative;
-  z-index: 2;
-  margin-top: 72px;
+  z-index: 6;
+  width: 920px;
 }
 
 /* Screenshots */
@@ -492,13 +513,6 @@ a:hover {
 
 .shot img {
   width: 100%;
-}
-
-/* The hero's shot fades into the page over its lower 42 %. */
-.shot--fade {
-  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
-  -webkit-mask-image: linear-gradient(to bottom, black 58%, transparent);
-  mask-image: linear-gradient(to bottom, black 58%, transparent);
 }
 
 /* Stats */
@@ -554,69 +568,115 @@ a:hover {
   text-wrap: pretty;
 }
 
-/* Features: a bento grid of cards */
+/* The window's parts as tabs. site.js shows the tab row and one panel at a time, and moves to
+   the next panel when the line under the current tab has filled. Without the script the
+   panels follow one another down the page. */
 
-.bento {
-  margin-top: 56px;
+.tabs {
+  margin-top: 48px;
+}
+
+.tabs__list {
+  /* The tabs' offsets are measured from the row (site.js keeps the current tab in view). */
+  position: relative;
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.tabs__tab {
+  position: relative;
+  flex: none;
+  height: 44px;
+  padding: 0 16px;
+  border: 0;
+  background: none;
+  color: var(--text-secondary);
+  font: var(--type-label);
+  font-size: var(--text-15);
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-out);
+}
+
+/* Inside the row's box, which cuts off what reaches past it. */
+.tabs__tab:focus-visible {
+  outline-offset: -2px;
+}
+
+.tabs__tab:hover,
+.tabs__tab[aria-selected="true"] {
+  color: var(--text-primary);
+}
+
+.tabs__fill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  transform-origin: left;
+}
+
+.tabs__tab[aria-selected="true"] .tabs__fill {
+  background: var(--orbit-300);
+}
+
+/* While the tabs advance by themselves the line fills from the left; its end moves to the next
+   tab. The pointer or the focus on the tabs holds it. */
+.tabs--auto .tabs__tab[aria-selected="true"] .tabs__fill {
+  animation: tabs-fill 7s linear forwards;
+}
+
+.tabs--auto:hover .tabs__fill,
+.tabs--auto:focus-within .tabs__fill {
+  animation-play-state: paused;
+}
+
+@keyframes tabs-fill {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+.panel {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 16px;
-}
-
-.card {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  overflow: hidden;
-  border: 1px solid var(--border-subtle);
-  border-radius: 16px;
-  background:
-    radial-gradient(120% 60% at 50% 0%, color-mix(in srgb, var(--orbit-500) 9%, transparent), transparent 62%),
-    var(--surface-card);
-  transition: border-color 0.2s, box-shadow 0.2s;
-}
-
-.card:hover {
-  border-color: color-mix(in srgb, var(--orbit-400) 55%, transparent);
-  box-shadow: 0 24px 70px color-mix(in srgb, var(--orbit-700) 32%, transparent);
-}
-
-.card--half {
-  grid-column: span 3;
-}
-
-.card--third {
-  grid-column: span 2;
-}
-
-.card--wide {
-  grid-column: span 6;
-  flex-direction: row;
-  flex-wrap: wrap;
-}
-
-.card__text {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 24px 24px 22px;
-}
-
-.card--wide .card__text {
-  flex: 1 1 320px;
-  max-width: 440px;
-  justify-content: center;
-}
-
-/* An icon with a mark, such as Next release, on one line. */
-.card__head {
-  display: flex;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 56px;
+  padding-block: 40px;
 }
 
-.card__text code {
+.panel + .panel {
+  border-top: 1px solid var(--border-subtle);
+}
+
+/* With the tabs on, the panels share one cell: its height is the tallest panel's, so the page
+   below never moves when the tab changes. */
+.tabs--on .tabs__panels {
+  display: grid;
+}
+
+.tabs--on .panel {
+  grid-area: 1 / 1;
+  padding-block: 40px 0;
+  border-top: 0;
+  transition: opacity var(--dur-slow) var(--ease-out);
+}
+
+.tabs--on .panel--off {
+  visibility: hidden;
+  opacity: 0;
+}
+
+.panel__text {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.panel__text code {
   font-family: var(--font-mono);
   font-size: 0.86em;
   color: var(--orbit-200);
@@ -625,7 +685,8 @@ a:hover {
   font-variant-ligatures: none;
 }
 
-.card__icon {
+/* An icon in a small plate, the one the app shows for the subject. */
+.chip {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -637,14 +698,15 @@ a:hover {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--orbit-400) 30%, transparent);
 }
 
-.card__title {
+.panel__title {
   margin: 0;
   font: var(--type-title-3);
   letter-spacing: -0.019em;
 }
 
-.card__text > p {
+.panel__text > p {
   margin: 0;
+  font: var(--type-body-lg);
   color: var(--text-secondary);
   text-wrap: pretty;
 }
@@ -676,58 +738,204 @@ a:hover {
   background: var(--orbit-300);
 }
 
-.card__media {
-  margin: auto 0 0;
-  border-top: 1px solid var(--border-subtle);
-  background: var(--surface-page);
+/* Bullets as rows with a line between them. The text is one box, so inline code stays in its sentence. */
+.ticks--rows {
+  gap: 0;
+  margin-top: 6px;
+  font: var(--type-body);
 }
 
-.card__media img {
+.ticks--rows li {
+  display: block;
+  position: relative;
+  padding: 11px 0 11px 18px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.ticks--rows li:last-child {
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.ticks--rows li::before {
+  position: absolute;
+  left: 0;
+  top: 19px;
+  transform: rotate(45deg);
+}
+
+.panel__media {
+  margin: 0;
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  background: var(--surface-page);
+  box-shadow:
+    0 0 0 1px var(--border-default),
+    0 30px 90px color-mix(in srgb, var(--orbit-800) 45%, transparent);
+}
+
+.panel__media img {
   display: block;
   width: 100%;
   height: auto;
 }
 
-/* Two pictures in one figure, one above the other */
-.card__media--stack img + img {
-  border-top: 1px solid var(--border-subtle);
+/* One frame for every tab's picture, in the shape of the widest ones; a taller picture shows
+   its top. The lightbox shows it whole. */
+.tabs--on .panel__media {
+  aspect-ratio: 1261 / 773;
 }
 
-.card__link {
-  display: inline-flex;
+.tabs--on .panel__media img {
+  height: 100%;
+  object-fit: cover;
+  object-position: left top;
+}
+
+/* Features: a heading, then a clip of the app beside three points. Every other one is flipped. */
+
+.features {
+  display: grid;
+  gap: var(--space-16);
+  padding-block: 104px;
+}
+
+.feature__head {
+  max-width: 760px;
+}
+
+.feature__over {
+  display: flex;
   align-items: center;
-  gap: 4px;
-  width: fit-content;
-  font: var(--type-label);
-  color: var(--text-link);
+  gap: 8px;
 }
 
-.bento__note {
-  margin: 16px 0 0;
+.feature__body {
+  margin-top: 48px;
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 56px;
+}
+
+.feature--flip .feature__body {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+}
+
+.feature--flip .clip {
+  order: 2;
+}
+
+.features__note {
+  margin: -72px 0 0;
   font: var(--type-body-sm);
   color: var(--text-secondary);
 }
 
-.card--wide .card__media {
-  flex: 999 1 520px;
-  min-width: 0;
+/* Clips: a few silent seconds of the app that loop. site.js plays the clip in view and shows
+   the bar under it; the video's own controls serve when the script is absent. */
+.clip {
   margin: 0;
-  border-top: 0;
+}
+
+.clip__video {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1280 / 708;
+  border-radius: var(--radius-lg);
+  background: var(--surface-card);
+  box-shadow:
+    0 0 0 1px var(--border-default),
+    0 30px 90px color-mix(in srgb, var(--orbit-800) 45%, transparent);
+}
+
+.clip__bar {
+  display: flex;
+  gap: 6px;
+  margin-top: 14px;
+}
+
+.clip__button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-full);
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+.clip__button:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+/* One of the two drawings shows: Play while the clip is paused, Pause while it plays. */
+.clip__when-paused,
+.clip__when-playing {
+  display: inline-flex;
+}
+
+.clip__when-playing,
+.clip--playing .clip__when-paused {
+  display: none;
+}
+
+.clip--playing .clip__when-playing {
+  display: inline-flex;
+}
+
+.points {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 28px;
+  display: grid;
+  gap: 28px;
   border-left: 1px solid var(--border-subtle);
 }
 
-/* Lightbox: site.js opens a feature picture larger in the #lightbox dialog. */
+.point__title {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font: var(--type-subheading);
+}
 
-.card__media img[role="button"] {
+.point p {
+  margin: 6px 0 0;
+  color: var(--text-secondary);
+  text-wrap: pretty;
+}
+
+.point__link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 10px;
+  font: var(--type-label);
+  color: var(--text-link);
+}
+
+/* Lightbox: site.js opens a tab's picture larger in the #lightbox dialog. */
+
+.panel__media img[role="button"] {
   cursor: zoom-in;
   transition: filter 0.2s;
 }
 
-.card__media img[role="button"]:hover {
+.panel__media img[role="button"]:hover {
   filter: brightness(1.08);
 }
 
-.card__media img[role="button"]:focus-visible {
+.panel__media img[role="button"]:focus-visible {
   outline-offset: -4px;
 }
 
@@ -1343,25 +1551,50 @@ html:has(.lightbox[open]) {
 
 /* Narrow screens */
 
+/* One column: the hero's picture, each tab's picture and each clip take the full width, under their text. */
 @media (max-width: 980px) {
-  .card--half,
-  .card--third {
-    grid-column: span 6;
+  .hero__grid,
+  .panel,
+  .feature__body,
+  .feature--flip .feature__body {
+    grid-template-columns: minmax(0, 1fr);
   }
 
-  .card--wide {
-    flex-direction: column;
+  .hero__grid {
+    gap: 48px;
+    padding-block: 72px 64px;
   }
 
-  .card--wide .card__text {
-    flex: none;
-    max-width: none;
+  .hero__copy {
+    margin-inline: auto;
+    align-items: center;
+    text-align: center;
   }
 
-  .card--wide .card__media {
-    flex: none;
-    border-left: 0;
-    border-top: 1px solid var(--border-subtle);
+  .hero .actions,
+  .hero__meta {
+    justify-content: center;
+  }
+
+  .hero__shot {
+    width: 100%;
+  }
+
+  .panel,
+  .feature__body {
+    gap: 32px;
+  }
+
+  .feature--flip .clip {
+    order: 0;
+  }
+
+  .features {
+    gap: var(--space-15);
+  }
+
+  .features__note {
+    margin-top: -48px;
   }
 }
 
@@ -1376,13 +1609,13 @@ html:has(.lightbox[open]) {
     padding-inline: var(--space-8);
   }
 
-  .hero__copy {
-    margin-top: 72px;
-  }
-
   .hero__title {
     font-size: 40px;
     line-height: 1.08;
+  }
+
+  .points {
+    padding-left: 20px;
   }
 
   .section__title {
@@ -1390,6 +1623,7 @@ html:has(.lightbox[open]) {
   }
 
   .section,
+  .features,
   .themes {
     padding-block: 72px;
   }
@@ -1427,9 +1661,17 @@ html:has(.lightbox[open]) {
     animation: none;
   }
 
-  .card,
-  .button {
+  .button,
+  .clip__button,
+  .tabs__tab,
+  .hero__turn,
+  .tabs--on .panel {
     transition: none;
+  }
+
+  /* No line fills, so the tabs change only when the visitor picks one. */
+  .tabs--auto .tabs__tab[aria-selected="true"] .tabs__fill {
+    animation: none;
   }
 }
 
@@ -1451,14 +1693,9 @@ html:has(.lightbox[open]) {
     background: radial-gradient(closest-side, var(--orbit-800), transparent);
   }
 
-  .card,
   .platform--mine,
   .milestone {
     background: var(--surface-card);
-  }
-
-  .card:hover {
-    border-color: var(--orbit-600);
   }
 
   .wordmark {
