@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import { Button, ErrorNotice, Spinner } from "../../design";
 import { api } from "../../ipc/api";
+import type { SignInStatus } from "../../ipc/generated/SignInStatus";
+import type { SignInTarget } from "../../ipc/generated/SignInTarget";
 import {
   signInTarget,
   targetKey,
@@ -21,6 +23,16 @@ export function signedInText(expiresAt: string | null): string {
   return `Signed in until ${at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
 }
 
+/**
+ * The account when the CLI names one (Azure), else the expiry (AWS). A truthiness check, so
+ * test mocks written before `account` existed still read as AWS.
+ */
+export function statusText(status: SignInStatus): string {
+  if (!status.signedIn) return "Not signed in";
+  if (status.account) return `Signed in as ${status.account}`;
+  return signedInText(status.expiresAt);
+}
+
 /** The command the sign-in runs, as the person would type it. */
 export function signInCommand(choice: WizardChoice): string {
   return choice.kind === "session"
@@ -29,17 +41,42 @@ export function signInCommand(choice: WizardChoice): string {
 }
 
 export function SignInStep(props: { onCancel(): void }) {
+  const provider = useCloudWizard((s) => s.provider);
   const choice = useCloudWizard((s) => s.choice);
-  // The Profile step's Next needs a choice, so step 3 always has one.
+  if (provider === "azure") {
+    return (
+      <SignInPanel
+        target={{ kind: "azure" }}
+        command="az login"
+        tool="az login"
+        onCancel={props.onCancel}
+      />
+    );
+  }
+  // The AWS Profile step's Next needs a choice, so step 3 always has one.
   if (choice === null) return null;
-  return <SignInPanel choice={choice} onCancel={props.onCancel} />;
+  return (
+    <SignInPanel
+      target={signInTarget(choice)}
+      command={signInCommand(choice)}
+      tool="aws sso login"
+      onCancel={props.onCancel}
+    />
+  );
 }
 
-function SignInPanel(props: { choice: WizardChoice; onCancel(): void }) {
+function SignInPanel(props: {
+  target: SignInTarget;
+  /** The whole command line, as shown. */
+  command: string;
+  /** The tool's name in messages. */
+  tool: string;
+  onCancel(): void;
+}) {
+  const { target, command, tool } = props;
   const goTo = useCloudWizard((s) => s.goTo);
   const setRunId = useCloudWizard((s) => s.setRunId);
   const setFailed = useCloudWizard((s) => s.setFailed);
-  const target = signInTarget(props.choice);
   const { load: status, reload } = useLoad(
     () => api.cloudSignInStatus(target),
     targetKey(target),
@@ -52,7 +89,6 @@ function SignInPanel(props: { choice: WizardChoice; onCancel(): void }) {
     },
   });
   const { running, lines, prompt, result } = run.view;
-  const command = signInCommand(props.choice);
 
   function signIn(): void {
     setFailed(false);
@@ -66,7 +102,7 @@ function SignInPanel(props: { choice: WizardChoice; onCancel(): void }) {
         {prompt !== null ? (
           <SignInPromptCard
             prompt={prompt}
-            hint="aws sso login waits until you sign in. Its instructions:"
+            hint={`${tool} waits until you sign in. Its instructions:`}
           />
         ) : (
           <pre className={styles.lines} data-testid="cloud-sign-in-lines">
@@ -84,7 +120,7 @@ function SignInPanel(props: { choice: WizardChoice; onCancel(): void }) {
     body = (
       <ErrorNotice
         title="Sign-in failed"
-        message={result.message ?? "aws sso login failed."}
+        message={result.message ?? `${tool} failed.`}
         onRetry={signIn}
       />
     );
@@ -102,12 +138,12 @@ function SignInPanel(props: { choice: WizardChoice; onCancel(): void }) {
     const signedIn = status.value.signedIn;
     body = (
       <>
-        <p data-testid="cloud-sign-in-status">
-          {signedIn ? signedInText(status.value.expiresAt) : "Not signed in"}
-        </p>
+        <p data-testid="cloud-sign-in-status">{statusText(status.value)}</p>
         <p className={styles.hint}>
-          Runs <code>{command}</code>, which opens the sign-in page in the
-          browser.
+          Runs <code>{command}</code>
+          {target.kind === "azure"
+            ? " and shows what it asks you to do."
+            : ", which opens the sign-in page in the browser."}
         </p>
         <div>
           <Button

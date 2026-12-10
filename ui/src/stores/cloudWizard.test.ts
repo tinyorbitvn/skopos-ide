@@ -61,3 +61,19 @@ test("each sign-in target has its own key", () => {
   );
   expect(targetKey({ kind: "azure" })).toBe("azure");
 });
+
+test("changing the cloud forgets what the other cloud chose", () => {
+  const wizard = useCloudWizard.getState();
+  wizard.openWizard();
+  wizard.choose({ kind: "profile", profile: PROD });
+  wizard.setFailed(true);
+  wizard.setProvider("aws");
+  expect(useCloudWizard.getState().profile).toEqual(PROD);
+  wizard.setProvider("azure");
+  const state = useCloudWizard.getState();
+  expect(state.provider).toBe("azure");
+  expect(state.choice).toBeNull();
+  expect(state.profile).toBeNull();
+  expect(state.selected).toEqual([]);
+  expect(state.failed).toBe(false);
+});

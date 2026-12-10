@@ -80,3 +80,38 @@ test("a failed check shows the message and retries", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   expect(await screen.findByText("2.34.13")).toBeTruthy();
 });
+
+test("Azure checks az and kubelogin", async () => {
+  const az: CloudToolStatus = {
+    tool: "az",
+    binary: "az",
+    path: "/usr/bin/az",
+    version: "2.80.0",
+    problem: null,
+    installUrl: "https://learn.microsoft.com/en-us/cli/azure/install-azure-cli",
+  };
+  const kubelogin: CloudToolStatus = {
+    tool: "kubelogin",
+    binary: "kubelogin",
+    path: null,
+    version: null,
+    problem: null,
+    installUrl: "https://azure.github.io/kubelogin/install.html",
+  };
+  const ipc = mockBackend({
+    cloud_tools: (args: { provider: string }) =>
+      args.provider === "azure" ? [az, kubelogin] : [AWS],
+  });
+  render(<CloudStep onCancel={() => undefined} />);
+  await screen.findByText("2.34.13");
+  fireEvent.click(screen.getByRole("radio", { name: /^Azure/ }));
+  expect(await screen.findByText("2.80.0")).toBeTruthy();
+  const asked = ipc.callsTo("cloud_tools");
+  expect(asked[asked.length - 1]).toEqual({ provider: "azure" });
+  expect(useCloudWizard.getState().provider).toBe("azure");
+  expect(screen.getByTestId("cloud-tool-kubelogin").textContent).toContain(
+    "Not found",
+  );
+  expect(screen.getByTestId("cloud-tool-kubelogin-install")).toBeTruthy();
+  expect(next().disabled).toBe(true);
+});

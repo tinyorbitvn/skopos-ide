@@ -5,6 +5,7 @@ import { failureMessage } from "../../ipc/client";
 import type { AwsConfigView } from "../../ipc/generated/AwsConfigView";
 import type { AwsSsoSession } from "../../ipc/generated/AwsSsoSession";
 import { useCloudWizard, type WizardChoice } from "../../stores/cloudWizard";
+import { AzureProfile } from "./AzureProfile";
 import { AWS_REGIONS } from "./awsRegions";
 import styles from "./CloudWizardDialog.module.css";
 import { useLoad } from "./useLoad";
@@ -21,7 +22,7 @@ function isChosen(
     : choice.profile.name === name;
 }
 
-export function ProfileStep(props: { onCancel(): void }) {
+function AwsProfileStep(props: { onCancel(): void }) {
   const choice = useCloudWizard((s) => s.choice);
   const choose = useCloudWizard((s) => s.choose);
   const goTo = useCloudWizard((s) => s.goTo);
@@ -253,5 +254,15 @@ function NewSessionForm(props: {
         </Button>
       </div>
     </div>
+  );
+}
+
+/** Step 2: the AWS config's sessions and profiles, or the Azure CLI's account. */
+export function ProfileStep(props: { onCancel(): void }) {
+  const provider = useCloudWizard((s) => s.provider);
+  return provider === "azure" ? (
+    <AzureProfile onCancel={props.onCancel} />
+  ) : (
+    <AwsProfileStep onCancel={props.onCancel} />
   );
 }

@@ -68,7 +68,9 @@ export const useCloudWizard = create<CloudWizardState>((set, get) => ({
     set({ step, failed: false });
   },
   setProvider(provider) {
-    set({ provider });
+    if (provider === get().provider) return;
+    // What one cloud chose means nothing to another.
+    set({ provider, choice: null, profile: null, selected: [], failed: false });
   },
   choose(choice) {
     set({
