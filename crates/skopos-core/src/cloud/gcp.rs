@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 use super::aws::os_args;
 use super::cli::{cap, capture, capture_with_limit, succeeded, Cli, LISTING_LIMIT};
 use super::import;
-use super::runs::SignInCommand;
+use super::runs::{RunCommand, RunKind};
 use super::{
     validate, CloudCluster, CloudProvider, CloudTool, Discovery, GcpConfiguration, GcpProject,
     LocationFailure, PreparedCredential, SignInStatus,
@@ -276,16 +276,90 @@ fn has_path_separator(file: &Path) -> bool {
 
 /// The wizard's `gcloud auth login` in the configuration (plan deviation 42). Prompts stay on:
 /// the sign-in is the one run that may ask (plan deviation 41).
-pub(crate) async fn sign_in_command(cli: &Cli, configuration: &str) -> CoreResult<SignInCommand> {
+pub(crate) async fn sign_in_command(cli: &Cli, configuration: &str) -> CoreResult<RunCommand> {
     require_configuration(cli, cli.gcloud_env(), configuration).await?;
     let mut env = cli.gcloud_folder_env();
     env.push((CONFIG_VAR.into(), configuration.into()));
-    Ok(SignInCommand {
+    Ok(RunCommand {
         program: cli.require(CloudTool::Gcloud)?,
         args: os_args(&["auth", "login"]),
         env,
         tool: "gcloud auth login".to_owned(),
+        kind: RunKind::SignIn,
     })
+}
+
+/// `gcloud components install gke-gcloud-auth-plugin --quiet` (spec §5.1, plan deviation 44).
+/// A component manager that is disabled answers with the package command itself (facts §11).
+pub(crate) fn install_command(cli: &Cli) -> CoreResult<RunCommand> {
+    Ok(RunCommand {
+        program: cli.require(CloudTool::Gcloud)?,
+        args: os_args(&["components", "install", "gke-gcloud-auth-plugin", "--quiet"]),
+        env: cli.gcloud_env(),
+        tool: "gcloud components install".to_owned(),
+        kind: RunKind::Install,
+    })
+}
+
+/// gcloud's own folder. On Unix links are resolved: package managers link gcloud from another
+/// folder (`/usr/bin/gcloud` into the SDK's `bin`).
+fn gcloud_folder(gcloud: &Path) -> Option<PathBuf> {
+    #[cfg(unix)]
+    let gcloud = std::fs::canonicalize(gcloud).ok()?;
+    #[cfg(not(unix))]
+    let gcloud = gcloud.to_path_buf();
+    gcloud.parent().map(Path::to_path_buf)
+}
+
+/// After an install that ended well, the plugin must be on the search path (plan deviation
+/// 44). Else the message names gcloud's folder, where the install puts it.
+pub(crate) fn after_install(cli: &Cli) -> Result<(), String> {
+    if cli.find(CloudTool::GkeGcloudAuthPlugin).is_some() {
+        return Ok(());
+    }
+    let restart = "If you just installed it, restart SkoposIDE.";
+    let Some(folder) = cli
+        .find(CloudTool::Gcloud)
+        .and_then(|gcloud| gcloud_folder(&gcloud))
+    else {
+        return Err(format!(
+            "gcloud components install finished, but gke-gcloud-auth-plugin is not on PATH. \
+             {restart}"
+        ));
+    };
+    let shown = folder.display();
+    let there = crate::tools::find_on_path(
+        CloudTool::GkeGcloudAuthPlugin.binary(),
+        Some(folder.as_os_str()),
+    );
+    Err(match there {
+        Some(_) => format!(
+            "gke-gcloud-auth-plugin is in {shown}, which is not on PATH. Add that folder to \
+             PATH. {restart}"
+        ),
+        None => format!(
+            "gcloud components install finished, but gke-gcloud-auth-plugin is not on PATH or \
+             in {shown}. {restart}"
+        ),
+    })
+}
+
+/// Whether a failed install's message is gcloud's `UpdaterDisabledError`: a package manager
+/// (apt, yum) owns this gcloud (facts §11, read from source
+/// `core/updater/update_manager.py:615-690`). Not its `RequiresAdminRightsError` for a folder
+/// the person cannot write, which also starts "You cannot perform this action because". Core
+/// matches gcloud's text here so the window never has to (plan deviation 44). A failure keeps
+/// only the last five stderr lines (`Seen::failure`), so the phrases cover the texts' later
+/// lines too.
+pub(crate) fn package_managed(message: &str) -> bool {
+    [
+        "is disabled for this installation",
+        "to achieve the same result for this installation",
+        "managed by an external package manager",
+        "unavailable through the packaging system",
+    ]
+    .iter()
+    .any(|phrase| message.contains(phrase))
 }
 
 /// The projects the configuration's account can see (spec §6.3), by name. gcloud leaves out
@@ -438,6 +512,74 @@ mod tests {
     fn a_staging_path_with_the_separator_is_refused() {
         assert!(has_path_separator(Path::new("/data/a:b/staging/x.yaml")));
         assert!(!has_path_separator(Path::new("/data/ab/staging/x.yaml")));
+    }
+    /// `gcloud` linked from a folder on the search path into an SDK `bin` folder, as package
+    /// managers install it. Nothing here runs: the files are only found.
+    #[cfg(unix)]
+    #[test]
+    fn after_an_install_the_plugin_must_be_on_the_search_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let on_path = root.path().join("bin");
+        let sdk_bin = root.path().join("sdk").join("bin");
+        std::fs::create_dir_all(&on_path).unwrap();
+        std::fs::create_dir_all(&sdk_bin).unwrap();
+        let executable = |path: &std::path::Path| {
+            std::fs::write(path, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        executable(&sdk_bin.join("gcloud"));
+        std::os::unix::fs::symlink(sdk_bin.join("gcloud"), on_path.join("gcloud")).unwrap();
+        let cli = Cli::new(root.path());
+        cli.set_hooks(crate::cloud::CloudTestHooks {
+            search_path: Some(on_path.clone().into_os_string()),
+            ..Default::default()
+        });
+        let shown = std::fs::canonicalize(&sdk_bin)
+            .unwrap()
+            .display()
+            .to_string();
+
+        assert_eq!(
+            after_install(&cli).unwrap_err(),
+            format!(
+                "gcloud components install finished, but gke-gcloud-auth-plugin is not on PATH \
+                 or in {shown}. If you just installed it, restart SkoposIDE."
+            )
+        );
+        executable(&sdk_bin.join("gke-gcloud-auth-plugin"));
+        assert_eq!(
+            after_install(&cli).unwrap_err(),
+            format!(
+                "gke-gcloud-auth-plugin is in {shown}, which is not on PATH. Add that folder to \
+                 PATH. If you just installed it, restart SkoposIDE."
+            )
+        );
+        executable(&on_path.join("gke-gcloud-auth-plugin"));
+        assert_eq!(after_install(&cli), Ok(()));
+    }
+
+    /// gcloud's `UpdaterDisabledError` texts (facts §11, read from source
+    /// `core/updater/update_manager.py:615-690`), as the run's last stderr lines carry them.
+    #[test]
+    fn a_package_managed_gcloud_is_told_apart() {
+        for managed in [
+            "ERROR: (gcloud.components.install)\nYou cannot perform this action because the Google Cloud CLI component manager\nis disabled for this installation. You can run the following command\nto achieve the same result for this installation:\nsudo apt-get install google-cloud-cli-gke-gcloud-auth-plugin",
+            "ERROR: (gcloud.components.install) You cannot perform this action because this Google Cloud CLI installation is managed by an external package manager.\nPlease consider using a separate installation of the Google Cloud CLI created through the default mechanism described at: https://cloud.google.com/sdk/",
+            "ERROR: (gcloud.components.install)\nThe gke-gcloud-auth-plugin component(s) is unavailable through the packaging system\nyou are currently using.",
+        ] {
+            assert!(package_managed(managed), "{managed}");
+        }
+        // Windows, bundled Python, no prompt (update_manager.py:1841-1869), and an SDK folder
+        // the person cannot write (core/exceptions.py:79-104): not a package.
+        for other in [
+            "ERROR: Cannot use bundled Python installation to update Google Cloud CLI in\nnon-interactive mode. Please run again in interactive mode.",
+            "ERROR: (gcloud.components.install) You cannot perform this action because you do not have permission to modify the Google Cloud SDK installation directory [/opt/google-cloud-sdk].\nRe-run the command with sudo: sudo /opt/google-cloud-sdk/bin/gcloud ...",
+            "ERROR: (gcloud.components.install) Failed to fetch component listing from server.",
+            "",
+        ] {
+            assert!(!package_managed(other), "{other}");
+        }
     }
     use serde_json::json;
 

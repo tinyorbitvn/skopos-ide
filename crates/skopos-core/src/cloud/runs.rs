@@ -1,6 +1,7 @@
-//! Sign-in runs (spec §5.2): `aws sso login` for the wizard, and a cluster's Sign in again.
-//! One run per window at a time. Output streams to the window line by line, and a web page
-//! the CLI names becomes a `Prompt`. Nothing here is logged or written to disk.
+//! Sign-in and install runs (spec §5.2, plan deviation 44): `aws sso login`, `az login` and
+//! `gcloud auth login` for the wizard, a cluster's Sign in again, and the GKE plugin's install.
+//! One run per window at a time, whatever its kind. Output streams to the window line by line,
+//! and a web page the CLI names becomes a `Prompt`. Nothing here is logged or written to disk.
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
@@ -27,8 +28,32 @@ const TAIL_BYTES: usize = 16 * 1024;
 /// The stderr lines a failure message quotes.
 const ERROR_LINES: usize = 5;
 
+/// What a run is for, which its messages name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RunKind {
+    SignIn,
+    Install,
+}
+
+impl RunKind {
+    fn running(self) -> &'static str {
+        match self {
+            RunKind::SignIn => "A sign-in is already running in this window.",
+            RunKind::Install => "An install is already running in this window.",
+        }
+    }
+
+    fn cancelled(self) -> &'static str {
+        match self {
+            RunKind::SignIn => "The sign-in was cancelled.",
+            RunKind::Install => "The install was cancelled.",
+        }
+    }
+}
+
 struct Entry {
     owner: String,
+    kind: RunKind,
     stop: CancellationToken,
 }
 
@@ -43,13 +68,14 @@ impl CloudRuns {
         self.runs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn start(&self, owner: &str) -> CoreResult<(String, CancellationToken)> {
+    pub(crate) fn start(
+        &self,
+        owner: &str,
+        kind: RunKind,
+    ) -> CoreResult<(String, CancellationToken)> {
         let mut runs = self.lock();
-        if runs.values().any(|entry| entry.owner == owner) {
-            return Err(IpcError::new(
-                ErrorCode::Conflict,
-                "A sign-in is already running in this window.",
-            ));
+        if let Some(running) = runs.values().find(|entry| entry.owner == owner) {
+            return Err(IpcError::new(ErrorCode::Conflict, running.kind.running()));
         }
         let id = format!(
             "cloud-run-{}",
@@ -60,6 +86,7 @@ impl CloudRuns {
             id.clone(),
             Entry {
                 owner: owner.to_owned(),
+                kind,
                 stop: stop.clone(),
             },
         );
@@ -88,13 +115,14 @@ impl CloudRuns {
     }
 }
 
-/// What a sign-in runs.
-pub(crate) struct SignInCommand {
+/// What a run runs.
+pub(crate) struct RunCommand {
     pub(crate) program: PathBuf,
     pub(crate) args: Vec<OsString>,
     pub(crate) env: Vec<(OsString, OsString)>,
     /// How messages name it, such as `aws sso login`.
     pub(crate) tool: String,
+    pub(crate) kind: RunKind,
 }
 
 #[derive(Default)]
@@ -135,17 +163,19 @@ impl Seen {
     }
 }
 
-/// Runs `command` to its end, sending its lines and prompts, and returns its `Finished`.
+/// Runs `command` to its end, sending its lines and prompts, and returns its `Finished` and
+/// whether the CLI itself exited with a failure (not a cancel, a timeout or a failed start).
 pub(crate) async fn drive(
-    command: SignInCommand,
+    command: RunCommand,
     stop: CancellationToken,
     events: &mpsc::Sender<CloudRunEvent>,
-) -> CloudRunEvent {
-    let SignInCommand {
+) -> (CloudRunEvent, bool) {
+    let RunCommand {
         program,
         args,
         env,
         tool,
+        kind,
     } = command;
     let mut spec = ProcessSpec::new(program, args, SIGN_IN_TIMEOUT);
     spec.env = env;
@@ -175,15 +205,48 @@ pub(crate) async fn drive(
         message: Some(message),
     };
     match result {
-        Ok(output) if output.success() => CloudRunEvent::Finished {
-            ok: true,
-            message: None,
-        },
-        Ok(output) => failed(seen.failure(&tool, output.code)),
-        Err(RunError::Cancelled) => failed("The sign-in was cancelled.".to_owned()),
-        Err(RunError::TimedOut { .. }) => {
-            failed(format!("{tool} did not finish within 10 minutes."))
-        }
-        Err(error) => failed(IpcError::from(error).message),
+        Ok(output) if output.success() => (
+            CloudRunEvent::Finished {
+                ok: true,
+                message: None,
+            },
+            false,
+        ),
+        Ok(output) => (failed(seen.failure(&tool, output.code)), true),
+        Err(RunError::Cancelled) => (failed(kind.cancelled().to_owned()), false),
+        Err(RunError::TimedOut { .. }) => (
+            failed(format!("{tool} did not finish within 10 minutes.")),
+            false,
+        ),
+        Err(error) => (failed(IpcError::from(error).message), false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_run_per_window_names_the_running_kind() {
+        let runs = CloudRuns::default();
+        let (install, _stop) = runs.start("main", RunKind::Install).unwrap();
+        let busy = runs.start("main", RunKind::SignIn).unwrap_err();
+        assert_eq!(busy.code, ErrorCode::Conflict);
+        assert_eq!(
+            busy.message,
+            "An install is already running in this window."
+        );
+        // Another window runs its own.
+        let (sign_in, _stop) = runs.start("second", RunKind::SignIn).unwrap();
+        assert_eq!(
+            runs.start("second", RunKind::Install).unwrap_err().message,
+            "A sign-in is already running in this window."
+        );
+        runs.finish(&install);
+        assert!(runs.start("main", RunKind::SignIn).is_ok());
+        runs.cancel(&sign_in);
+        assert!(runs.start("second", RunKind::Install).is_ok());
+        assert_eq!(RunKind::Install.cancelled(), "The install was cancelled.");
+        assert_eq!(RunKind::SignIn.cancelled(), "The sign-in was cancelled.");
     }
 }

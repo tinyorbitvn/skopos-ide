@@ -17,7 +17,7 @@ use super::azure;
 use super::cli::{capture, succeeded, Cli, QUICK_TIMEOUT};
 use super::gcp;
 use super::import::{self, Staged};
-use super::runs::{self, SignInCommand};
+use super::runs::{self, RunCommand, RunKind};
 use super::CloudRunEvent;
 use super::{
     validate, AwsAccount, AwsConfigView, AwsProfile, AwsProfileSave, AwsSsoSession,
@@ -44,6 +44,8 @@ pub(crate) enum AfterRun {
     Check(SignInTarget),
     /// Sign in again: reconnect the cluster and every cluster waiting on the same sign-in.
     Reconnect { cluster: ClusterId, key: String },
+    /// An install: the plugin must now be on the search path (plan deviation 44).
+    Install,
 }
 
 /// The CLIs one prepare batch runs (plan deviation 30).
@@ -408,21 +410,40 @@ impl AppCore {
         self.cloud_run_spawn(&owner, command, events, AfterRun::Check(target))
     }
 
+    /// Installs a missing tool in window `owner` (spec §5.1): only the GKE plugin, with
+    /// gcloud's component manager (plan deviation 44). One run per window, sign-ins included.
+    pub async fn cloud_install_plugin(
+        &self,
+        tool: CloudTool,
+        owner: String,
+        events: mpsc::Sender<CloudRunEvent>,
+    ) -> CoreResult<String> {
+        if tool != CloudTool::GkeGcloudAuthPlugin {
+            return Err(IpcError::new(
+                ErrorCode::InvalidInput,
+                "Only gke-gcloud-auth-plugin can be installed from the app.",
+            ));
+        }
+        let command = gcp::install_command(&self.cloud().cli)?;
+        self.cloud_run_spawn(&owner, command, events, AfterRun::Install)
+    }
+
     /// `aws sso login` for a session or profile the AWS config file has.
     async fn aws_sign_in_command(
         &self,
         target: &SignInTarget,
         flag: &str,
         name: &str,
-    ) -> CoreResult<SignInCommand> {
+    ) -> CoreResult<RunCommand> {
         let view = self.cloud_aws_config().await?;
         aws::session_key(&view, target)?;
         let cli = &self.cloud().cli;
-        Ok(SignInCommand {
+        Ok(RunCommand {
             program: cli.require(CloudTool::Aws)?,
             args: os_args(&["sso", "login", flag, name]),
             env: cli.aws_env(),
             tool: "aws sso login".to_owned(),
+            kind: RunKind::SignIn,
         })
     }
 
@@ -492,11 +513,12 @@ impl AppCore {
             );
             gcp::require_configuration(cli, listing, &configuration).await?;
         }
-        let command = SignInCommand {
+        let command = RunCommand {
             program: cli.require(found.tool)?,
             args: found.args.iter().map(OsString::from).collect(),
             env,
             tool: found.display.clone(),
+            kind: RunKind::SignIn,
         };
         self.cloud_run_spawn(
             &owner,
@@ -545,15 +567,23 @@ impl AppCore {
     pub(crate) fn cloud_run_spawn(
         &self,
         owner: &str,
-        command: SignInCommand,
+        command: RunCommand,
         events: mpsc::Sender<CloudRunEvent>,
         after: AfterRun,
     ) -> CoreResult<String> {
-        let (id, stop) = self.cloud().runs.start(owner)?;
+        let (id, stop) = self.cloud().runs.start(owner, command.kind)?;
         let core = self.clone();
         let run_id = id.clone();
         tokio::spawn(async move {
-            let mut finished = runs::drive(command, stop, &events).await;
+            let (mut finished, cli_failed) = runs::drive(command, stop, &events).await;
+            if cli_failed && matches!(after, AfterRun::Install) {
+                let packaged = matches!(
+                    &finished,
+                    CloudRunEvent::Finished { message: Some(message), .. }
+                        if gcp::package_managed(message)
+                );
+                let _ = events.send(CloudRunEvent::InstallFailed { packaged }).await;
+            }
             if matches!(finished, CloudRunEvent::Finished { ok: true, .. }) {
                 finished = core.cloud_after_run(after).await;
             }
@@ -583,6 +613,16 @@ impl AppCore {
                     },
                 }
             }
+            AfterRun::Install => match gcp::after_install(&self.cloud().cli) {
+                Ok(()) => CloudRunEvent::Finished {
+                    ok: true,
+                    message: None,
+                },
+                Err(message) => CloudRunEvent::Finished {
+                    ok: false,
+                    message: Some(message),
+                },
+            },
             AfterRun::Reconnect { cluster, key } => {
                 let mut targets = vec![cluster.clone()];
                 for entry in self.catalog_list() {

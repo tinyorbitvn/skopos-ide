@@ -2,6 +2,6 @@
 import type { SignInPrompt } from "./SignInPrompt";
 
 /**
- * One event of a sign-in run, sent to the window that started it.
+ * One event of a sign-in or install run, sent to the window that started it.
  */
-export type CloudRunEvent = { "type": "line", text: string, } | { "type": "prompt", prompt: SignInPrompt, } | { "type": "finished", ok: boolean, message: string | null, };
+export type CloudRunEvent = { "type": "line", text: string, } | { "type": "prompt", prompt: SignInPrompt, } | { "type": "finished", ok: boolean, message: string | null, } | { "type": "installFailed", packaged: boolean, };

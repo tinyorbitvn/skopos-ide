@@ -262,7 +262,7 @@ pub struct GcpProject {
     pub name: String,
 }
 
-/// One event of a sign-in run, sent to the window that started it.
+/// One event of a sign-in or install run, sent to the window that started it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[serde(tag = "type", rename_all = "camelCase")]
 #[ts(export)]
@@ -278,6 +278,13 @@ pub enum CloudRunEvent {
     Finished {
         ok: bool,
         message: Option<String>,
+    },
+    /// Sent just before `Finished` when gcloud itself failed an install (plan deviation 44):
+    /// the window shows the package commands when `packaged` (a package manager owns gcloud),
+    /// else the command to run in a terminal. Never sent after a cancel, a timeout or the
+    /// after-install `PATH` check.
+    InstallFailed {
+        packaged: bool,
     },
 }
 

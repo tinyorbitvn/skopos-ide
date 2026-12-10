@@ -938,3 +938,204 @@ async fn sign_in_again_refuses_a_configuration_that_is_gone() {
     );
     assert!(fake.calls_to("gcloud", &["auth", "login"]).is_empty());
 }
+const INSTALL: [&str; 4] = ["components", "install", "gke-gcloud-auth-plugin", "--quiet"];
+
+#[tokio::test]
+async fn the_install_runs_gcloud_components_install_and_finds_the_plugin() {
+    let root = tempfile::tempdir().unwrap();
+    // The plugin is already beside gcloud: the run ends well and the check finds it.
+    let fake = FakeCloud::new(&["gcloud", "gke-gcloud-auth-plugin"]);
+    let core = start_core(&root, &fake).await;
+    fake.script(json!([
+        { "tool": "gcloud", "args": INSTALL,
+          "stderr": "Your current Google Cloud CLI version is: 589.0.0\nInstalling components from version: 589.0.0\n" }
+    ]));
+    let (tx, mut rx) = mpsc::channel(64);
+    core.cloud_install_plugin(CloudTool::GkeGcloudAuthPlugin, "main".into(), tx)
+        .await
+        .unwrap();
+    let events = until_finished(&mut rx).await;
+    assert_eq!(
+        events.last(),
+        Some(&CloudRunEvent::Finished {
+            ok: true,
+            message: None
+        })
+    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        CloudRunEvent::Line { text } if text == "Installing components from version: 589.0.0"
+    )));
+    let install = &fake.calls_to("gcloud", &["components", "install"])[0];
+    assert_eq!(install["args"], json!(INSTALL));
+    assert_eq!(install["env"]["CLOUDSDK_CORE_DISABLE_PROMPTS"], "1");
+    assert_eq!(install["env"]["CLOUDSDK_CONFIG"], gcloud_dir(&root));
+
+    // Nothing else can be installed from the app.
+    let (tx, _rx) = mpsc::channel(64);
+    let error = core
+        .cloud_install_plugin(CloudTool::Kubelogin, "main".into(), tx)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert_eq!(
+        error.message,
+        "Only gke-gcloud-auth-plugin can be installed from the app."
+    );
+}
+
+#[tokio::test]
+async fn an_install_that_leaves_no_plugin_on_path_says_so() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["gcloud"]);
+    let core = start_core(&root, &fake).await;
+    fake.script(json!([{ "tool": "gcloud", "args": INSTALL, "stdout": "done\n" }]));
+    let (tx, mut rx) = mpsc::channel(64);
+    core.cloud_install_plugin(CloudTool::GkeGcloudAuthPlugin, "main".into(), tx)
+        .await
+        .unwrap();
+    let events = until_finished(&mut rx).await;
+    // gcloud is a link to the fake in the build folder, which holds no plugin.
+    let build = std::path::Path::new(cloud_support::FAKE_CLOUD)
+        .parent()
+        .unwrap();
+    assert!(
+        !build.join("gke-gcloud-auth-plugin").exists(),
+        "the build folder must hold no plugin"
+    );
+    match events.last() {
+        Some(CloudRunEvent::Finished {
+            ok: false,
+            message: Some(message),
+        }) => {
+            assert!(
+                message.starts_with(
+                    "gcloud components install finished, but gke-gcloud-auth-plugin is not on \
+                     PATH or in "
+                ),
+                "{message}"
+            );
+            assert!(message.ends_with("If you just installed it, restart SkoposIDE."));
+        }
+        other => panic!("unexpected end: {other:?}"),
+    }
+    // gcloud succeeded, so no help line follows the PATH message (plan deviation 44).
+    assert!(!events
+        .iter()
+        .any(|event| matches!(event, CloudRunEvent::InstallFailed { .. })));
+}
+
+#[tokio::test]
+async fn a_disabled_component_manager_passes_its_message_on() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["gcloud"]);
+    let core = start_core(&root, &fake).await;
+    // update_manager.py's message for an apt install (facts §11).
+    fake.script(json!([
+        { "tool": "gcloud", "args": INSTALL, "exit": 1,
+          "stderr": "ERROR: (gcloud.components.install) \nYou cannot perform this action because the Google Cloud CLI component manager \nis disabled for this installation. You can run the following command \nto achieve the same result for this installation: \n\nsudo apt-get install google-cloud-cli-gke-gcloud-auth-plugin\n\n" }
+    ]));
+    let (tx, mut rx) = mpsc::channel(64);
+    core.cloud_install_plugin(CloudTool::GkeGcloudAuthPlugin, "main".into(), tx)
+        .await
+        .unwrap();
+    let events = until_finished(&mut rx).await;
+    match events.last() {
+        Some(CloudRunEvent::Finished {
+            ok: false,
+            message: Some(message),
+        }) => assert!(
+            message.contains("sudo apt-get install google-cloud-cli-gke-gcloud-auth-plugin"),
+            "{message}"
+        ),
+        other => panic!("unexpected end: {other:?}"),
+    }
+    // The window shows the package commands (plan deviation 44).
+    assert_eq!(
+        events[events.len() - 2],
+        CloudRunEvent::InstallFailed { packaged: true }
+    );
+}
+
+#[tokio::test]
+async fn a_bundled_python_refusal_passes_its_message_on() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["gcloud"]);
+    let core = start_core(&root, &fake).await;
+    // Windows, bundled Python, no prompt: RestartIfUsingBundledPython
+    // (update_manager.py:1841-1869, read from source) logs this and exits 1.
+    fake.script(json!([
+        { "tool": "gcloud", "args": INSTALL, "exit": 1,
+          "stderr": "ERROR: Cannot use bundled Python installation to update Google Cloud CLI in\nnon-interactive mode. Please run again in interactive mode.\n\n\n\nIf you really want to run in non-interactive mode, please run the\nfollowing command before re-running this one:\n\n\n\n  FOR /F \"delims=\" %i in ( '\"\"C:\\sdk\\bin\\gcloud.cmd\"\" components copy-bundled-python'\n  ) DO (\n    SET CLOUDSDK_PYTHON=%i\n  )\n\n(Substitute `%%i` for `%i` if in a .bat script.)\n" }
+    ]));
+    let (tx, mut rx) = mpsc::channel(64);
+    core.cloud_install_plugin(CloudTool::GkeGcloudAuthPlugin, "main".into(), tx)
+        .await
+        .unwrap();
+    let events = until_finished(&mut rx).await;
+    match events.last() {
+        Some(CloudRunEvent::Finished {
+            ok: false,
+            message: Some(message),
+        }) => assert!(
+            message.contains("components copy-bundled-python"),
+            "{message}"
+        ),
+        other => panic!("unexpected end: {other:?}"),
+    }
+    // Not a package manager's gcloud: the window offers the terminal command instead.
+    assert_eq!(
+        events[events.len() - 2],
+        CloudRunEvent::InstallFailed { packaged: false }
+    );
+}
+
+#[tokio::test]
+async fn an_install_blocks_a_sign_in_and_can_be_cancelled() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = FakeCloud::new(&["gcloud"]);
+    let core = start_core(&root, &fake).await;
+    fake.script(json!([
+        configurations_rule(),
+        { "tool": "gcloud", "args": INSTALL, "sleepMs": 10000, "stdout": "done\n" }
+    ]));
+    let (tx, mut rx) = mpsc::channel(64);
+    let run_id = core
+        .cloud_install_plugin(CloudTool::GkeGcloudAuthPlugin, "main".into(), tx)
+        .await
+        .unwrap();
+    let (tx, _rx) = mpsc::channel(64);
+    let busy = core
+        .cloud_sign_in(work(), "main".into(), tx)
+        .await
+        .unwrap_err();
+    assert_eq!(busy.code, ErrorCode::Conflict);
+    assert_eq!(
+        busy.message,
+        "An install is already running in this window."
+    );
+    let (tx, _rx) = mpsc::channel(64);
+    let again = core
+        .cloud_install_plugin(CloudTool::GkeGcloudAuthPlugin, "main".into(), tx)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        again.message,
+        "An install is already running in this window."
+    );
+
+    core.cloud_run_cancel(&run_id);
+    let events = until_finished(&mut rx).await;
+    assert_eq!(
+        events.last(),
+        Some(&CloudRunEvent::Finished {
+            ok: false,
+            message: Some("The install was cancelled.".into())
+        })
+    );
+    // A cancel is not gcloud failing: no help line (plan deviation 44).
+    assert!(!events
+        .iter()
+        .any(|event| matches!(event, CloudRunEvent::InstallFailed { .. })));
+    assert!(fake.calls_to("gcloud", &["auth", "login"]).is_empty());
+}

@@ -13,6 +13,11 @@ export interface CloudRunView {
   prompt: SignInPrompt | null;
   /** How the last run ended; null until one ends. */
   result: { ok: boolean; message: string | null } | null;
+  /**
+   * What the install panel offers after gcloud itself failed (plan deviation 44): the package
+   * commands, the command for a terminal, or nothing (a cancel, a `PATH` message, a sign-in).
+   */
+  installHelp: "packages" | "terminal" | null;
 }
 
 const IDLE: CloudRunView = {
@@ -20,6 +25,7 @@ const IDLE: CloudRunView = {
   lines: [],
   prompt: null,
   result: null,
+  installHelp: null,
 };
 
 type Begin = (onEvent: (event: CloudRunEvent) => void) => Promise<string>;
@@ -73,6 +79,11 @@ export function useCloudRun(
         }));
       } else if (event.type === "prompt") {
         setView((v) => ({ ...v, prompt: event.prompt }));
+      } else if (event.type === "installFailed") {
+        setView((v) => ({
+          ...v,
+          installHelp: event.packaged ? "packages" : "terminal",
+        }));
       } else {
         ended = true;
         runId.current = null;
