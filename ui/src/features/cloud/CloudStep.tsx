@@ -6,10 +6,11 @@ import type { CloudProvider } from "../../ipc/generated/CloudProvider";
 import type { CloudToolStatus } from "../../ipc/generated/CloudToolStatus";
 import { useCloudWizard } from "../../stores/cloudWizard";
 import styles from "./CloudWizardDialog.module.css";
+import { PluginInstall } from "./PluginInstall";
 import { useLoad } from "./useLoad";
 import { WizardFooter } from "./WizardFooter";
 
-/** AWS and Azure; Google Cloud comes in its phase. */
+/** The clouds the wizard adds clusters from (cloud wizard spec §8.3). */
 const PROVIDERS: {
   value: CloudProvider;
   label: string;
@@ -24,6 +25,11 @@ const PROVIDERS: {
     value: "azure",
     label: "Azure",
     description: "The Azure CLI's sign-in and AKS clusters",
+  },
+  {
+    value: "gcp",
+    label: "Google Cloud",
+    description: "gcloud configurations and GKE clusters",
   },
 ];
 
@@ -49,6 +55,14 @@ export function CloudStep(props: { onCancel(): void }) {
     provider,
   );
   const ready = tools.state === "ready" && tools.value.every(toolReady);
+  const runId = useCloudWizard((s) => s.runId);
+  // The install needs gcloud itself (plan deviation 44).
+  const installable =
+    tools.state === "ready" &&
+    tools.value.some((t) => t.tool === "gcloud" && toolReady(t)) &&
+    tools.value.some(
+      (t) => t.tool === "gkeGcloudAuthPlugin" && t.path === null,
+    );
 
   return (
     <>
@@ -98,9 +112,12 @@ export function CloudStep(props: { onCancel(): void }) {
                 </li>
               ))}
             </ul>
+            {installable ? <PluginInstall onInstalled={reload} /> : null}
             <div>
+              {/* A check would unmount a running install, which cancels it. */}
               <Button
                 size="sm"
+                disabled={runId !== null}
                 onClick={reload}
                 data-testid="cloud-tools-recheck"
               >

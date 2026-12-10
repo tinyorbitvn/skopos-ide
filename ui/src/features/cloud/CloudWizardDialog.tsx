@@ -14,8 +14,8 @@ import { ReviewStep } from "./ReviewStep";
 import { SignInStep } from "./SignInStep";
 
 /**
- * Adds clusters from a cloud account (cloud wizard spec §8.3). Closing it while a sign-in runs
- * asks first and cancels the run. Closing or going back from Review discards what core staged.
+ * Adds clusters from a cloud account (cloud wizard spec §8.3). Closing it while a sign-in or an
+ * install runs asks first and cancels the run. Closing or going back from Review discards what core staged.
  */
 export function CloudWizardDialog() {
   const open = useCloudWizard((s) => s.open);
@@ -72,8 +72,12 @@ export function CloudWizardDialog() {
       </Dialog>
       <ConfirmDialog
         open={confirmStop}
-        title="Stop the sign-in?"
-        body="The sign-in that is running stops, and the wizard closes."
+        title={step === 1 ? "Stop the install?" : "Stop the sign-in?"}
+        body={
+          step === 1
+            ? "The install that is running stops, and the wizard closes."
+            : "The sign-in that is running stops, and the wizard closes."
+        }
         confirmLabel="Stop and close"
         testId="cloud-stop-confirm"
         onConfirm={finish}

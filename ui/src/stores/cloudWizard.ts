@@ -3,6 +3,7 @@ import type { AwsProfile } from "../ipc/generated/AwsProfile";
 import type { AwsSsoSession } from "../ipc/generated/AwsSsoSession";
 import type { CloudCluster } from "../ipc/generated/CloudCluster";
 import type { CloudProvider } from "../ipc/generated/CloudProvider";
+import type { GcpConfiguration } from "../ipc/generated/GcpConfiguration";
 import type { SignInTarget } from "../ipc/generated/SignInTarget";
 
 /** The wizard's steps, from 1 (cloud wizard spec §8.3). */
@@ -30,9 +31,14 @@ interface CloudWizardState {
   choice: WizardChoice | null;
   /** The profile the Clusters step lists with: the chosen one, or the one it saved. */
   profile: AwsProfile | null;
+  /**
+   * The gcloud configuration the Profile step chose (Google Cloud), as listed then. The Clusters
+   * step ticks its project first.
+   */
+  gcpConfiguration: GcpConfiguration | null;
   /** The clusters ticked in the Clusters step, for the Review step. */
   selected: CloudCluster[];
-  /** The sign-in that is running, which closing the wizard cancels. */
+  /** The sign-in or install that is running, which closing the wizard cancels. */
   runId: string | null;
   openWizard(): void;
   close(): void;
@@ -40,6 +46,7 @@ interface CloudWizardState {
   setProvider(provider: CloudProvider): void;
   choose(choice: WizardChoice): void;
   setProfile(profile: AwsProfile): void;
+  setGcpConfiguration(configuration: GcpConfiguration): void;
   setSelected(clusters: CloudCluster[]): void;
   setRunId(runId: string | null): void;
   setFailed(failed: boolean): void;
@@ -52,6 +59,7 @@ const INITIAL = {
   provider: "aws" as CloudProvider,
   choice: null,
   profile: null,
+  gcpConfiguration: null as GcpConfiguration | null,
   selected: [] as CloudCluster[],
   runId: null,
 };
@@ -70,7 +78,14 @@ export const useCloudWizard = create<CloudWizardState>((set, get) => ({
   setProvider(provider) {
     if (provider === get().provider) return;
     // What one cloud chose means nothing to another.
-    set({ provider, choice: null, profile: null, selected: [], failed: false });
+    set({
+      provider,
+      choice: null,
+      profile: null,
+      gcpConfiguration: null,
+      selected: [],
+      failed: false,
+    });
   },
   choose(choice) {
     set({
@@ -81,6 +96,9 @@ export const useCloudWizard = create<CloudWizardState>((set, get) => ({
   },
   setProfile(profile) {
     set({ profile, selected: [] });
+  },
+  setGcpConfiguration(gcpConfiguration) {
+    set({ gcpConfiguration, selected: [] });
   },
   setSelected(selected) {
     set({ selected });
