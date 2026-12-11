@@ -9,7 +9,7 @@ use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgr
 use axum::extract::{RawQuery, State};
 use axum::http::{header, HeaderMap};
 use axum::response::{IntoResponse, Response};
-use futures::{SinkExt, StreamExt};
+use futures::{Sink, SinkExt, StreamExt};
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
 
@@ -82,6 +82,23 @@ async fn wait_for_close(close: &mut watch::Receiver<Option<u16>>) -> u16 {
     }
 }
 
+/// How long one write to the socket may take: as long as the two unanswered pings that close a
+/// socket. A peer that stops reading would otherwise stall the loop, its pings and its close.
+fn write_limit(heartbeat: Duration) -> Duration {
+    heartbeat.saturating_mul(2)
+}
+
+/// Sends one message; false when it failed or did not finish within `limit`.
+async fn send_within<S>(sink: &mut S, message: Message, limit: Duration) -> bool
+where
+    S: Sink<Message> + Unpin,
+{
+    matches!(
+        tokio::time::timeout(limit, sink.send(message)).await,
+        Ok(Ok(()))
+    )
+}
+
 async fn run_socket(
     socket: WebSocket,
     mut lease: TabLease,
@@ -92,6 +109,7 @@ async fn run_socket(
     let mut ticker = tokio::time::interval(heartbeat);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut unanswered_pings: u32 = 0;
+    let limit = write_limit(heartbeat);
     let ending = {
         let (outbound, close) = lease.parts();
         loop {
@@ -103,8 +121,8 @@ async fn run_socket(
                     let Ok(beat) = frames::heartbeat_frame(clock.now().timestamp_millis()) else {
                         continue;
                     };
-                    if sink.send(Message::text(beat)).await.is_err()
-                        || sink.send(Message::Ping(Bytes::new())).await.is_err()
+                    if !send_within(&mut sink, Message::text(beat), limit).await
+                        || !send_within(&mut sink, Message::Ping(Bytes::new()), limit).await
                     {
                         break Ending::Quiet;
                     }
@@ -116,7 +134,7 @@ async fn run_socket(
                         Some(Outbound::Binary(bytes)) => Message::binary(bytes),
                         None => break Ending::Close(CLOSE_REPLACED),
                     };
-                    if sink.send(message).await.is_err() {
+                    if !send_within(&mut sink, message, limit).await {
                         break Ending::Quiet;
                     }
                 }
@@ -129,13 +147,15 @@ async fn run_socket(
             }
         }
     };
+    // Before the close frame and the hook: a stream command from now on gets 409 (contracts 2.5).
+    lease.mark_closing();
     if let Ending::Close(code) = ending {
         let frame = CloseFrame {
             code,
             reason: Utf8Bytes::from_static(""),
         };
-        let _ = sink.send(Message::Close(Some(frame))).await;
+        let _ = send_within(&mut sink, Message::Close(Some(frame)), limit).await;
     }
-    let _ = sink.close().await;
+    let _ = tokio::time::timeout(limit, sink.close()).await;
     lease.finish().await;
 }
