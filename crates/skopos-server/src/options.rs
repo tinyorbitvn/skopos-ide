@@ -7,6 +7,7 @@ use crate::audit::{AuditSink, StdoutSink};
 use crate::clock::{Clock, SystemClock};
 use crate::sessions::memory::MemorySessionStore;
 use crate::sessions::SessionStore;
+use crate::transport::tabs::TabCloseHook;
 
 /// Intervals and timeouts. The defaults are the contract's; tests shorten them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +50,8 @@ pub struct ServerOptions {
     pub replica: Option<String>,
     /// `POD_NAMESPACE`; wave 2 keeps its records there.
     pub namespace: Option<String>,
+    /// Runs when a tab's socket closes; wave 2 stops what the tab owned there.
+    pub tab_close_hook: Option<TabCloseHook>,
 }
 
 impl ServerOptions {
@@ -61,6 +64,7 @@ impl ServerOptions {
             version: env!("CARGO_PKG_VERSION").to_string(),
             replica: None,
             namespace: None,
+            tab_close_hook: None,
         }
     }
 }

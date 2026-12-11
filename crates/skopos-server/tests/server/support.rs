@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
+use futures::{SinkExt, StreamExt};
 use skopos_server::audit::MemorySink;
 use skopos_server::clock::ManualClock;
 use skopos_server::config;
@@ -12,6 +13,10 @@ use skopos_server::secret::SecretString;
 use skopos_server::server::{self, RunningServer};
 use skopos_server::sessions::memory::MemorySessionStore;
 use skopos_server::sessions::NewSession;
+use skopos_server::transport::tabs::TabCloseHook;
+use tokio_tungstenite::tungstenite;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
 
 pub const PUBLIC_URL: &str = "https://skopos.test";
 pub const COOKIE_KEY_HEX: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
@@ -50,6 +55,7 @@ pub struct Setup {
     pub sessions_per_user: u32,
     pub version: String,
     pub timings: Timings,
+    pub tab_close_hook: Option<TabCloseHook>,
 }
 
 impl Setup {
@@ -70,6 +76,7 @@ impl Setup {
                 hook_timeout: Duration::from_secs(2),
                 ..Timings::default()
             },
+            tab_close_hook: None,
         }
     }
 }
@@ -172,6 +179,7 @@ impl TestServer {
         options.session_store = store.clone();
         options.timings = setup.timings;
         options.version = setup.version;
+        options.tab_close_hook = setup.tab_close_hook;
         let server = server::start(loaded, options)
             .await
             .expect("the server starts");
@@ -238,5 +246,92 @@ impl TestServer {
             .await
             .expect("request");
         Answer::read(response).await
+    }
+}
+
+pub type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+impl TestServer {
+    /// Opens `/ws` for `tab`; `Err(status)` when the server refused before the upgrade.
+    pub async fn open_socket(
+        &self,
+        cookie: Option<&str>,
+        origin: Option<&str>,
+        tab: &str,
+    ) -> Result<Socket, u16> {
+        let url = format!("{}/ws?tab={tab}", self.base.replacen("http://", "ws://", 1));
+        let mut request = url.into_client_request().expect("request");
+        if let Some(cookie) = cookie {
+            request
+                .headers_mut()
+                .insert("cookie", HeaderValue::from_str(cookie).expect("cookie"));
+        }
+        if let Some(origin) = origin {
+            request
+                .headers_mut()
+                .insert("origin", HeaderValue::from_str(origin).expect("origin"));
+        }
+        match tokio_tungstenite::connect_async(request).await {
+            Ok((socket, _)) => Ok(socket),
+            Err(tungstenite::Error::Http(response)) => Err(response.status().as_u16()),
+            Err(error) => panic!("the socket failed: {error}"),
+        }
+    }
+
+    /// Opens a socket and reads the first heartbeat and ping, answering the ping, so later reads
+    /// see only what a test sends.
+    pub async fn connect(&self, cookie: &str, tab: &str) -> Socket {
+        let mut socket = self
+            .open_socket(Some(cookie), Some(PUBLIC_URL), tab)
+            .await
+            .expect("the socket opens");
+        let heartbeat = next_message(&mut socket).await;
+        assert!(heartbeat.is_text(), "the first frame is the heartbeat");
+        let ping = tokio::time::timeout(Duration::from_secs(5), socket.next())
+            .await
+            .expect("a ping within 5 s")
+            .expect("the socket is open")
+            .expect("a frame");
+        assert!(ping.is_ping(), "a ping follows the heartbeat");
+        socket.flush().await.expect("the pong is sent");
+        socket
+    }
+}
+
+/// The next text, binary or close message, skipping pings and pongs; fails after 5 s.
+pub async fn next_message(socket: &mut Socket) -> tungstenite::Message {
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(5), socket.next())
+            .await
+            .expect("a message within 5 s")
+            .expect("the socket is open")
+            .expect("a frame");
+        if !(message.is_ping() || message.is_pong()) {
+            return message;
+        }
+    }
+}
+
+/// The close code the server sent.
+pub async fn close_code(socket: &mut Socket) -> u16 {
+    loop {
+        match next_message(socket).await {
+            tungstenite::Message::Close(Some(frame)) => return u16::from(frame.code),
+            tungstenite::Message::Close(None) => return 1005,
+            _ => {}
+        }
+    }
+}
+
+/// Waits up to 5 s for `condition`.
+pub async fn wait_until(mut condition: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !condition() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the condition did not hold within 5 s"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }

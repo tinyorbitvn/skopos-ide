@@ -14,6 +14,7 @@ use crate::oidc::provider::ProviderSlot;
 use crate::options::{ServerOptions, Timings};
 use crate::secret::SecretString;
 use crate::sessions::{SessionLimits, Sessions};
+use crate::transport::tabs::TabRegistry;
 
 #[derive(Clone)]
 pub struct AppState(Arc<ServerInner>);
@@ -27,6 +28,7 @@ pub struct ServerInner {
     pub clock: Arc<dyn Clock>,
     pub audit: Audit,
     pub sessions: Arc<Sessions>,
+    pub tabs: TabRegistry,
     pub http: OidcHttp,
     pub provider: ProviderSlot,
     pub timings: Timings,
@@ -66,6 +68,7 @@ impl AppState {
             audit.clone(),
             limits,
         ));
+        let tabs = TabRegistry::new(options.tab_close_hook, options.timings.hook_timeout);
         let http = OidcHttp::new(options.timings.provider_timeout)?;
         Ok(Self(Arc::new(ServerInner {
             cookie_key: Key::derive_from(&secrets.cookie_key),
@@ -75,6 +78,7 @@ impl AppState {
             clock: options.clock,
             audit,
             sessions,
+            tabs,
             http,
             provider: ProviderSlot::new(),
             timings: options.timings,

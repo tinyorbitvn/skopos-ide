@@ -13,6 +13,7 @@ use crate::oidc::http::OidcHttpError;
 use crate::options::ServerOptions;
 use crate::routes;
 use crate::state::AppState;
+use crate::transport::tabs::CLOSE_GOING_AWAY;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServerError {
@@ -80,6 +81,7 @@ impl RunningServer {
 
     /// Stops the background tasks and the listener, and waits up to 5 s for open requests.
     pub async fn shutdown(mut self) -> std::io::Result<()> {
+        self.state.tabs.close_all(CLOSE_GOING_AWAY);
         self.stop_background();
         if let Some(shutdown) = self.shutdown.take() {
             let _ = shutdown.send(());

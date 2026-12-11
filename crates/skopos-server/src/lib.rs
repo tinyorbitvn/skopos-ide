@@ -16,4 +16,5 @@ pub mod session_api;
 pub mod sessions;
 pub mod state;
 pub mod static_files;
+pub mod transport;
 pub mod wire;
