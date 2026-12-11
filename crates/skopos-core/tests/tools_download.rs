@@ -1,6 +1,6 @@
 //! Managed downloads from a local HTTP server, with a download table made for each test
 //! (F14). The "binaries" are shell scripts, so this file runs on Unix.
-#![cfg(unix)]
+#![cfg(all(unix, feature = "desktop"))]
 
 use std::ffi::OsString;
 use std::net::SocketAddr;

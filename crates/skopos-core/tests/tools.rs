@@ -1,6 +1,6 @@
 //! Finding helm and kubectl and reading their versions (F14). The tools here are shell
 //! scripts, so this file runs on Unix; the lookup order itself is unit tested on every OS.
-#![cfg(unix)]
+#![cfg(all(unix, feature = "desktop"))]
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;

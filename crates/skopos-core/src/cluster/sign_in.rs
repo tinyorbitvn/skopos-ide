@@ -208,18 +208,25 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "desktop")]
     use std::collections::VecDeque;
+    #[cfg(feature = "desktop")]
     use std::pin::Pin;
+    #[cfg(feature = "desktop")]
     use std::task::{Context, Poll};
 
+    #[cfg(feature = "desktop")]
     use tokio::io::{AsyncWriteExt, ReadBuf};
 
+    #[cfg(feature = "desktop")]
     use super::*;
 
+    #[cfg(feature = "desktop")]
     fn find(text: &str) -> SignInPrompt {
         SignInPrompt::find(text.as_bytes()).expect("a prompt")
     }
 
+    #[cfg(feature = "desktop")]
     #[test]
     fn a_device_code_line_gives_the_page_and_the_code() {
         let prompt = find(
@@ -240,6 +247,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "desktop")]
     #[test]
     fn a_code_in_the_page_address_is_used() {
         let prompt = find(
@@ -253,6 +261,7 @@ mod tests {
         assert_eq!(prompt.code.as_deref(), Some("WDJB-MJHT"));
     }
 
+    #[cfg(feature = "desktop")]
     #[test]
     fn a_code_on_a_line_of_its_own_is_found() {
         let prompt = find(
@@ -274,6 +283,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "desktop")]
     #[test]
     fn a_local_page_without_a_code_is_a_prompt() {
         let prompt =
@@ -282,6 +292,7 @@ mod tests {
         assert_eq!(prompt.code, None);
     }
 
+    #[cfg(feature = "desktop")]
     #[test]
     fn words_after_code_are_not_a_code() {
         for text in [
@@ -294,6 +305,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "desktop")]
     #[test]
     fn lines_without_a_page_are_not_a_prompt() {
         assert_eq!(
@@ -303,6 +315,7 @@ mod tests {
         assert_eq!(SignInPrompt::find(b""), None);
     }
 
+    #[cfg(feature = "desktop")]
     #[test]
     fn trailing_punctuation_is_not_part_of_the_page() {
         let prompt = find("Open https://aka.ms/devicelogin. Then enter the code ABCD-1234.\n");
@@ -310,6 +323,7 @@ mod tests {
         assert_eq!(prompt.code.as_deref(), Some("ABCD-1234"));
     }
 
+    #[cfg(feature = "desktop")]
     #[test]
     fn a_page_the_app_may_not_open_is_shown_without_a_link() {
         let prompt = find("Open http://login.example.com/device and enter the code ABCD1234\n");
@@ -321,6 +335,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "desktop")]
     #[test]
     fn secrets_in_the_lines_are_redacted_and_their_page_is_not_linked() {
         let jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl";
@@ -332,6 +347,7 @@ mod tests {
         assert!(!shown.contains("eyJ"), "{shown}");
     }
 
+    #[cfg(feature = "desktop")]
     #[test]
     fn carriage_returns_and_terminal_colours_are_dropped() {
         let prompt = find(
@@ -345,6 +361,7 @@ mod tests {
         assert_eq!(prompt.code.as_deref(), Some("ABCD1234"));
     }
 
+    #[cfg(feature = "desktop")]
     #[test]
     fn text_that_is_not_utf8_still_gives_the_prompt() {
         let prompt = SignInPrompt::find(
@@ -358,6 +375,7 @@ mod tests {
         assert_eq!(prompt.code.as_deref(), Some("ABCD1234"));
     }
 
+    #[cfg(feature = "desktop")]
     #[test]
     fn only_the_latest_lines_are_kept_and_each_is_cut_short() {
         let mut text = String::new();
@@ -378,6 +396,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "desktop")]
     #[test]
     fn a_page_that_scrolled_out_of_the_latest_lines_ends_the_prompt() {
         let mut text = String::from("Open https://aka.ms/devicelogin\n");
@@ -387,6 +406,7 @@ mod tests {
         assert_eq!(SignInPrompt::find(text.as_bytes()), None);
     }
 
+    #[cfg(feature = "desktop")]
     #[test]
     fn debug_output_leaves_out_the_page_and_the_code() {
         let prompt = find("Open https://microsoft.com/devicelogin and enter the code ABCD1234\n");
@@ -396,8 +416,10 @@ mod tests {
     }
 
     /// Hands out one chunk per read, so a test decides where reads end.
+    #[cfg(feature = "desktop")]
     struct Chunks(VecDeque<&'static [u8]>);
 
+    #[cfg(feature = "desktop")]
     impl AsyncRead for Chunks {
         fn poll_read(
             mut self: Pin<&mut Self>,
@@ -411,6 +433,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "desktop")]
     #[tokio::test]
     async fn the_prompt_is_reported_once_its_line_is_complete_and_again_when_it_changes() {
         let reader = Chunks(VecDeque::from([
@@ -443,6 +466,7 @@ mod tests {
         assert_eq!(reports[1].as_ref().unwrap().lines.len(), 3);
     }
 
+    #[cfg(feature = "desktop")]
     #[tokio::test]
     async fn a_long_stderr_keeps_its_start_and_still_reports_its_latest_prompt() {
         let (mut writer, reader) = tokio::io::duplex(4096);

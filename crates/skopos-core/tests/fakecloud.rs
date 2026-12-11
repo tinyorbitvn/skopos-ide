@@ -1,5 +1,5 @@
 //! The scripted cloud CLI that the cloud tests run (`skopos-fakecloud`).
-#![cfg(unix)]
+#![cfg(all(unix, feature = "desktop"))]
 
 #[path = "support/cloud.rs"]
 mod cloud_support;

@@ -479,6 +479,7 @@ mod tests {
         assert_eq!(host_port("not a url"), None);
     }
 
+    #[cfg(feature = "desktop")]
     #[tokio::test]
     async fn reset_drops_the_waiting_prompt() {
         let runtime = TunnelRuntime::new(Handle::current());

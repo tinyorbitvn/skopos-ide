@@ -5,51 +5,78 @@
 
 mod support;
 
+#[cfg(feature = "desktop")]
 use std::ffi::OsString;
+#[cfg(feature = "desktop")]
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use k8s_openapi::api::apps::v1::Deployment;
-use k8s_openapi::api::core::v1::{Pod, Service};
+use k8s_openapi::api::core::v1::Pod;
+#[cfg(feature = "desktop")]
+use k8s_openapi::api::core::v1::Service;
 use k8s_openapi::jiff::Timestamp;
 use kube::api::{ListParams, PostParams};
+#[cfg(feature = "desktop")]
 use kube::client::Body;
 use kube::{Api, Client};
-use serde_json::{json, Value};
+use serde_json::json;
+#[cfg(feature = "desktop")]
+use serde_json::Value;
 use skopos_core::app_core::AppCore;
+#[cfg(feature = "desktop")]
 use skopos_core::error::ErrorCode;
+#[cfg(feature = "desktop")]
 use skopos_core::helm::{ChartRef, HelmHomes, HelmInstallRequest, HelmRepoAdd};
 use skopos_core::kubeconfig::ClusterId;
+#[cfg(feature = "desktop")]
 use skopos_core::metrics::{
     CpuMemorySource, GpuSource, KubeletSummary, LabelMatcher, MetricName, MetricsProvider,
-    MetricsProviderSetting, MetricsRange, MetricsResult, MetricsTarget, PrometheusChoice, UsageOf,
-    UsageSnapshot, WorkloadKind,
+    MetricsProviderSetting, MetricsRange, MetricsResult, MetricsTarget, PrometheusChoice,
+    WorkloadKind,
 };
+use skopos_core::metrics::{UsageOf, UsageSnapshot};
+#[cfg(feature = "desktop")]
 use skopos_core::paths::AppPaths;
+#[cfg(feature = "desktop")]
 use skopos_core::sessions::{SessionEvent, SessionOutput};
+#[cfg(feature = "desktop")]
 use skopos_core::tools::{ToolName, ToolsConfig};
 use support::{connected_kind, in_namespace, TEST_IMAGE};
+#[cfg(feature = "desktop")]
 use tokio::sync::mpsc;
 
+#[cfg(feature = "desktop")]
 const CHART_REPO: &str = "https://prometheus-community.github.io/helm-charts";
+#[cfg(feature = "desktop")]
 const CHART_VERSION: &str = "29.45.1";
+#[cfg(feature = "desktop")]
 const RELEASE: &str = "skopos-prometheus";
 /// `monitoring`, which detection probes first within a tier (F16), so this release is
 /// chosen even while `make e2e` keeps its own community chart in `skopos-e2e-metrics`.
+#[cfg(feature = "desktop")]
 const RELEASE_NAMESPACE: &str = "monitoring";
 /// scripts/metrics-down.sh deletes these namespaces too.
+#[cfg(feature = "desktop")]
 const QUERY_NAMESPACE: &str = "skopos-metrics-query";
 const USAGE_NAMESPACE: &str = "skopos-metrics-usage";
 /// The Mimir fixture of e2e/fixtures/mimir.yaml, which scripts/metrics-up.sh applies.
+#[cfg(feature = "desktop")]
 const MIMIR_NAMESPACE: &str = "skopos-e2e-mimir";
+#[cfg(feature = "desktop")]
 const MIMIR_SERVICE: &str = "mimir";
+#[cfg(feature = "desktop")]
 const MIMIR_PORT: u16 = 8080;
 /// The tenant and the cluster label Prometheus writes with (VALUES).
+#[cfg(feature = "desktop")]
 const TENANT_A: &str = "skopos-tenant-a";
+#[cfg(feature = "desktop")]
 const TENANT_B: &str = "skopos-tenant-b";
+#[cfg(feature = "desktop")]
 const CLUSTER_LABEL: &str = "skopos-e2e";
 const NODES: [&str; 2] = ["skopos-e2e-control-plane", "skopos-e2e-worker"];
 /// helm waits on image pulls.
+#[cfg(feature = "desktop")]
 const INSTALL_WAIT: Duration = Duration::from_secs(600);
 /// A few scrapes, and two for a rate.
 const DATA_WAIT: Duration = Duration::from_secs(300);
@@ -57,6 +84,7 @@ const DATA_WAIT: Duration = Duration::from_secs(300);
 /// kube-state-metrics on the control-plane node. Every sample also goes to the Mimir
 /// fixture as tenant skopos-tenant-a, labelled cluster="skopos-e2e" and with this
 /// Prometheus's own name, so the e2e Prometheus's samples stay apart (spec I65).
+#[cfg(feature = "desktop")]
 const VALUES: &str = r#"alertmanager:
   enabled: false
 prometheus-pushgateway:
@@ -99,11 +127,13 @@ extraScrapeConfigs: |
 const WEB_SCRIPT: &str = "dd if=/dev/zero of=/scratch/f bs=1M count=20 conv=fsync \
     && dd if=/scratch/f of=/dev/null bs=1M && exec /agnhost netexec --http-port=8080";
 
+#[cfg(feature = "desktop")]
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 /// The managed helm in e2e/.tmp/tools, downloaded on the first run and reused after that.
+#[cfg(feature = "desktop")]
 async fn managed_helm() -> String {
     let home = tempfile::tempdir().unwrap();
     let paths = AppPaths::under(&repo_root().join("e2e/.tmp/tools"), home.path());
@@ -121,6 +151,7 @@ async fn managed_helm() -> String {
 }
 
 /// Makes `core` run `helm`, with helm's folders inside `root`.
+#[cfg(feature = "desktop")]
 fn use_helm(core: &AppCore, helm: &str, root: &Path) {
     let folder = Path::new(helm).parent().unwrap();
     core.set_tools_config_for_test(ToolsConfig {
@@ -136,6 +167,7 @@ fn use_helm(core: &AppCore, helm: &str, root: &Path) {
 }
 
 /// The session's output, and the event it ended with.
+#[cfg(feature = "desktop")]
 async fn session_output(mut output: mpsc::Receiver<SessionOutput>) -> (String, SessionEvent) {
     let mut data = Vec::new();
     let collect = async {
@@ -160,6 +192,7 @@ async fn session_output(mut output: mpsc::Receiver<SessionOutput>) -> (String, S
 }
 
 /// Installs the community chart through the app's own Helm code, and waits for it.
+#[cfg(feature = "desktop")]
 async fn install_prometheus(core: &AppCore, id: &ClusterId, root: &Path) {
     let helm = managed_helm().await;
     use_helm(core, &helm, root);
@@ -196,6 +229,7 @@ async fn install_prometheus(core: &AppCore, id: &ClusterId, root: &Path) {
 
 /// Installs the community chart unless an earlier test of this run already did. libtest runs
 /// the Mimir test before `prometheus_from_the_community_chart_answers_every_target`.
+#[cfg(feature = "desktop")]
 async fn ensure_prometheus(core: &AppCore, id: &ClusterId, root: &Path) {
     let client = core.cluster_client(id).unwrap();
     let installed = Api::<Service>::namespaced(client, RELEASE_NAMESPACE)
@@ -270,6 +304,7 @@ async fn running_web_pods(client: &Client, namespace: &str) -> Vec<String> {
 }
 
 /// Asks every 10 s until `done` holds, and returns that answer.
+#[cfg(feature = "desktop")]
 async fn answer_when(
     core: &AppCore,
     id: &ClusterId,
@@ -294,12 +329,14 @@ async fn answer_when(
 }
 
 /// Every metric in `present` has data, exactly `missing` has none, and no query failed.
+#[cfg(feature = "desktop")]
 fn has(result: &MetricsResult, present: &[MetricName], missing: &[MetricName]) -> bool {
     present.iter().all(|name| result.series.contains_key(name))
         && result.missing == missing
         && result.failed.is_empty()
 }
 
+#[cfg(feature = "desktop")]
 fn last(result: &MetricsResult, name: MetricName) -> Option<f64> {
     result.series.get(&name)?.last().map(|(_, value)| *value)
 }
@@ -366,6 +403,7 @@ async fn metrics_server_measures_both_nodes_and_the_test_pods() {
     .await;
 }
 
+#[cfg(feature = "desktop")]
 #[tokio::test]
 #[ignore = "needs make test-metrics: Prometheus and metrics-server on the skopos-e2e kind cluster"]
 async fn prometheus_from_the_community_chart_answers_every_target() {
@@ -488,6 +526,7 @@ async fn prometheus_from_the_community_chart_answers_every_target() {
     .await;
 }
 
+#[cfg(feature = "desktop")]
 fn pin(core: &AppCore, id: &ClusterId, setting: MetricsProviderSetting) {
     let mut settings = core.cluster_settings_get(id);
     settings.metrics_provider = setting;
@@ -495,6 +534,7 @@ fn pin(core: &AppCore, id: &ClusterId, setting: MetricsProviderSetting) {
 }
 
 /// The Mimir fixture under `/prometheus`, with `tenant` and `cluster="‹cluster›"`.
+#[cfg(feature = "desktop")]
 fn mimir(tenant: Option<&str>, cluster: &str) -> MetricsProviderSetting {
     MetricsProviderSetting::Prometheus {
         namespace: MIMIR_NAMESPACE.to_owned(),
@@ -512,6 +552,7 @@ fn mimir(tenant: Option<&str>, cluster: &str) -> MetricsProviderSetting {
 
 /// Waits until Mimir holds `up{cluster="skopos-e2e"}` for tenant a. It asks through the
 /// service proxy with its own header, so it proves Prometheus's remote write arrived.
+#[cfg(feature = "desktop")]
 async fn wait_for_mimir_samples(client: &Client) {
     let query: String = url::form_urlencoded::byte_serialize(
         format!(r#"up{{cluster="{CLUSTER_LABEL}"}}"#).as_bytes(),
@@ -551,6 +592,7 @@ async fn wait_for_mimir_samples(client: &Client) {
     }
 }
 
+#[cfg(feature = "desktop")]
 #[tokio::test]
 #[ignore = "needs make test-metrics: Prometheus and metrics-server on the skopos-e2e kind cluster"]
 async fn mimir_through_the_service_proxy_keeps_to_one_tenant_and_one_cluster() {

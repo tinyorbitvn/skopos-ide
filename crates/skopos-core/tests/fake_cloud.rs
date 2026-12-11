@@ -1,5 +1,5 @@
 //! The cloud wizard and Sign in again against `skopos-fakecloud` (spec §12.3).
-#![cfg(unix)]
+#![cfg(all(unix, feature = "desktop"))]
 
 #[path = "support/cloud.rs"]
 mod cloud_support;

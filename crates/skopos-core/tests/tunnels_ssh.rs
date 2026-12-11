@@ -1,6 +1,7 @@
 //! SSH tunnels with the system's OpenSSH client against `skopos-fakesshd` (tunnels spec §6.6):
 //! the host key prompt, a password remembered and replayed, a wrong remembered password asked
 //! again, a cancel, a keyboard-interactive code, and the server going away.
+#![cfg(feature = "desktop")]
 
 mod support;
 

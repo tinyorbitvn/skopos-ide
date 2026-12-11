@@ -1,6 +1,7 @@
 //! The agents' change tools and their gate against the fake API server (spec §4.4, §4.5, §6.3,
 //! §6.4): the one-object writes they use, then the tools through an in-process MCP client.
 //! Every kubeconfig lives in a temp `<home>/.kube`; `KUBECONFIG` is never read.
+#![cfg(feature = "desktop")]
 
 mod support;
 

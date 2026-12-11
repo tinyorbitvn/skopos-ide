@@ -1,6 +1,7 @@
 //! The agent settings (agents spec §3.5, §3.6, §4.8) against real files in temp dirs:
 //! Preferences' agent settings, each cluster's agent settings, and files saved before
 //! agents existed.
+#![cfg(feature = "desktop")]
 
 use std::path::PathBuf;
 

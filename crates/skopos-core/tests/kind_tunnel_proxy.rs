@@ -4,6 +4,7 @@
 //! The kubeconfig names the API server `skopos-e2e-control-plane:6443`, which the host cannot
 //! resolve. Only the test proxy resolves it, to the address kind publishes on 127.0.0.1, so
 //! whatever reaches the cluster went through the tunnel.
+#![cfg(feature = "desktop")]
 
 mod support;
 

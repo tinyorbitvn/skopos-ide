@@ -66,8 +66,10 @@ impl AppCore {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "desktop")]
     use super::*;
 
+    #[cfg(feature = "desktop")]
     #[test]
     fn the_backoff_climbs_then_stays_at_30_s() {
         let timings = TunnelTimings::default();

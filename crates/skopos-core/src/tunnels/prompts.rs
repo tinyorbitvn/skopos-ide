@@ -172,9 +172,12 @@ impl Prompts {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "desktop")]
     use super::PromptKind::*;
+    #[cfg(feature = "desktop")]
     use super::*;
 
+    #[cfg(feature = "desktop")]
     #[test]
     fn prompts_are_classified_by_their_text() {
         assert_eq!(
@@ -218,6 +221,7 @@ mod tests {
         assert!(!HostKey.can_remember() && !Confirm.can_remember() && !Other.can_remember());
     }
 
+    #[cfg(feature = "desktop")]
     #[tokio::test]
     async fn the_first_answer_wins_and_clearing_ends_the_wait() {
         let prompts = Prompts::default();
