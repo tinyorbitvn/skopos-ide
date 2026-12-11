@@ -22,6 +22,7 @@ pub mod navigation;
 mod netpol;
 pub mod openapi;
 pub mod paths;
+pub mod policy;
 pub mod portforward;
 pub mod prefs;
 #[cfg(feature = "desktop")]
