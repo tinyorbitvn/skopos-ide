@@ -3,8 +3,14 @@
 //! `SettingsPolicy::Desktop`, and behaves as before. The web server passes each cluster's
 //! policy from its registry, and `SettingsPolicy::Web`.
 
+use serde_json::Value;
+
+use crate::app_core::AppCore;
+use crate::error::{CoreResult, ErrorCode, IpcError};
+use crate::kubeconfig::ClusterId;
 use crate::metrics::MetricsProviderSetting;
 use crate::prefs::{ClusterSettings, Prefs};
+use crate::resources::ResourceRef;
 
 /// Whether core shows the values of Secrets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +95,66 @@ impl SettingsPolicy {
             MetricsProviderSetting::Remote { .. }
         ) {
             settings.metrics_provider = MetricsProviderSetting::Auto;
+        }
+    }
+}
+
+fn forbidden(message: &str) -> IpcError {
+    IpcError::new(ErrorCode::Forbidden, message)
+}
+
+/// Whether `r` is the core group's Secrets.
+pub(crate) fn is_secret_resource(r: &ResourceRef) -> bool {
+    r.group.is_empty() && r.plural == "secrets"
+}
+
+/// Whether a YAML document to apply is a Secret.
+pub(crate) fn is_secret_document(document: &Value) -> bool {
+    document.get("apiVersion").and_then(Value::as_str) == Some("v1")
+        && document.get("kind").and_then(Value::as_str) == Some("Secret")
+}
+
+/// The checks the methods covered by a `ClusterPolicy` make first (web spec §5.14).
+impl AppCore {
+    pub(crate) fn require_node_shell(&self, id: &ClusterId) -> CoreResult<()> {
+        if self.cluster_policy(id).node_shell {
+            Ok(())
+        } else {
+            Err(forbidden("Node shells are turned off for this cluster."))
+        }
+    }
+
+    pub(crate) fn require_service_account_kubeconfig(&self, id: &ClusterId) -> CoreResult<()> {
+        if self.cluster_policy(id).service_account_kubeconfig {
+            Ok(())
+        } else {
+            Err(forbidden(
+                "ServiceAccount kubeconfigs are turned off for this cluster.",
+            ))
+        }
+    }
+
+    pub(crate) fn hides_secret_values(&self, id: &ClusterId) -> bool {
+        self.cluster_policy(id).secret_values == SecretValues::Hidden
+    }
+
+    /// Before a Secret value is shown.
+    pub(crate) fn require_shown_secrets(&self, id: &ClusterId) -> CoreResult<()> {
+        if self.hides_secret_values(id) {
+            Err(forbidden("Secret values are hidden for this cluster."))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Before a Secret is created or changed: values a person cannot see, they cannot set.
+    pub(crate) fn require_secret_writes(&self, id: &ClusterId) -> CoreResult<()> {
+        if self.hides_secret_values(id) {
+            Err(forbidden(
+                "Secrets cannot be changed on this cluster: their values are hidden.",
+            ))
+        } else {
+            Ok(())
         }
     }
 }

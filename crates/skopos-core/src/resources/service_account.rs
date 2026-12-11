@@ -61,6 +61,7 @@ impl AppCore {
         dest: &Path,
         expiration_seconds: Option<i64>,
     ) -> CoreResult<SavedKubeconfig> {
+        self.require_service_account_kubeconfig(id)?;
         if !is_path_segment(namespace) || !is_path_segment(name) {
             return Err(invalid("the namespace or name is not valid"));
         }

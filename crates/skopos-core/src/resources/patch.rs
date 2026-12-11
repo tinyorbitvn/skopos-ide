@@ -17,6 +17,7 @@ use super::types::ResourceRef;
 use crate::app_core::AppCore;
 use crate::error::CoreResult;
 use crate::kubeconfig::ClusterId;
+use crate::policy::is_secret_resource;
 
 /// Who the API server records as the writer of what the agents change.
 const AGENT_FIELD_MANAGER: &str = "skopos-agent";
@@ -78,6 +79,9 @@ impl AppCore {
         kind: PatchKind,
         dry_run: bool,
     ) -> CoreResult<Value> {
+        if is_secret_resource(r) {
+            self.require_secret_writes(id)?;
+        }
         let request = object_request(r, namespace, name)?;
         match kind {
             PatchKind::Json if !patch.is_array() => {
@@ -118,6 +122,9 @@ impl AppCore {
             name,
             document,
         } = self.apply_target(id, yaml).await?;
+        if is_secret_resource(&resource) {
+            self.require_secret_writes(id)?;
+        }
         let request = resource_request(&resource, namespace.as_deref())?;
         let client = self.cluster_client(id)?;
         let params = PatchParams {
