@@ -43,6 +43,7 @@ e2e: e2e-build
 test-kind:
 	scripts/kind-up.sh
 	cargo test -p skopos-core --test 'kind_*' -- --ignored --test-threads=1
+	TS_RS_EXPORT_DIR=$(CURDIR)/tmp/ts-rs-nodesktop cargo test -p skopos-core --no-default-features --test kind_impersonation -- --ignored --test-threads=1
 test-argocd:
 	scripts/kind-up.sh
 	scripts/argocd-up.sh
