@@ -52,7 +52,8 @@ struct TabEntry {
     phase: TabPhase,
     outbound: mpsc::Sender<Outbound>,
     close: Arc<watch::Sender<Option<u16>>>,
-    finished: watch::Receiver<bool>,
+    /// Never sent on: dropped with the entry, which wakes every socket waiting for the label.
+    removed: watch::Sender<()>,
 }
 
 impl TabEntry {
@@ -92,9 +93,27 @@ fn mark_closing(shared: &Shared, label: &str, generation: u64) {
     }
 }
 
+/// The right to run one generation's close hook. Dropping it frees the label, whichever way the
+/// run ends (done, timed out, panicked or cancelled), so a waiting socket is never stuck.
+struct HookClaim {
+    shared: Arc<Shared>,
+    label: String,
+    generation: u64,
+}
+
+impl Drop for HookClaim {
+    fn drop(&mut self) {
+        remove_entry(&self.shared, &self.label, self.generation);
+    }
+}
+
 /// Claims the right to run this generation's close hook. Succeeds once per generation, and only
 /// while that generation still owns the label.
-fn claim_hook(shared: &Shared, label: &str, generation: u64) -> Option<(SessionHash, Option<u16>)> {
+fn claim_hook(
+    shared: &Arc<Shared>,
+    label: &str,
+    generation: u64,
+) -> Option<(HookClaim, SessionHash, Option<u16>)> {
     let mut entries = lock(&shared.entries);
     let entry = entries.get_mut(label)?;
     if entry.generation != generation || entry.phase == TabPhase::Finishing {
@@ -102,47 +121,41 @@ fn claim_hook(shared: &Shared, label: &str, generation: u64) -> Option<(SessionH
     }
     entry.phase = TabPhase::Finishing;
     let code = *entry.close.borrow();
-    Some((entry.session.clone(), code))
+    let session = entry.session.clone();
+    drop(entries);
+    let claim = HookClaim {
+        shared: Arc::clone(shared),
+        label: label.to_string(),
+        generation,
+    };
+    Some((claim, session, code))
 }
 
 /// Runs the close hook (bounded by the hook timeout), then frees the label.
-async fn run_hook_and_remove(
-    shared: &Shared,
-    label: String,
-    session: SessionHash,
-    generation: u64,
-    code: Option<u16>,
-) {
-    if let Some(hook) = shared.hook.clone() {
+async fn run_hook(claim: HookClaim, session: SessionHash, code: Option<u16>) {
+    if let Some(hook) = claim.shared.hook.clone() {
         let closed = TabClosed {
-            label: label.clone(),
+            label: claim.label.clone(),
             session,
             code,
         };
-        if tokio::time::timeout(shared.hook_timeout, hook(closed))
+        if tokio::time::timeout(claim.shared.hook_timeout, hook(closed))
             .await
             .is_err()
         {
             tracing::warn!("the close hook of a tab did not finish in time");
         }
     }
-    remove_entry(shared, &label, generation);
+    drop(claim);
 }
 
-async fn finish_tab(
-    shared: Arc<Shared>,
-    label: String,
-    session: SessionHash,
-    generation: u64,
-    code: Option<u16>,
-    finished: watch::Sender<bool>,
-) {
-    // A newer socket that stopped waiting may have run this generation's hook already; then the
-    // label may belong to it, and running the hook again would stop what it set up.
-    if claim_hook(&shared, &label, generation).is_some() {
-        run_hook_and_remove(&shared, label, session, generation, code).await;
+/// The socket's own end: runs the hook unless a newer socket that stopped waiting already ran
+/// it. Then the label may belong to that socket, and running the hook again would stop what it
+/// set up.
+async fn finish_tab(shared: Arc<Shared>, label: String, generation: u64) {
+    if let Some((claim, session, code)) = claim_hook(&shared, &label, generation) {
+        run_hook(claim, session, code).await;
     }
-    finished.send_replace(true);
 }
 
 #[derive(Clone)]
@@ -176,11 +189,11 @@ impl TabSender {
 pub struct TabLease {
     shared: Arc<Shared>,
     label: String,
-    session: SessionHash,
     generation: u64,
     outbound: mpsc::Receiver<Outbound>,
     close: watch::Receiver<Option<u16>>,
-    finished: Option<watch::Sender<bool>>,
+    /// False once `finish` ran or the drop started it.
+    pending: bool,
 }
 
 impl TabLease {
@@ -205,15 +218,11 @@ impl TabLease {
 
     /// Runs the close hook, then frees the label.
     pub async fn finish(mut self) {
-        if let Some(finished) = self.finished.take() {
-            let code = *self.close.borrow();
+        if std::mem::take(&mut self.pending) {
             finish_tab(
                 Arc::clone(&self.shared),
                 self.label.clone(),
-                self.session.clone(),
                 self.generation,
-                code,
-                finished,
             )
             .await;
         }
@@ -222,25 +231,18 @@ impl TabLease {
 
 impl Drop for TabLease {
     fn drop(&mut self) {
-        let Some(finished) = self.finished.take() else {
+        if !std::mem::take(&mut self.pending) {
             return;
-        };
+        }
         mark_closing(&self.shared, &self.label, self.generation);
-        let code = *self.close.borrow();
         let shared = Arc::clone(&self.shared);
         let label = self.label.clone();
-        let session = self.session.clone();
         let generation = self.generation;
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
-                handle.spawn(finish_tab(
-                    shared, label, session, generation, code, finished,
-                ));
+                handle.spawn(finish_tab(shared, label, generation));
             }
-            Err(_) => {
-                remove_entry(&shared, &label, generation);
-                finished.send_replace(true);
-            }
+            Err(_) => remove_entry(&shared, &label, generation),
         }
     }
 }
@@ -262,64 +264,56 @@ impl TabRegistry {
     /// within the hook timeout, this runs its hook itself (bounded) before registering.
     pub async fn connect(&self, label: String, session: SessionHash) -> TabLease {
         loop {
-            let (generation, mut finished) = {
+            let (generation, mut removed) = {
                 let mut entries = lock(&self.shared.entries);
                 match entries.get(&label) {
                     Some(existing) => {
                         existing.close.send_replace(Some(CLOSE_REPLACED));
-                        (existing.generation, existing.finished.clone())
+                        (existing.generation, existing.removed.subscribe())
                     }
                     None => {
                         let generation =
                             self.shared.next_generation.fetch_add(1, Ordering::Relaxed);
                         let (outbound_tx, outbound_rx) = mpsc::channel(OUTBOUND_QUEUE);
                         let (close_tx, close_rx) = watch::channel(None);
-                        let (finished_tx, finished_rx) = watch::channel(false);
+                        let (removed, _) = watch::channel(());
                         entries.insert(
                             label.clone(),
                             TabEntry {
                                 generation,
-                                session: session.clone(),
+                                session,
                                 phase: TabPhase::Open,
                                 outbound: outbound_tx,
                                 close: Arc::new(close_tx),
-                                finished: finished_rx,
+                                removed,
                             },
                         );
                         return TabLease {
                             shared: Arc::clone(&self.shared),
                             label,
-                            session,
                             generation,
                             outbound: outbound_rx,
                             close: close_rx,
-                            finished: Some(finished_tx),
+                            pending: true,
                         };
                     }
                 }
             };
-            let finished_in_time = matches!(
-                tokio::time::timeout(self.shared.hook_timeout, finished.wait_for(|done| *done))
-                    .await,
-                Ok(Ok(_))
-            );
-            if finished_in_time {
+            // Wait until the older entry is gone, whoever removes it. `changed` only fails, when
+            // the entry and its sender are dropped.
+            if tokio::time::timeout(self.shared.hook_timeout, removed.changed())
+                .await
+                .is_ok()
+            {
                 continue;
             }
             // The older socket is slow to finish. When its hook has not started, run it here, so
             // it ends before this socket registers and can never stop what this socket sets up;
             // its own task then skips the hook. When its hook already runs, wait again: that run
-            // is bounded by the hook timeout. A task, so a dropped request cannot leave the label
-            // half finished.
-            if let Some((old_session, code)) = claim_hook(&self.shared, &label, generation) {
-                let shared = Arc::clone(&self.shared);
-                let old_label = label.clone();
-                let eviction = tokio::spawn(async move {
-                    run_hook_and_remove(&shared, old_label, old_session, generation, code).await;
-                });
-                if eviction.await.is_err() {
-                    remove_entry(&self.shared, &label, generation);
-                }
+            // is bounded by the hook timeout, and its claim frees the label however it ends. A
+            // task, so a dropped request cannot cut the hook short.
+            if let Some((claim, old_session, code)) = claim_hook(&self.shared, &label, generation) {
+                let _ = tokio::spawn(run_hook(claim, old_session, code)).await;
             }
         }
     }
@@ -492,16 +486,16 @@ mod tests {
     async fn a_newer_lease_waits_for_an_older_hook_that_started_late() {
         let log: TimedLog = Arc::new(Mutex::new(Vec::new()));
         let registry = TabRegistry::new(
-            Some(slow_hook(Arc::clone(&log), Duration::from_millis(300))),
-            Duration::from_millis(400),
+            Some(slow_hook(Arc::clone(&log), Duration::from_millis(500))),
+            Duration::from_millis(1000),
         );
         let first = registry.connect("w-a-tab".to_string(), test_hash()).await;
         let other = registry.clone();
         let second =
             tokio::spawn(async move { other.connect("w-a-tab".to_string(), test_hash()).await });
-        // The older hook starts at about 250 ms and ends at about 550 ms, after the waiter's
-        // first 400 ms wait ran out.
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        // The older hook starts at about 700 ms and ends at about 1200 ms, after the waiter's
+        // first 1000 ms wait ran out; it has 500 ms to spare before its own timeout.
+        tokio::time::sleep(Duration::from_millis(700)).await;
         let finishing = tokio::spawn(first.finish());
         let second = tokio::time::timeout(Duration::from_secs(3), second)
             .await
@@ -516,6 +510,61 @@ mod tests {
             "the newer socket registered after the older hook finished"
         );
         assert_eq!(second.label(), "w-a-tab");
+        assert!(registry.is_connected("w-a-tab"));
+    }
+
+    #[tokio::test]
+    async fn a_panicking_hook_still_frees_the_label() {
+        let hook: TabCloseHook = Arc::new(|_: TabClosed| -> BoxFuture<'static, ()> {
+            Box::pin(async { panic!("hook failed") })
+        });
+        let registry = TabRegistry::new(Some(hook), Duration::from_millis(200));
+        let first = registry.connect("w-a-tab".to_string(), test_hash()).await;
+        let other = registry.clone();
+        let second =
+            tokio::spawn(async move { other.connect("w-a-tab".to_string(), test_hash()).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            tokio::spawn(first.finish()).await.is_err(),
+            "the hook panicked"
+        );
+        let second = tokio::time::timeout(Duration::from_secs(2), second)
+            .await
+            .expect("the newer socket registers")
+            .expect("joined");
+        assert_eq!(second.label(), "w-a-tab");
+        assert!(registry.is_connected("w-a-tab"));
+    }
+
+    #[tokio::test]
+    async fn a_third_socket_waits_for_the_hook_a_cancelled_waiter_started() {
+        let log: TimedLog = Arc::new(Mutex::new(Vec::new()));
+        let registry = TabRegistry::new(
+            Some(slow_hook(Arc::clone(&log), Duration::from_millis(300))),
+            Duration::from_millis(400),
+        );
+        let first = registry.connect("w-a-tab".to_string(), test_hash()).await;
+        let other = registry.clone();
+        let waiter =
+            tokio::spawn(async move { other.connect("w-a-tab".to_string(), test_hash()).await });
+        // The waiter gives up at 400 ms and runs the older hook (about 400 to 700 ms); its
+        // request then goes away, and the older socket ends while that hook runs.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        waiter.abort();
+        first.finish().await;
+        assert!(entries(&log).is_empty(), "the hook still runs");
+        assert!(!registry.is_connected("w-a-tab"));
+        let third = tokio::time::timeout(
+            Duration::from_secs(3),
+            registry.connect("w-a-tab".to_string(), test_hash()),
+        )
+        .await
+        .expect("the third socket registers");
+        let returned_at = std::time::Instant::now();
+        let closed = entries(&log);
+        assert_eq!(closed.len(), 1, "the older hook ran once");
+        assert!(closed[0].1 <= returned_at);
+        assert_eq!(third.label(), "w-a-tab");
         assert!(registry.is_connected("w-a-tab"));
     }
 
