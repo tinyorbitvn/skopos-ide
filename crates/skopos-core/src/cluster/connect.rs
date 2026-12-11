@@ -23,11 +23,13 @@ use super::distribution::detect_distribution;
 #[cfg(feature = "desktop")]
 use super::exec_auth::{self, ExecAuth, ExecAuthLayer, Limits, RunError, TakeOver};
 use super::exec_command::{build_refusal, exec_command};
+use super::identity::ClientIdentity;
 use super::manager::{ClusterHandle, LogLevel};
 use super::sign_in::PromptSink;
 #[cfg(feature = "desktop")]
 use super::sign_in::SignInPrompt;
 use super::state::{ClusterInfo, FailureKind};
+use crate::auth_providers::TokenLayer;
 use crate::error::{
     auth_error_text, error_chain, find_auth_error, friendly_transport_message, sanitize_text,
     CoreResult, ErrorCode, IpcError,
@@ -331,6 +333,7 @@ pub(crate) async fn establish(
     settings: &ClusterSettings,
     timeouts: &ConnectTimeouts,
     proxy: Option<&str>,
+    identity: Option<&ClientIdentity>,
     mut deadline: Instant,
     sign_in: PromptSink,
 ) -> Result<Established, Failure> {
@@ -347,6 +350,7 @@ pub(crate) async fn establish(
         &mut deadline,
         timeouts,
         proxy,
+        identity,
         sign_in,
     )
     .await?;
@@ -413,6 +417,8 @@ enum AuthLayer {
     /// The exec plugin's token (`exec_auth`).
     #[cfg(feature = "desktop")]
     Exec(ExecAuthLayer),
+    /// A source's token (`auth_providers`).
+    Token(TokenLayer),
 }
 
 /// Lets `exec_auth` run the kubeconfig's exec plugin instead of `kube`, and gives its token
@@ -488,6 +494,7 @@ async fn build_client(
     deadline: &mut Instant,
     timeouts: &ConnectTimeouts,
     proxy: Option<&str>,
+    identity: Option<&ClientIdentity>,
     sign_in: PromptSink,
 ) -> Result<Built, Failure> {
     let limit = connect_limit(entry, timeouts);
@@ -519,9 +526,12 @@ async fn build_client(
     // Chosen here, after `kube` read the kubeconfig: `kube` checks NO_PROXY against the
     // proxy's own address, which drops a gateway on 127.0.0.1 and keeps a proxy NO_PROXY
     // exempts the server from (tunnels spec §5.7, §5.8).
-    let chosen = match proxy {
-        Some(gateway) => Some(gateway.to_owned()),
-        None => own_proxy.or_else(|| {
+    let chosen = match (proxy, identity) {
+        (Some(gateway), _) => Some(gateway.to_owned()),
+        // A source's cluster dials only the proxy its entry gives, never one from the
+        // server's environment (web spec §5.2 item 5).
+        (None, Some(_)) => own_proxy,
+        (None, None) => own_proxy.or_else(|| {
             entry
                 .server
                 .as_deref()
@@ -535,6 +545,11 @@ async fn build_client(
     // A 429 is an answer to show, such as an eviction a disruption budget refuses.
     // The default retry would hold the user's action for minutes.
     config.default_retry = false;
+    // `kube` sends these on every request of the client, watches and WebSocket upgrades
+    // included (web spec §5.6).
+    if let Some(impersonation) = identity.and_then(|identity| identity.impersonation.as_ref()) {
+        impersonation.apply(&mut config);
+    }
     #[cfg(feature = "desktop")]
     let (exec_auth, valid_until) =
         take_exec_auth(&mut config, classifier, deadline, timeouts, limit, sign_in).await?;
@@ -550,6 +565,14 @@ async fn build_client(
         .map_or(AuthLayer::None, |auth| AuthLayer::Exec(ExecAuthLayer(auth)));
     #[cfg(not(feature = "desktop"))]
     let auth_layer = AuthLayer::None;
+    let auth_layer = match identity {
+        Some(identity) => AuthLayer::Token(
+            timeout_at(*deadline, token_layer(identity))
+                .await
+                .map_err(|_| timed_out("getting a token", limit))??,
+        ),
+        None => auth_layer,
+    };
     // Blocks for as long as an auth provider's command runs, and cannot be stopped once
     // started.
     let build = tokio::task::spawn_blocking(move || {
@@ -558,6 +581,7 @@ async fn build_client(
             AuthLayer::None => builder.build(),
             #[cfg(feature = "desktop")]
             AuthLayer::Exec(layer) => builder.with_layer(&layer).build(),
+            AuthLayer::Token(layer) => builder.with_layer(&layer).build(),
         })
     });
     let client = timeout_at(*deadline, build)
@@ -587,6 +611,19 @@ async fn build_client(
         #[cfg(feature = "desktop")]
         exec_auth,
     })
+}
+
+/// The source's token on every request. The first token is asked for now, so that a provider
+/// that fails ends the connect with its own message.
+async fn token_layer(identity: &ClientIdentity) -> Result<TokenLayer, Failure> {
+    let layer = TokenLayer::new(identity.token.clone());
+    layer.prefetch().await.map_err(|e| {
+        Failure::new(
+            FailureKind::Unauthorized,
+            format!("Getting a token failed: {}", e.message),
+        )
+    })?;
+    Ok(layer)
 }
 
 pub(super) async fn run_discovery(
@@ -725,4 +762,158 @@ async fn collect_nodes(handle: &ClusterHandle, client: &Client) -> NodeFacts {
     };
     handle.log(LogLevel::Warn, format!("cannot list nodes: {failed}"));
     NodeFacts::default()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex as StdMutex;
+
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse as _;
+    use k8s_openapi::api::core::v1::Pod;
+    use kube::api::WatchParams;
+    use tokio::sync::broadcast;
+
+    use super::*;
+    use crate::auth_providers::StaticToken;
+    use crate::cluster::{ClientIdentity, Impersonation, SignInPrompt};
+
+    type Seen = Arc<StdMutex<Vec<(String, HeaderMap)>>>;
+
+    /// An API server that records each request's path and headers. `/version` answers as a
+    /// cluster does, an exec request gets a 400 Status (a refused upgrade), and anything else
+    /// an empty 200.
+    async fn recording_server() -> (String, Seen) {
+        let seen: Seen = Arc::default();
+        let recorded = seen.clone();
+        let router = axum::Router::new().fallback(move |request: axum::extract::Request| {
+            let recorded = recorded.clone();
+            async move {
+                let path = request.uri().path().to_owned();
+                recorded
+                    .lock()
+                    .unwrap()
+                    .push((path.clone(), request.headers().clone()));
+                if path == "/version" {
+                    return axum::Json(serde_json::json!({
+                        "major": "1",
+                        "minor": "37",
+                        "gitVersion": "v1.37.0",
+                        "gitCommit": "fake",
+                        "gitTreeState": "clean",
+                        "buildDate": "2026-01-01T00:00:00Z",
+                        "goVersion": "go1.25",
+                        "compiler": "gc",
+                        "platform": "linux/amd64",
+                    }))
+                    .into_response();
+                }
+                if path.ends_with("/exec") {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        axum::Json(serde_json::json!({
+                            "kind": "Status",
+                            "apiVersion": "v1",
+                            "status": "Failure",
+                            "message": "upgrade refused",
+                            "reason": "BadRequest",
+                            "code": 400,
+                        })),
+                    )
+                        .into_response();
+                }
+                StatusCode::OK.into_response()
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        (format!("http://{address}"), seen)
+    }
+
+    fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+        headers.get(name).and_then(|value| value.to_str().ok())
+    }
+
+    #[tokio::test]
+    async fn every_request_carries_the_token_and_the_identity() {
+        let (server, seen) = recording_server().await;
+        let dir = tempfile::tempdir().unwrap();
+        let kubeconfig = Kubeconfig::from_yaml(&format!(
+            "apiVersion: v1\nkind: Config\nclusters:\n- name: web\n  cluster:\n    server: {server}\n\
+             users:\n- name: web\n  user: {{}}\ncontexts:\n- name: web\n  context:\n    cluster: web\n    user: web\n"
+        ))
+        .unwrap();
+        let entry = ContextEntry {
+            id: "web".to_owned(),
+            context_name: "web".to_owned(),
+            cluster_name: "web".to_owned(),
+            user_name: "web".to_owned(),
+            namespace: None,
+            server: Some(server.clone()),
+            source_path: String::new(),
+            uses_exec: false,
+            exec_command: None,
+            insecure_tls: false,
+            problem: None,
+        };
+        let handle = ClusterHandle::new(&entry.id, dir.path(), broadcast::channel(16).0);
+        let identity = ClientIdentity {
+            token: Arc::new(StaticToken::new("secret-token")),
+            impersonation: Some(
+                Impersonation::new("alice", vec!["team-a".to_owned(), "team-b".to_owned()])
+                    .unwrap(),
+            ),
+        };
+        let sign_in: PromptSink = Arc::new(|_prompt: Option<SignInPrompt>| {});
+        let mut deadline = Instant::now() + Duration::from_secs(15);
+
+        let built = build_client(
+            &handle,
+            kubeconfig,
+            &entry,
+            &Classifier { exec_command: None },
+            &mut deadline,
+            &ConnectTimeouts::default(),
+            None,
+            Some(&identity),
+            sign_in,
+        )
+        .await
+        .unwrap();
+        let client = built.client;
+        client.apiserver_version().await.unwrap();
+        let pods: Api<Pod> = Api::namespaced(client.clone(), "default");
+        let _ = pods.watch(&WatchParams::default(), "0").await;
+        let exec =
+            http::Request::get("/api/v1/namespaces/default/pods/p/exec?command=true&stdout=true")
+                .body(Vec::new())
+                .unwrap();
+        let _ = client.connect(exec).await;
+
+        let seen = seen.lock().unwrap().clone();
+        let paths: Vec<&str> = seen.iter().map(|(path, _)| path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "/version",
+                "/api/v1/namespaces/default/pods",
+                "/api/v1/namespaces/default/pods/p/exec",
+            ]
+        );
+        for (path, headers) in &seen {
+            assert_eq!(
+                header(headers, "authorization"),
+                Some("Bearer secret-token"),
+                "{path}"
+            );
+            assert_eq!(header(headers, "impersonate-user"), Some("alice"), "{path}");
+            let groups: Vec<&str> = headers
+                .get_all("impersonate-group")
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .collect();
+            assert_eq!(groups, vec!["team-a", "team-b"], "{path}");
+        }
+    }
 }

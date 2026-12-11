@@ -236,7 +236,11 @@ pub(crate) struct ClusterHandle {
 }
 
 impl ClusterHandle {
-    fn new(id: &ClusterId, runtime_dir: &Path, events: broadcast::Sender<CoreEvent>) -> Self {
+    pub(super) fn new(
+        id: &ClusterId,
+        runtime_dir: &Path,
+        events: broadcast::Sender<CoreEvent>,
+    ) -> Self {
         Self {
             id: id.clone(),
             kubeconfig_path: runtime_dir.join(format!("{id}.yaml")),
@@ -564,6 +568,7 @@ async fn establish_routed(
         settings,
         timeouts,
         proxy.as_deref(),
+        None,
         deadline,
         sign_in,
     )

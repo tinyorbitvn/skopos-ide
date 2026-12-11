@@ -6,6 +6,7 @@ mod distribution;
 #[cfg(feature = "desktop")]
 mod exec_auth;
 mod exec_command;
+mod identity;
 mod manager;
 mod raw;
 mod sign_in;
@@ -25,6 +26,7 @@ pub(crate) use exec_command::ExecConsent;
 #[cfg(feature = "desktop")]
 pub(crate) use exec_command::{exec_command, ExecCommand};
 pub use exec_command::{ExecCommandKind, ExecEnvVar, ExecRequest, ExecRequestDetails};
+pub use identity::{ClientIdentity, Impersonation};
 pub(crate) use manager::{ClusterManager, HeldExec};
 pub use manager::{ConnectionLogEntry, LogLevel};
 pub(crate) use raw::get_raw;
