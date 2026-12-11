@@ -6,6 +6,7 @@ pub mod objects;
 pub mod proxy;
 
 mod identity;
+mod request_log;
 mod tokens;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -36,6 +37,7 @@ use objects::{
     Target,
 };
 pub use objects::{DenyRule, FakeResource};
+pub use request_log::{RecordedRequest, UNKNOWN_TOKEN};
 
 #[derive(Clone, Default)]
 pub struct FakeKubeConfig {
@@ -156,6 +158,8 @@ struct State_ {
     node_proxies: BTreeMap<String, ProxyHandler>,
     /// The bearer tokens the fake accepts (`tokens.rs`).
     tokens: tokens::TokenState,
+    /// Every request, oldest first (`request_log.rs`).
+    request_log: Vec<request_log::RecordedRequest>,
 }
 
 /// A served OpenAPI v3 document and the hash its URL carries.
@@ -450,6 +454,7 @@ impl FakeKube {
                     .collect(),
                 node_proxies: BTreeMap::new(),
                 tokens: tokens::TokenState::default(),
+                request_log: Vec::new(),
             }),
             events,
             stop_watches,
@@ -1181,6 +1186,7 @@ async fn count_and_auth(State(s): State<Shared>, req: Request, next: Next) -> Re
         let mut st = s.lock();
         *st.counts.entry(req.uri().path().to_string()).or_insert(0) += 1;
     }
+    request_log::record(&s, &req);
     if s.cfg.unauthorized {
         return status(401, "Unauthorized", "Unauthorized");
     }

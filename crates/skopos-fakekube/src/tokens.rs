@@ -55,6 +55,11 @@ impl TokenState {
             .map(|known| known.user.clone())
             .unwrap_or_else(|| DEFAULT_USER.to_owned())
     }
+
+    /// The label of `token`, if the fake knows it.
+    pub(crate) fn label_of(&self, token: &str) -> Option<&str> {
+        self.known.get(token).map(|known| known.label.as_str())
+    }
 }
 
 /// The bearer token of a request, without the `Bearer ` prefix.
