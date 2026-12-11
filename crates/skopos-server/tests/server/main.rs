@@ -3,6 +3,7 @@
 mod call;
 mod deps;
 mod health;
+mod logout;
 mod refresh;
 mod session_api;
 mod sign_in;

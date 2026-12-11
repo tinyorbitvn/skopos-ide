@@ -3,6 +3,8 @@
 pub mod claims;
 pub mod http;
 pub mod login;
+pub mod logout;
+pub mod logout_token;
 pub mod provider;
 pub mod refresh;
 
