@@ -684,3 +684,24 @@ t("unknown keys and wrong types are refused", () => {
   assert.match(fails(TARGET, { ...TARGET_BASE, credential: { kind: "digitalocean" } }), /kind/);
   assert.match(fails(TARGET, { ...TARGET_BASE, subject: { kind: "ServiceAccount", name: "x" } }), /kind/);
 });
+
+// ---------------------------------------------------------------- READMEs
+
+// The dotted paths of the leaves of a parsed values file. A non-empty plain object is walked
+// into; anything else (scalar, list, empty object) is a leaf.
+function leafPaths(value, prefix = "") {
+  const isObject = value !== null && typeof value === "object" && !Array.isArray(value);
+  if (!isObject || Object.keys(value).length === 0) {
+    return prefix === "" ? [] : [prefix];
+  }
+  return Object.entries(value).flatMap(([key, child]) => leafPaths(child, prefix === "" ? key : `${prefix}.${key}`));
+}
+
+for (const [label, dir] of [["skopos-web", WEB], ["skopos-web-target", TARGET]]) {
+  test(`the ${label} README lists every value of values.yaml`, () => {
+    const values = YAML.parse(fs.readFileSync(path.join(dir, "values.yaml"), "utf8"));
+    const readme = fs.readFileSync(path.join(dir, "README.md"), "utf8");
+    const missing = leafPaths(values).filter((leaf) => !readme.includes(`\`${leaf}\``));
+    assert.deepEqual(missing, []);
+  });
+}
