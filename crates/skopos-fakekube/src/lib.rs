@@ -2486,9 +2486,16 @@ fn pod_log(
     resp
 }
 
-async fn access_review(State(s): State<Shared>, Json(mut review): Json<Value>) -> Response {
+async fn access_review(
+    State(s): State<Shared>,
+    headers: HeaderMap,
+    Json(mut review): Json<Value>,
+) -> Response {
     if s.cfg.fail_access_reviews {
         return status(500, "InternalError", "access reviews are failing");
+    }
+    if !review.is_object() {
+        return status(400, "BadRequest", "the request body is not an object");
     }
     let attrs = review.pointer("/spec/resourceAttributes");
     let text = |k: &str| {
@@ -2499,11 +2506,30 @@ async fn access_review(State(s): State<Shared>, Json(mut review): Json<Value>) -
             .map(str::to_owned)
     };
     let (verb, resource, namespace) = (text("verb"), text("resource"), text("namespace"));
+    let (subresource, name) = (text("subresource"), text("name"));
     let denied = match (verb.as_deref(), resource.as_deref()) {
         // A review for `*` asks whether nothing limits the user.
         (Some("*"), _) | (_, Some("*")) => s.limited(),
         (Some(verb), Some(resource)) => s.denied(verb, resource, namespace.as_deref()),
         _ => false,
+    };
+    // The same question for the identity the request impersonates, if any.
+    let identity_denied = {
+        let st = s.lock();
+        match (verb.as_deref(), resource.as_deref()) {
+            (Some("impersonate"), Some("groups")) => {
+                !authz::may_impersonate_group(&st.authz, name.as_deref())
+            }
+            (Some("*"), _) | (_, Some("*")) => authz::limits(&st.authz, &headers),
+            (Some(verb), Some(resource)) => {
+                let requested = match subresource.as_deref() {
+                    Some(sub) => format!("{resource}/{sub}"),
+                    None => resource.to_owned(),
+                };
+                authz::denies(&st.authz, &headers, verb, &requested, namespace.as_deref())
+            }
+            _ => false,
+        }
     };
     if let (Some(verb), Some(resource)) = (verb, resource) {
         s.lock().access_reviews.push(AccessReview {
@@ -2512,7 +2538,9 @@ async fn access_review(State(s): State<Shared>, Json(mut review): Json<Value>) -
             namespace,
         });
     }
-    review["status"] = json!({ "allowed": !(s.cfg.deny_all_access_reviews || denied) });
+    review["status"] = json!({
+        "allowed": !(s.cfg.deny_all_access_reviews || denied || identity_denied)
+    });
     if review.get("apiVersion").is_none() {
         review["apiVersion"] = json!("authorization.k8s.io/v1");
     }
@@ -2522,10 +2550,15 @@ async fn access_review(State(s): State<Shared>, Json(mut review): Json<Value>) -
     json_code(StatusCode::CREATED, review)
 }
 
-/// The rules of one namespace: each served resource with the verbs no deny rule takes away.
+/// The rules of one namespace: each served resource with the verbs no deny rule takes away,
+/// for the identity the request impersonates when it impersonates one.
 /// The fake does not know which rules are cluster-wide, so cluster-scoped kinds are listed too,
 /// as a RoleBinding to a ClusterRole would list them.
-async fn rules_review(State(s): State<Shared>, Json(mut review): Json<Value>) -> Response {
+async fn rules_review(
+    State(s): State<Shared>,
+    headers: HeaderMap,
+    Json(mut review): Json<Value>,
+) -> Response {
     if s.cfg.fail_access_reviews {
         return status(500, "InternalError", "access reviews are failing");
     }
@@ -2537,10 +2570,12 @@ async fn rules_review(State(s): State<Shared>, Json(mut review): Json<Value>) ->
     else {
         return status(400, "BadRequest", "no namespace on request");
     };
+    let resources = served(&s);
+    let st = s.lock();
     let rules: Vec<Value> = if s.cfg.deny_all_access_reviews || s.cfg.incomplete_rules_reviews {
         Vec::new()
     } else {
-        served(&s)
+        resources
             .iter()
             .filter_map(|r| {
                 let verbs: Vec<&str> = r
@@ -2548,6 +2583,9 @@ async fn rules_review(State(s): State<Shared>, Json(mut review): Json<Value>) ->
                     .iter()
                     .copied()
                     .filter(|verb| !s.denied(verb, &r.plural, Some(&namespace)))
+                    .filter(|verb| {
+                        !authz::denies(&st.authz, &headers, verb, &r.plural, Some(&namespace))
+                    })
                     .collect();
                 (!verbs.is_empty()).then(
                     || json!({ "verbs": verbs, "apiGroups": [r.group], "resources": [r.plural] }),
@@ -2555,6 +2593,7 @@ async fn rules_review(State(s): State<Shared>, Json(mut review): Json<Value>) ->
             })
             .collect()
     };
+    drop(st);
     let mut status_body = json!({
         "resourceRules": rules,
         "nonResourceRules": [],

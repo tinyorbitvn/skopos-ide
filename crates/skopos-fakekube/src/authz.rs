@@ -193,3 +193,26 @@ impl FakeKube {
         self.inner.lock().authz.impersonable_groups = groups;
     }
 }
+
+/// Whether any identity rule applies to the request's impersonated identity, so a review for
+/// `*` answers `allowed: false`. Always false without `Impersonate-User`.
+pub(crate) fn limits(authz: &AuthzState, headers: &HeaderMap) -> bool {
+    let Some(user) = impersonated_user(headers) else {
+        return false;
+    };
+    let groups = impersonated_groups(headers);
+    authz
+        .rules
+        .iter()
+        .any(|rule| rule.applies_to(&user, &groups))
+}
+
+/// Whether the server may impersonate the group `name`, as a review for `impersonate` on
+/// `groups` asks.
+pub(crate) fn may_impersonate_group(authz: &AuthzState, name: Option<&str>) -> bool {
+    match (&authz.impersonable_groups, name) {
+        (None, _) => true,
+        (Some(allowed), Some(name)) => allowed.iter().any(|group| group == name),
+        (Some(_), None) => false,
+    }
+}
