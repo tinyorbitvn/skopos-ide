@@ -29,5 +29,6 @@ tracing-subscriber.workspace = true
 url = "2"
 
 [dev-dependencies]
+skopos-fakeoidc = { path = "../skopos-fakeoidc" }
 tempfile.workspace = true
 tokio-tungstenite = "0.29"

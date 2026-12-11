@@ -5,6 +5,7 @@ pub mod client;
 pub mod clock;
 pub mod commands;
 pub mod config;
+pub mod cookies;
 pub mod guards;
 pub mod health;
 pub mod maintenance;

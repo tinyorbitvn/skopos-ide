@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use futures::{SinkExt, StreamExt};
+use skopos_fakeoidc::{FakeOidc, FakePerson};
 use skopos_server::audit::MemorySink;
 use skopos_server::clock::ManualClock;
 use skopos_server::commands::CommandTable;
@@ -355,5 +356,89 @@ impl TestServer {
             .await
             .expect("request");
         Answer::read(response).await
+    }
+}
+
+/// A fake provider and a server that has read its discovery document.
+pub async fn with_provider(mut setup: Setup, person: FakePerson) -> (FakeOidc, TestServer) {
+    let fake = FakeOidc::start(person)
+        .await
+        .expect("the fake provider starts");
+    setup.issuer = fake.issuer();
+    let server = TestServer::start(setup).await;
+    server.wait_ready().await;
+    (fake, server)
+}
+
+/// Every `Set-Cookie` header of `answer`, in order.
+pub fn set_cookie_lines(answer: &Answer) -> Vec<String> {
+    answer
+        .headers
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .map(str::to_string)
+        .collect()
+}
+
+/// The `name=value` part of the `Set-Cookie` line for `name`.
+pub fn cookie_pair(answer: &Answer, name: &str) -> Option<String> {
+    let prefix = format!("{name}=");
+    set_cookie_lines(answer)
+        .into_iter()
+        .find(|line| line.starts_with(&prefix))
+        .and_then(|line| line.split(';').next().map(str::to_string))
+}
+
+impl TestServer {
+    /// Waits up to 5 s for `/readyz` to answer 200.
+    pub async fn wait_ready(&self) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while self.get("/readyz").await.status != 200 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "discovery did not finish within 5 s"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// `GET /auth/login?returnTo=<return_to>`.
+    pub async fn begin_sign_in(&self, return_to: &str) -> Answer {
+        let encoded: String = url::form_urlencoded::byte_serialize(return_to.as_bytes()).collect();
+        self.get(&format!("/auth/login?returnTo={encoded}")).await
+    }
+
+    /// Follows the redirect of `begin` to the provider; returns the path and query of the
+    /// callback the provider sends the browser to.
+    pub async fn authorize(&self, begin: &Answer) -> String {
+        let location = begin
+            .header("location")
+            .expect("a redirect to the provider");
+        let answer =
+            Answer::read(self.client.get(&location).send().await.expect("authorize")).await;
+        assert_eq!(answer.status, 302, "the provider redirects back");
+        let back = answer.header("location").expect("the callback location");
+        back.strip_prefix(PUBLIC_URL)
+            .expect("the callback is on publicUrl")
+            .to_string()
+    }
+
+    /// `GET <callback>` with the login cookie `begin` set.
+    pub async fn finish_sign_in(&self, callback: &str, begin: &Answer) -> Answer {
+        let mut request = self.client.get(self.url(callback));
+        if let Some(pair) = cookie_pair(begin, skopos_server::wire::LOGIN_COOKIE) {
+            request = request.header("cookie", pair);
+        }
+        Answer::read(request.send().await.expect("callback")).await
+    }
+
+    /// Signs in through the provider; returns the `Cookie` header value of the new session.
+    pub async fn sign_in(&self) -> String {
+        let begin = self.begin_sign_in("/").await;
+        let callback = self.authorize(&begin).await;
+        let done = self.finish_sign_in(&callback, &begin).await;
+        assert_eq!(done.status, 302, "the callback redirects");
+        cookie_pair(&done, skopos_server::wire::SESSION_COOKIE).expect("a session cookie")
     }
 }

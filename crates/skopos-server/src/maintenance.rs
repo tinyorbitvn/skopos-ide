@@ -1,9 +1,11 @@
-//! Background work: the maintenance tick, the session forwarder and the socket watcher.
+//! Background work: discovery, the maintenance tick, the session forwarder and the socket
+//! watcher.
 
 use std::sync::Arc;
 
 use tokio::task::JoinHandle;
 
+use crate::oidc::provider;
 use crate::state::AppState;
 use crate::transport;
 
@@ -12,6 +14,7 @@ pub fn spawn_background(state: &AppState) -> Vec<JoinHandle<()>> {
     vec![
         state.sessions.spawn_removed_forwarder(),
         transport::spawn_session_watcher(Arc::clone(&state.sessions), state.tabs.clone()),
+        provider::spawn_discovery(state.clone()),
         spawn_maintenance(state.clone()),
     ]
 }

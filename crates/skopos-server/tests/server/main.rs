@@ -4,6 +4,7 @@ mod call;
 mod deps;
 mod health;
 mod session_api;
+mod sign_in;
 mod static_files;
 mod support;
 mod wire_fixtures;
