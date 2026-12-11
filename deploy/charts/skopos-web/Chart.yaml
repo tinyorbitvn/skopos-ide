@@ -1,0 +1,6 @@
+apiVersion: v2
+name: skopos-web
+description: SkoposIDE web edition server
+type: application
+version: 0.20.0
+appVersion: "0.20.0"
