@@ -1,0 +1,23 @@
+# SkoposIDE web edition: values of the skopos-web-target chart.
+# Install it on each target cluster. The names in `groups` and `users` are final Kubernetes
+# names, prefix included (the server's groupsPrefix, for example "oidc:platform-team").
+
+credential:
+  # serviceAccountToken: the chart makes the ServiceAccount the server uses.
+  # inCluster, aws, azure, gcp: the identity is outside the chart; set `subject`.
+  kind: serviceAccountToken
+
+# serviceAccountToken only: render the Namespace skopos-web.
+createNamespace: true
+
+# Required, at least one: the groups the server may impersonate.
+groups: []
+
+# Optional: the users the server may impersonate. Empty means any user.
+users: []
+
+# Every kind except serviceAccountToken: who the ClusterRole is bound to.
+# For inCluster the user is system:serviceaccount:<namespace>:<name> of the server's ServiceAccount.
+subject:
+  kind: ""
+  name: ""

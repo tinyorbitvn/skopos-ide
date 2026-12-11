@@ -582,3 +582,105 @@ t("skopos-web lints with one entry of each sort", () => {
   const run = helm(["lint", WEB], withClusters(SA_ENTRY, AWS_ENTRY));
   assert.equal(run.status, 0, run.stdout + run.stderr);
 });
+
+// ---------------------------------------------------------------- skopos-web-target
+
+const TARGET_BASE = { groups: ["oidc:platform-team", "oidc:team-a"] };
+
+t("skopos-web-target lints", () => {
+  const run = helm(["lint", TARGET], TARGET_BASE);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+});
+
+t("the serviceAccountToken kind renders all six objects", () => {
+  assert.deepEqual(names(objects(TARGET, TARGET_BASE)), [
+    "ClusterRole/skopos-web-impersonate",
+    "ClusterRoleBinding/skopos-web-impersonate",
+    "Namespace/skopos-web",
+    "Role/skopos-web-token",
+    "RoleBinding/skopos-web-token",
+    "ServiceAccount/skopos-web",
+  ]);
+});
+
+t("the ClusterRole impersonates any user and only the listed groups", () => {
+  const role = find(objects(TARGET, TARGET_BASE), "ClusterRole", "skopos-web-impersonate");
+  assert.deepEqual(role.rules, [
+    { apiGroups: [""], resources: ["users"], verbs: ["impersonate"] },
+    { apiGroups: [""], resources: ["groups"], verbs: ["impersonate"], resourceNames: ["oidc:platform-team", "oidc:team-a"] },
+  ]);
+});
+
+t("a users list limits impersonation of users by name", () => {
+  const values = { ...TARGET_BASE, users: ["oidc:alice", "oidc:bob"] };
+  const role = find(objects(TARGET, values), "ClusterRole", "skopos-web-impersonate");
+  assert.deepEqual(role.rules[0], {
+    apiGroups: [""],
+    resources: ["users"],
+    verbs: ["impersonate"],
+    resourceNames: ["oidc:alice", "oidc:bob"],
+  });
+});
+
+t("the token Role lets the ServiceAccount create a token for itself only", () => {
+  const objs = objects(TARGET, TARGET_BASE);
+  const role = find(objs, "Role", "skopos-web-token");
+  assert.equal(role.metadata.namespace, "skopos-web");
+  assert.deepEqual(role.rules, [
+    { apiGroups: [""], resources: ["serviceaccounts/token"], verbs: ["create"], resourceNames: ["skopos-web"] },
+  ]);
+  const binding = find(objs, "RoleBinding", "skopos-web-token");
+  assert.equal(binding.metadata.namespace, "skopos-web");
+  assert.deepEqual(binding.roleRef, { apiGroup: "rbac.authorization.k8s.io", kind: "Role", name: "skopos-web-token" });
+  assert.deepEqual(binding.subjects, [{ kind: "ServiceAccount", name: "skopos-web", namespace: "skopos-web" }]);
+});
+
+t("the ClusterRoleBinding binds the impersonation role to the ServiceAccount", () => {
+  const binding = find(objects(TARGET, TARGET_BASE), "ClusterRoleBinding", "skopos-web-impersonate");
+  assert.deepEqual(binding.roleRef, { apiGroup: "rbac.authorization.k8s.io", kind: "ClusterRole", name: "skopos-web-impersonate" });
+  assert.deepEqual(binding.subjects, [{ kind: "ServiceAccount", name: "skopos-web", namespace: "skopos-web" }]);
+});
+
+t("createNamespace false leaves the Namespace out and keeps the rest in skopos-web", () => {
+  const objs = objects(TARGET, { ...TARGET_BASE, createNamespace: false });
+  assert.equal(find(objs, "Namespace", "skopos-web"), undefined);
+  assert.equal(find(objs, "ServiceAccount", "skopos-web").metadata.namespace, "skopos-web");
+});
+
+t("a cloud identity renders the ClusterRole and a ClusterRoleBinding to its subject only", () => {
+  for (const kind of ["aws", "azure", "gcp", "inCluster"]) {
+    for (const subject of [
+      { kind: "User", name: "skopos-web" },
+      { kind: "Group", name: "skopos-web-servers" },
+    ]) {
+      const objs = objects(TARGET, { ...TARGET_BASE, credential: { kind }, subject });
+      assert.deepEqual(names(objs), [
+        "ClusterRole/skopos-web-impersonate",
+        "ClusterRoleBinding/skopos-web-impersonate",
+      ], kind);
+      const binding = find(objs, "ClusterRoleBinding", "skopos-web-impersonate");
+      assert.deepEqual(binding.subjects, [
+        { apiGroup: "rbac.authorization.k8s.io", kind: subject.kind, name: subject.name },
+      ]);
+    }
+  }
+});
+
+t("a cloud identity needs a subject", () => {
+  const stderr = fails(TARGET, { ...TARGET_BASE, credential: { kind: "aws" } });
+  assert.match(stderr, /subject/);
+  const half = fails(TARGET, { ...TARGET_BASE, credential: { kind: "gcp" }, subject: { kind: "User" } });
+  assert.match(half, /subject/);
+});
+
+t("an empty groups list fails and names groups", () => {
+  assert.match(fails(TARGET, {}), /groups/);
+  assert.match(fails(TARGET, { groups: [] }), /groups/);
+});
+
+t("unknown keys and wrong types are refused", () => {
+  assert.match(fails(TARGET, { ...TARGET_BASE, group: ["x"] }), /group/);
+  assert.match(fails(TARGET, { ...TARGET_BASE, createNamespace: "yes" }), /createNamespace/);
+  assert.match(fails(TARGET, { ...TARGET_BASE, credential: { kind: "digitalocean" } }), /kind/);
+  assert.match(fails(TARGET, { ...TARGET_BASE, subject: { kind: "ServiceAccount", name: "x" } }), /kind/);
+});

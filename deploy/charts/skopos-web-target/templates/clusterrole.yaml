@@ -1,0 +1,22 @@
+{{- if not .Values.groups }}
+{{- fail "groups must list at least one group name, with its prefix (for example oidc:platform-team)" }}
+{{- end }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: skopos-web-impersonate
+  labels:
+    {{- include "skopos-web-target.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["users"]
+    verbs: ["impersonate"]
+    {{- with .Values.users }}
+    resourceNames:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+  - apiGroups: [""]
+    resources: ["groups"]
+    verbs: ["impersonate"]
+    resourceNames:
+      {{- toYaml .Values.groups | nindent 6 }}
