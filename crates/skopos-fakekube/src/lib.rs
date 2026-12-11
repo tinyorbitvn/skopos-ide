@@ -8,6 +8,7 @@ pub mod proxy;
 mod authz;
 mod endpoints;
 mod identity;
+mod rbac;
 mod request_log;
 mod token_request;
 mod tokens;
@@ -42,6 +43,7 @@ use objects::{
     Target,
 };
 pub use objects::{DenyRule, FakeResource};
+pub use rbac::rbac_resources;
 pub use request_log::{RecordedRequest, UNKNOWN_TOKEN};
 pub use token_request::{rfc3339, service_account_jwt, IssuedToken, TOKEN_ISSUER};
 
