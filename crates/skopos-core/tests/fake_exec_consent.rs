@@ -1,6 +1,6 @@
 //! Consent before a kubeconfig runs a program, against the fake API server.
 //! Every kubeconfig lives in a temp `<home>/.kube`; `KUBECONFIG` is never read.
-#![cfg(unix)]
+#![cfg(all(unix, feature = "desktop"))]
 
 use std::future::Future;
 use std::path::{Path, PathBuf};

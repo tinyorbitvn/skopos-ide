@@ -20,7 +20,9 @@ use super::connect::{
 };
 #[cfg(feature = "desktop")]
 use super::exec_auth::ExecAuth;
-use super::exec_command::{exec_command, ExecCommand, ExecEnvVar, ExecRequest, ExecRequestDetails};
+use super::exec_command::{
+    build_refusal, exec_command, ExecCommand, ExecEnvVar, ExecRequest, ExecRequestDetails,
+};
 use super::sign_in::{PromptSink, SignInPrompt};
 use super::state::{ConnectionState, FailureKind};
 use crate::app_core::CoreEvent;
@@ -439,37 +441,42 @@ async fn run_attempt(
     };
     let mut held_exec = None;
     let outcome = match prepared {
-        Ok(Ok(prepared)) => {
-            // The approval covers the tunnel's target, not this run's gateway URL (spec §5.7).
-            let trust = route
-                .as_ref()
-                .map(|route| with_proxy_url(&prepared.source, &route.trust_marker()));
-            match refused_exec(
-                trust.as_ref().unwrap_or(&prepared.source),
-                &entry,
-                allowed.as_deref(),
-            ) {
-                // Before `establish`, where the program runs.
-                Some(refused) => {
-                    let failure = refused.failure();
-                    held_exec = Some(refused);
-                    Err(failure)
+        Ok(Ok(prepared)) => match build_refusal(&prepared.source) {
+            // Before the consent check: this build never runs the program, so there is
+            // nothing to allow.
+            Some(message) => Err(Failure::new(FailureKind::Other, message)),
+            None => {
+                // The approval covers the tunnel's target, not this run's gateway URL (spec §5.7).
+                let trust = route
+                    .as_ref()
+                    .map(|route| with_proxy_url(&prepared.source, &route.trust_marker()));
+                match refused_exec(
+                    trust.as_ref().unwrap_or(&prepared.source),
+                    &entry,
+                    allowed.as_deref(),
+                ) {
+                    // Before `establish`, where the program runs.
+                    Some(refused) => {
+                        let failure = refused.failure();
+                        held_exec = Some(refused);
+                        Err(failure)
+                    }
+                    None => tokio::select! {
+                        biased;
+                        () = token.cancelled() => Err(Failure::new(FailureKind::Other, "cancelled")),
+                        outcome = establish_routed(
+                            &handle,
+                            prepared,
+                            &entry,
+                            &settings,
+                            &timeouts,
+                            route.as_ref(),
+                            sign_in_sink(&handle, &token),
+                        ) => outcome,
+                    },
                 }
-                None => tokio::select! {
-                    biased;
-                    () = token.cancelled() => Err(Failure::new(FailureKind::Other, "cancelled")),
-                    outcome = establish_routed(
-                        &handle,
-                        prepared,
-                        &entry,
-                        &settings,
-                        &timeouts,
-                        route.as_ref(),
-                        sign_in_sink(&handle, &token),
-                    ) => outcome,
-                },
             }
-        }
+        },
         Ok(Err(failure)) => Err(failure),
         Err(e) => Err(Failure::new(
             FailureKind::Other,

@@ -22,7 +22,7 @@ use tokio::time::{timeout, timeout_at, Instant};
 use super::distribution::detect_distribution;
 #[cfg(feature = "desktop")]
 use super::exec_auth::{self, ExecAuth, ExecAuthLayer, Limits, RunError, TakeOver};
-use super::exec_command::exec_command;
+use super::exec_command::{build_refusal, exec_command};
 use super::manager::{ClusterHandle, LogLevel};
 use super::sign_in::PromptSink;
 #[cfg(feature = "desktop")]
@@ -491,6 +491,10 @@ async fn build_client(
     sign_in: PromptSink,
 ) -> Result<Built, Failure> {
     let limit = connect_limit(entry, timeouts);
+    // Before `kube` reads the kubeconfig: it would run the program while loading it.
+    if let Some(message) = build_refusal(&kubeconfig) {
+        return Err(Failure::new(FailureKind::Other, message));
+    }
     let options = KubeConfigOptions {
         context: Some(entry.context_name.clone()),
         ..Default::default()

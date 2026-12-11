@@ -300,6 +300,7 @@ async fn an_export_keeps_the_source_proxy_url() {
     );
 }
 
+#[cfg(feature = "desktop")]
 #[tokio::test]
 async fn the_exec_approval_survives_a_restart_and_follows_the_tunnel() {
     let root = tempfile::tempdir().unwrap();
