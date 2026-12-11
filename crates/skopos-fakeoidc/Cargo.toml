@@ -1,0 +1,21 @@
+[package]
+name = "skopos-fakeoidc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+base64 = "0.22"
+futures.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2"] }
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+url = "2"
+
+[dev-dependencies]
+openidconnect.workspace = true
