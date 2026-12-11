@@ -6,6 +6,7 @@ pub mod objects;
 pub mod proxy;
 
 mod authz;
+mod endpoints;
 mod identity;
 mod request_log;
 mod token_request;
@@ -34,6 +35,7 @@ use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
 pub use authz::IdentityDenyRule;
+pub use endpoints::{endpoint_slice_resource, FakeEndpoint};
 pub use identity::ClientIdentity;
 use objects::{
     default_resources, field_selector_matches, label_selector_matches, merge_patch, parse_path,
