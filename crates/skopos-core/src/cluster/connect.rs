@@ -30,6 +30,7 @@ use super::sign_in::PromptSink;
 use super::sign_in::SignInPrompt;
 use super::state::{ClusterInfo, FailureKind};
 use crate::auth_providers::TokenLayer;
+use crate::catalog::source::SourceCluster;
 use crate::error::{
     auth_error_text, error_chain, find_auth_error, friendly_transport_message, sanitize_text,
     CoreResult, ErrorCode, IpcError,
@@ -172,6 +173,54 @@ pub(crate) fn prepare_kubeconfig(
     Ok(Prepared {
         source,
         proxy_origin: ProxyOrigin::Tunnel { source_proxy_url },
+    })
+}
+
+/// Writes `{id}.yaml` for a list's cluster (`catalog::source`): its server, CA and proxy, and
+/// a user with no credentials, since the token comes from the source on each request. Reads
+/// it back as `prepare_kubeconfig` does.
+pub(crate) fn prepare_source_kubeconfig(
+    cluster: &SourceCluster,
+    dest: &Path,
+) -> Result<Prepared, Failure> {
+    use base64::Engine as _;
+    let mut details = serde_json::Map::new();
+    details.insert("server".to_owned(), cluster.server.clone().into());
+    if let Some(ca) = &cluster.ca_pem {
+        details.insert(
+            "certificate-authority-data".to_owned(),
+            base64::engine::general_purpose::STANDARD.encode(ca).into(),
+        );
+    }
+    if let Some(proxy) = &cluster.proxy_url {
+        details.insert("proxy-url".to_owned(), proxy.clone().into());
+    }
+    let kubeconfig = serde_json::json!({
+        "apiVersion": "v1",
+        "kind": "Config",
+        "clusters": [{ "name": cluster.id, "cluster": details }],
+        "users": [{ "name": cluster.id, "user": {} }],
+        "contexts": [{
+            "name": cluster.name,
+            "context": { "cluster": cluster.id, "user": cluster.id },
+        }],
+        "current-context": cluster.name,
+    });
+    let cannot = |message: String| {
+        Failure::new(
+            FailureKind::Other,
+            format!(
+                "cannot prepare a kubeconfig for {}: {message}",
+                cluster.name
+            ),
+        )
+    };
+    let bytes = serde_json::to_vec_pretty(&kubeconfig).map_err(|e| cannot(e.to_string()))?;
+    crate::kubeconfig::write_private(dest, &bytes).map_err(|e| cannot(e.message))?;
+    let source = Kubeconfig::read_from(dest).map_err(|e| config_failure(&cluster.name, &e))?;
+    Ok(Prepared {
+        source,
+        proxy_origin: ProxyOrigin::Source,
     })
 }
 

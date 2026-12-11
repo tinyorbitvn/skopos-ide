@@ -5,16 +5,16 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::CertificateDer;
 use tokio::sync::watch;
 
 use crate::auth_providers::TokenProvider;
-use crate::cluster::Impersonation;
+use crate::cluster::{ClientIdentity, Impersonation};
 use crate::error::{CoreResult, ErrorCode, IpcError};
-use crate::kubeconfig::ClusterId;
+use crate::kubeconfig::{ClusterId, ContextEntry, SyncSnapshot};
 use crate::policy::ClusterPolicy;
 use crate::resources::is_path_segment;
 
@@ -64,6 +64,35 @@ impl SourceCluster {
             && self.impersonation == other.impersonation
             && self.namespaces == other.namespaces
             && Arc::ptr_eq(&self.token, &other.token)
+    }
+
+    /// The catalog's entry: a context named after the cluster, with no file behind it.
+    pub(crate) fn entry(&self) -> ContextEntry {
+        ContextEntry {
+            id: self.id.clone(),
+            context_name: self.name.clone(),
+            cluster_name: self.name.clone(),
+            user_name: self
+                .impersonation
+                .as_ref()
+                .map(|impersonation| impersonation.user().to_owned())
+                .unwrap_or_default(),
+            namespace: None,
+            server: Some(self.server.clone()),
+            source_path: String::new(),
+            uses_exec: false,
+            exec_command: None,
+            insecure_tls: false,
+            problem: None,
+        }
+    }
+
+    /// What `build_client` sends as and for.
+    pub(crate) fn identity(&self) -> ClientIdentity {
+        ClientIdentity {
+            token: self.token.clone(),
+            impersonation: self.impersonation.clone(),
+        }
     }
 }
 
@@ -127,25 +156,45 @@ fn check(clusters: &[SourceCluster]) -> CoreResult<()> {
     Ok(())
 }
 
+fn snapshot_of(clusters: &[SourceCluster]) -> SyncSnapshot {
+    SyncSnapshot {
+        entries: clusters.iter().map(SourceCluster::entry).collect(),
+        warnings: Vec::new(),
+    }
+}
+
 /// The clusters a server gives a core. Clones share one list, so the server keeps a clone and
 /// replaces the list while the core follows it.
 #[derive(Clone)]
 pub struct SourceList {
     clusters: Arc<watch::Sender<Vec<SourceCluster>>>,
+    /// The catalog's view of `clusters`, as the kubeconfig sync gives the desktop's.
+    snapshots: Arc<watch::Sender<SyncSnapshot>>,
+    /// Held across a replace, so two replaces cannot leave the two views apart.
+    replacing: Arc<Mutex<()>>,
 }
 
 impl SourceList {
     pub fn new(clusters: Vec<SourceCluster>) -> CoreResult<SourceList> {
         check(&clusters)?;
         Ok(SourceList {
+            snapshots: Arc::new(watch::Sender::new(snapshot_of(&clusters))),
             clusters: Arc::new(watch::Sender::new(clusters)),
+            replacing: Arc::new(Mutex::new(())),
         })
     }
 
     /// Makes `clusters` the list. A list that fails the checks of `new` changes nothing.
     pub fn replace(&self, clusters: Vec<SourceCluster>) -> CoreResult<()> {
         check(&clusters)?;
+        let _replacing = self
+            .replacing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let snapshot = snapshot_of(&clusters);
+        // The clusters first: a connect that reads the new catalog finds its cluster.
         self.clusters.send_replace(clusters);
+        self.snapshots.send_replace(snapshot);
         Ok(())
     }
 
@@ -163,6 +212,11 @@ impl SourceList {
 
     pub fn subscribe(&self) -> watch::Receiver<Vec<SourceCluster>> {
         self.clusters.subscribe()
+    }
+
+    /// The catalog's view, for the core that follows this list.
+    pub(crate) fn snapshots(&self) -> watch::Receiver<SyncSnapshot> {
+        self.snapshots.subscribe()
     }
 }
 

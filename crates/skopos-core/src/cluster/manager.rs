@@ -15,17 +15,19 @@ use tokio_util::sync::CancellationToken;
 use ts_rs::TS;
 
 use super::connect::{
-    connect_limit, establish, prepare_kubeconfig, run_discovery, with_proxy_url, ConnectTimeouts,
-    Established, Failure, Prepared, ProxyOrigin,
+    connect_limit, establish, prepare_kubeconfig, prepare_source_kubeconfig, run_discovery,
+    with_proxy_url, ConnectTimeouts, Established, Failure, Prepared, ProxyOrigin,
 };
 #[cfg(feature = "desktop")]
 use super::exec_auth::ExecAuth;
 use super::exec_command::{
     build_refusal, exec_command, ExecCommand, ExecEnvVar, ExecRequest, ExecRequestDetails,
 };
+use super::identity::ClientIdentity;
 use super::sign_in::{PromptSink, SignInPrompt};
 use super::state::{ConnectionState, FailureKind};
 use crate::app_core::CoreEvent;
+use crate::catalog::source::SourceCluster;
 use crate::error::{sanitize_text, CoreResult, ErrorCode, IpcError};
 use crate::kubeconfig::{ClusterId, ContextEntry};
 use crate::paths::create_private_dir;
@@ -419,6 +421,7 @@ impl ClusterHandle {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_attempt(
     handle: Arc<ClusterHandle>,
     token: CancellationToken,
@@ -427,6 +430,7 @@ async fn run_attempt(
     allowed: Option<String>,
     timeouts: ConnectTimeouts,
     route: Option<TunnelRoute>,
+    direct: Option<SourceCluster>,
 ) {
     let _running = handle.attempt.lock().await;
     if token.is_cancelled() {
@@ -440,9 +444,14 @@ async fn run_attempt(
         let entry = entry.clone();
         let path = handle.kubeconfig_path.clone();
         let proxy = route.as_ref().map(|route| route.url.expose().to_owned());
-        tokio::task::spawn_blocking(move || prepare_kubeconfig(&entry, &path, proxy.as_deref()))
-            .await
+        let direct = direct.clone();
+        tokio::task::spawn_blocking(move || match &direct {
+            Some(cluster) => prepare_source_kubeconfig(cluster, &path),
+            None => prepare_kubeconfig(&entry, &path, proxy.as_deref()),
+        })
+        .await
     };
+    let identity = direct.as_ref().map(SourceCluster::identity);
     let mut held_exec = None;
     let outcome = match prepared {
         Ok(Ok(prepared)) => match build_refusal(&prepared.source) {
@@ -475,6 +484,7 @@ async fn run_attempt(
                             &settings,
                             &timeouts,
                             route.as_ref(),
+                            identity.as_ref(),
                             sign_in_sink(&handle, &token),
                         ) => outcome,
                     },
@@ -529,6 +539,7 @@ fn sign_in_sink(handle: &Arc<ClusterHandle>, token: &CancellationToken) -> Promp
 }
 
 /// Probes the tunnel when the cluster has one, then establishes (tunnels spec §5.7).
+#[allow(clippy::too_many_arguments)]
 async fn establish_routed(
     handle: &ClusterHandle,
     prepared: Prepared,
@@ -536,6 +547,7 @@ async fn establish_routed(
     settings: &ClusterSettings,
     timeouts: &ConnectTimeouts,
     route: Option<&TunnelRoute>,
+    identity: Option<&ClientIdentity>,
     sign_in: PromptSink,
 ) -> Result<Established, Failure> {
     if let Some(route) = route {
@@ -568,7 +580,7 @@ async fn establish_routed(
         settings,
         timeouts,
         proxy.as_deref(),
-        None,
+        identity,
         deadline,
         sign_in,
     )
@@ -622,12 +634,14 @@ impl ClusterManager {
     /// runs in its own task, so a caller going away neither stops it nor leaves it stuck.
     /// `allowed` is the fingerprint of the exec command the user allowed for this cluster;
     /// `route` is the cluster's tunnel, dropped when this call joins a running attempt.
+    /// `direct` is a list's cluster (`catalog::source`), connected with its own identity.
     pub(crate) async fn connect(
         &self,
         entry: ContextEntry,
         settings: ClusterSettings,
         allowed: Option<String>,
         route: Option<TunnelRoute>,
+        direct: Option<SourceCluster>,
     ) -> ConnectionState {
         let handle = self
             .handles
@@ -651,6 +665,7 @@ impl ClusterManager {
                 allowed,
                 timeouts,
                 route,
+                direct,
             ));
         }
         handle.settled().await
