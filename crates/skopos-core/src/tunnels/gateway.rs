@@ -233,6 +233,7 @@ impl AppCore {
                     status_reason(&format!("Tunnel \"{}\" timed out", def.name))
                 ))
             }
+            #[cfg(feature = "desktop")]
             Err(DialError::Reconnecting(_)) => {
                 tracing::info!("tunnel {}: {target} waits for a reconnect", def.name);
                 Err(format!(

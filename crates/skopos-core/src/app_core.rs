@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use dashmap::DashMap;
+#[cfg(feature = "desktop")]
 use kube::config::Kubeconfig;
 use serde::Serialize;
 use tokio::sync::{broadcast, watch};
@@ -15,15 +16,19 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use ts_rs::TS;
 
+#[cfg(feature = "desktop")]
 use crate::agents::registry::AgentProbes;
 use crate::catalog::folders::CatalogFolders;
 use crate::catalog::{build_entries, ClusterEntry, PastedConfigs};
+#[cfg(feature = "desktop")]
+use crate::cluster::{exec_command, ExecCommand};
 use crate::cluster::{
-    exec_command, ClusterManager, ConnectTimeouts, ConnectionLogEntry, ConnectionState,
-    ExecCommand, ExecConsent, ExecRequest, ExecRequestDetails, HeldExec, SignInPrompt,
+    ClusterManager, ConnectTimeouts, ConnectionLogEntry, ConnectionState, ExecConsent, ExecRequest,
+    ExecRequestDetails, HeldExec, SignInPrompt,
 };
 use crate::error::{CoreResult, ErrorCode, IpcError};
 use crate::graph::GraphHub;
+#[cfg(feature = "desktop")]
 use crate::helm::Helm;
 use crate::kubeconfig::{
     default_sources, ClusterId, ContextEntry, KubeconfigSync, SyncSnapshot, SyncSource, SyncWarning,
@@ -39,6 +44,7 @@ use crate::resources::{ApiResourceInfo, RunningCertUser, RunningDrain, SingleFli
 use crate::secrets::{MemorySecretStore, SecretStore, Secrets};
 use crate::sessions::SessionRegistry;
 use crate::store::{JsonStore, StoreWarning};
+#[cfg(feature = "desktop")]
 use crate::tools::{ToolProgress, Tools};
 use crate::topology::TopologyHub;
 use crate::ui_state::UiState;
@@ -86,6 +92,7 @@ pub enum CoreEvent {
     },
     /// The tunnels or one tunnel's state changed (tunnels spec §5.2, §5.9).
     TunnelsChanged,
+    #[cfg(feature = "desktop")]
     ToolProgress {
         progress: ToolProgress,
     },
@@ -151,12 +158,16 @@ struct Inner {
     discoveries: DashMap<ClusterId, Arc<SingleFlight<Vec<ApiResourceInfo>>>>,
     sessions: Arc<SessionRegistry>,
     /// The running chats and the stored ones (agents spec §4.8).
+    #[cfg(feature = "desktop")]
     chats: crate::agents::chat::Chats,
     home: PathBuf,
     /// The app's data folder; agents keep their folders and run folders under it.
+    #[cfg(feature = "desktop")]
     data: PathBuf,
     portforwards: Arc<PortForwards>,
+    #[cfg(feature = "desktop")]
     tools: Tools,
+    #[cfg(feature = "desktop")]
     helm: Helm,
     metrics: Metrics,
     /// The passwords and tokens of metrics URLs (spec §10).
@@ -178,7 +189,9 @@ struct Inner {
     /// The steps of the app's quit, once it has begun.
     quit: QuitWatch,
     /// The agents' probe results of this app run (agents spec §4.2).
+    #[cfg(feature = "desktop")]
     agent_probes: AgentProbes,
+    #[cfg(feature = "desktop")]
     cloud: crate::cloud::CloudState,
 }
 
@@ -343,6 +356,7 @@ impl AppCore {
         paths.ensure_dirs()?;
         let (events, _) = broadcast::channel(EVENT_BACKLOG);
         let connections = Arc::new(ClusterManager::start(&paths.data, events.clone()));
+        #[cfg(feature = "desktop")]
         let helm = Helm::new(connections.runtime_dir().to_path_buf());
         let mut warnings = Vec::new();
         let (prefs, sources) = open_prefs(&paths, kubeconfig_env.as_deref(), &mut warnings);
@@ -372,6 +386,7 @@ impl AppCore {
             connections.clone(),
         ));
 
+        #[cfg(feature = "desktop")]
         let cloud = crate::cloud::CloudState::new(&paths, &mut warnings);
         let core = AppCore {
             inner: Arc::new(Inner {
@@ -395,11 +410,15 @@ impl AppCore {
                 next_cert_user: AtomicU64::new(1),
                 discoveries: DashMap::new(),
                 sessions: Arc::new(SessionRegistry::default()),
+                #[cfg(feature = "desktop")]
                 chats: crate::agents::chat::Chats::new(&paths.data),
                 home: paths.home.clone(),
+                #[cfg(feature = "desktop")]
                 data: paths.data.clone(),
                 portforwards: Arc::new(PortForwards::new(portforward_definitions, events.clone())),
+                #[cfg(feature = "desktop")]
                 tools: Tools::new(&paths.data),
+                #[cfg(feature = "desktop")]
                 helm,
                 metrics: Metrics::default(),
                 secrets: Secrets::new(secrets),
@@ -416,7 +435,9 @@ impl AppCore {
                 startup_warnings: Mutex::new(warnings),
                 updates,
                 quit: QuitWatch::default(),
+                #[cfg(feature = "desktop")]
                 agent_probes: AgentProbes::default(),
+                #[cfg(feature = "desktop")]
                 cloud,
             }),
         };
@@ -425,6 +446,7 @@ impl AppCore {
         let moved = crate::blocking::blocking(move || Ok(migrating.migrate_proxy_urls())).await?;
         lock(&core.inner.startup_warnings).extend(moved);
         // Extra tool versions and link folders no cluster chooses (cluster tools spec D11).
+        #[cfg(feature = "desktop")]
         core.tools_cleanup().await;
         Ok(core)
     }
@@ -568,10 +590,18 @@ impl AppCore {
     pub fn cluster_settings_set(&self, id: &ClusterId, mut s: ClusterSettings) -> CoreResult<()> {
         s.metrics_provider = s.metrics_provider.normalized()?;
         s.agent = s.agent.normalized()?;
-        let tools = self.tools();
-        s.tools = s
-            .tools
-            .normalized(|tool, version| tools.pinned_version(tool, version).is_some())?;
+        #[cfg(feature = "desktop")]
+        {
+            let tools = self.tools();
+            s.tools = s
+                .tools
+                .normalized(|tool, version| tools.pinned_version(tool, version).is_some())?;
+        }
+        // A build without `desktop` manages no tool versions, so it knows none.
+        #[cfg(not(feature = "desktop"))]
+        {
+            s.tools = s.tools.normalized(|_, _| false)?;
+        }
         s.terminal_env = crate::terminal_env::normalized(s.terminal_env)?;
         let accounts = |settings: &ClusterSettings| -> Vec<String> {
             crate::terminal_env::secret_names(&settings.terminal_env)
@@ -607,6 +637,7 @@ impl AppCore {
 
     /// Changes one cluster's saved settings with none of `cluster_settings_set`'s side
     /// effects: no event, and the metrics caches and the keychain are left alone.
+    #[cfg(feature = "desktop")]
     pub(crate) fn cluster_settings_update(
         &self,
         id: &ClusterId,
@@ -787,6 +818,7 @@ impl AppCore {
     }
 
     /// The catalog's context entry for `id`, with its source file.
+    #[cfg(feature = "desktop")]
     pub(crate) fn context_entry(&self, id: &ClusterId) -> CoreResult<ContextEntry> {
         self.inner
             .snapshots
@@ -803,6 +835,7 @@ impl AppCore {
     /// offline. A kubeconfig that runs a command for its credentials is kept only when the
     /// person allowed exactly that command, as a connect requires; otherwise the file is removed
     /// and the answer is `false`.
+    #[cfg(feature = "desktop")]
     pub(crate) fn cluster_chat_kubeconfig(&self, id: &ClusterId, dest: &Path) -> CoreResult<bool> {
         let entry = self
             .inner
@@ -850,6 +883,7 @@ impl AppCore {
     /// The exec command of a cluster's kubeconfig as its consent sees it. `kubeconfig` is the
     /// cluster's context as its source file has it: the approval covers the tunnel's target,
     /// not this run's gateway URL (spec §5.7).
+    #[cfg(feature = "desktop")]
     pub(crate) fn consent_exec_command(
         &self,
         id: &ClusterId,
@@ -862,6 +896,7 @@ impl AppCore {
     }
 
     /// Whether the person allowed exactly `command` for the cluster, as a connect requires.
+    #[cfg(feature = "desktop")]
     pub(crate) fn exec_allowed(&self, id: &ClusterId, command: &ExecCommand) -> bool {
         self.inner
             .exec_consents
@@ -920,10 +955,12 @@ impl AppCore {
         &self.inner.portforwards
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn pasted(&self) -> &PastedConfigs {
         &self.inner.pasted
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn exec_consents(&self) -> &JsonStore<HashMap<ClusterId, ExecConsent>> {
         &self.inner.exec_consents
     }
@@ -932,19 +969,23 @@ impl AppCore {
         &self.inner.home
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn cloud(&self) -> &crate::cloud::CloudState {
         &self.inner.cloud
     }
 
     /// The app's data folder.
+    #[cfg(feature = "desktop")]
     pub(crate) fn data_dir(&self) -> &Path {
         &self.inner.data
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn tools(&self) -> &Tools {
         &self.inner.tools
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn helm(&self) -> &Helm {
         &self.inner.helm
     }
@@ -1024,10 +1065,12 @@ impl AppCore {
         &self.inner.sessions
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn chats(&self) -> &crate::agents::chat::Chats {
         &self.inner.chats
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn agent_probes(&self) -> &AgentProbes {
         &self.inner.agent_probes
     }
@@ -1047,6 +1090,7 @@ impl AppCore {
 
     /// Changes the saved preferences in place; an error from `f` leaves them as they were.
     /// For the fields the kubeconfig sync does not read, such as the agent settings.
+    #[cfg(feature = "desktop")]
     pub(crate) fn prefs_try_update<R>(
         &self,
         f: impl FnOnce(&mut Prefs) -> CoreResult<R>,

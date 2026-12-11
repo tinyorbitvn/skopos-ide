@@ -18,6 +18,8 @@ use super::connect::{
     connect_limit, establish, prepare_kubeconfig, run_discovery, with_proxy_url, ConnectTimeouts,
     Established, Failure, Prepared, ProxyOrigin,
 };
+#[cfg(feature = "desktop")]
+use super::exec_auth::ExecAuth;
 use super::exec_command::{exec_command, ExecCommand, ExecEnvVar, ExecRequest, ExecRequestDetails};
 use super::sign_in::{PromptSink, SignInPrompt};
 use super::state::{ConnectionState, FailureKind};
@@ -369,6 +371,7 @@ impl ClusterHandle {
 
     /// The exec plugin of the connection that `token` belongs to failed (`exec_auth`). Ends
     /// that connection as a disconnect does, and asks the person to sign in again.
+    #[cfg(feature = "desktop")]
     fn sign_in_required(&self, token: &CancellationToken, message: &str) {
         let mut shared = lock(&self.shared);
         // Disconnected since, or connected again: the connection is gone already.
@@ -473,11 +476,24 @@ async fn run_attempt(
             format!("reading the kubeconfig failed: {e}"),
         )),
     };
+    #[cfg(feature = "desktop")]
     let exec_auth = outcome
         .as_ref()
         .ok()
         .and_then(|established| established.exec_auth.clone());
     handle.finish_attempt(&token, outcome, held_exec);
+    #[cfg(feature = "desktop")]
+    watch_exec_auth(&handle, token, exec_auth);
+}
+
+/// Ends the connection as `SignInRequired` once its exec plugin fails, and stops the plugin
+/// when the connection ends.
+#[cfg(feature = "desktop")]
+fn watch_exec_auth(
+    handle: &Arc<ClusterHandle>,
+    token: CancellationToken,
+    exec_auth: Option<Arc<ExecAuth>>,
+) {
     if let Some(auth) = exec_auth {
         let handle = handle.clone();
         tokio::spawn(async move {
@@ -574,6 +590,7 @@ impl ClusterManager {
     }
 
     /// `<data>/runtime`, emptied at every start.
+    #[cfg(feature = "desktop")]
     pub(crate) fn runtime_dir(&self) -> &Path {
         &self.runtime_dir
     }

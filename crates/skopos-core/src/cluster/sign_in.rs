@@ -8,40 +8,55 @@
 
 use std::fmt;
 use std::sync::Arc;
+#[cfg(feature = "desktop")]
 use std::sync::LazyLock;
 
+#[cfg(feature = "desktop")]
 use regex::Regex;
 use serde::Serialize;
+#[cfg(feature = "desktop")]
 use tokio::io::{AsyncRead, AsyncReadExt};
 use ts_rs::TS;
+#[cfg(feature = "desktop")]
 use url::Url;
 
+#[cfg(feature = "desktop")]
 use crate::error::sanitize_text;
+#[cfg(feature = "desktop")]
 use crate::external_url::check_external_url;
 
 /// Where a connect shows the sign-in prompts of its exec plugin, and clears them with `None`.
 pub(crate) type PromptSink = Arc<dyn Fn(Option<SignInPrompt>) + Send + Sync>;
 
 /// The plugin's latest lines that a prompt shows; older ones are done with.
+#[cfg(feature = "desktop")]
 const SHOWN_LINES: usize = 8;
+#[cfg(feature = "desktop")]
 const LINE_CHARS: usize = 400;
 /// The start of stderr kept for a failure's message, which quotes less than this.
+#[cfg(feature = "desktop")]
 const KEPT_BYTES: usize = 64 * 1024;
 /// The end of stderr searched for a prompt: enough for the shown lines.
+#[cfg(feature = "desktop")]
 const RECENT_BYTES: usize = 16 * 1024;
 
+#[cfg(feature = "desktop")]
 fn pattern(source: &str) -> Regex {
     Regex::new(source).expect("the prompt patterns are valid")
 }
 
 /// Terminal colour and control sequences, which some plugins print even without a terminal.
+#[cfg(feature = "desktop")]
 static ESCAPE: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-_])"));
+#[cfg(feature = "desktop")]
 static WEB_ADDRESS: LazyLock<Regex> = LazyLock::new(|| pattern(r#"https?://[^\s<>"'`]+"#));
 /// A device code after the word "code": capitals and digits in groups, such as `ABCD1234` or
 /// `WDJB-MJHT`, so that "the code when prompted" is not one.
+#[cfg(feature = "desktop")]
 static CODE: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"\b(?i:code)\b:?\s+([A-Z0-9]{4,}(?:-[A-Z0-9]{4,})*)\b"));
+#[cfg(feature = "desktop")]
 static QUERY_CODE: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[A-Za-z0-9-]{4,64}$"));
 
 /// What a running exec plugin asks the person to do, from its latest stderr lines.
@@ -71,6 +86,7 @@ impl fmt::Debug for SignInPrompt {
 impl SignInPrompt {
     /// The prompt in the complete lines of a plugin's stderr, or `None` when its latest lines
     /// name no web page.
+    #[cfg(feature = "desktop")]
     pub(crate) fn find(stderr: &[u8]) -> Option<Self> {
         let text = String::from_utf8_lossy(stderr);
         let lines: Vec<String> = text
@@ -111,6 +127,7 @@ impl SignInPrompt {
 }
 
 /// The line without terminal sequences, control characters or surrounding space.
+#[cfg(feature = "desktop")]
 fn clean(line: &str) -> String {
     ESCAPE
         .replace_all(line, "")
@@ -122,6 +139,7 @@ fn clean(line: &str) -> String {
         .to_owned()
 }
 
+#[cfg(feature = "desktop")]
 fn cut(line: &str) -> String {
     match line.char_indices().nth(LINE_CHARS) {
         Some((end, _)) => format!("{}…", &line[..end]),
@@ -130,6 +148,7 @@ fn cut(line: &str) -> String {
 }
 
 /// The `user_code` that a device flow's page address can carry.
+#[cfg(feature = "desktop")]
 fn query_code(address: &str) -> Option<String> {
     let url = Url::parse(address).ok()?;
     let code = url
@@ -141,6 +160,7 @@ fn query_code(address: &str) -> Option<String> {
 
 /// Reads a plugin's stderr to its end and returns the start of it, for a failure's message.
 /// Calls `report` whenever the prompt in the complete lines read so far changes.
+#[cfg(feature = "desktop")]
 pub(crate) async fn read_stderr<R>(
     mut reader: R,
     mut report: impl FnMut(Option<SignInPrompt>),

@@ -156,7 +156,7 @@ impl AppCore {
             password_note,
             state: self.tunnel_state(&def.id),
             prompt: self.tunnel_runtime().prompts.first(&def.id),
-            log: self.tunnel_runtime().ssh.log_lines(&def.id),
+            log: self.tunnel_runtime().ssh_log_lines(&def.id),
         }
     }
 }

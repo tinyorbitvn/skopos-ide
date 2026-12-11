@@ -34,6 +34,7 @@ impl Default for TunnelTimings {
 
 impl TunnelTimings {
     /// The delay before reconnect attempt `attempt`, counted from 1.
+    #[cfg(feature = "desktop")]
     pub(crate) fn backoff_for(&self, attempt: u32) -> Duration {
         let at = usize::try_from(attempt.saturating_sub(1)).unwrap_or(usize::MAX);
         self.backoff
@@ -53,6 +54,7 @@ impl AppCore {
             .unwrap_or_else(|e| e.into_inner()) = timings;
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn tunnel_timings(&self) -> TunnelTimings {
         self.tunnel_runtime()
             .timings

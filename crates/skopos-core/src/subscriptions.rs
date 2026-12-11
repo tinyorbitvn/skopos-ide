@@ -69,8 +69,11 @@ impl AppCore {
         self.graphs().stop_owned(owner);
         self.topologies().stop_owned(owner);
         self.reachabilities().stop_owned(owner);
+        #[cfg(feature = "desktop")]
         self.helm_releases_stop_owned(owner);
+        #[cfg(feature = "desktop")]
         self.cloud().runs.stop_owned(owner);
+        #[cfg(feature = "desktop")]
         self.cloud().staging.discard(owner);
     }
 }

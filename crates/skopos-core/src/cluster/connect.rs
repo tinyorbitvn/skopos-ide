@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+#[cfg(feature = "desktop")]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,6 +11,8 @@ use k8s_openapi::api::authorization::v1::{
     ResourceAttributes, SelfSubjectAccessReview, SelfSubjectAccessReviewSpec,
 };
 use k8s_openapi::api::core::v1::{Namespace, Node};
+#[cfg(feature = "desktop")]
+use k8s_openapi::jiff::Timestamp;
 use kube::api::{ListParams, PostParams};
 use kube::client::{AuthError, ClientBuilder};
 use kube::config::{KubeConfigOptions, Kubeconfig, KubeconfigError};
@@ -17,10 +20,13 @@ use kube::{Api, Client, Config, Discovery};
 use tokio::time::{timeout, timeout_at, Instant};
 
 use super::distribution::detect_distribution;
+#[cfg(feature = "desktop")]
 use super::exec_auth::{self, ExecAuth, ExecAuthLayer, Limits, RunError, TakeOver};
 use super::exec_command::exec_command;
 use super::manager::{ClusterHandle, LogLevel};
-use super::sign_in::{PromptSink, SignInPrompt};
+use super::sign_in::PromptSink;
+#[cfg(feature = "desktop")]
+use super::sign_in::SignInPrompt;
 use super::state::{ClusterInfo, FailureKind};
 use crate::error::{
     auth_error_text, error_chain, find_auth_error, friendly_transport_message, sanitize_text,
@@ -94,6 +100,7 @@ pub(crate) struct Established {
     pub(crate) client: Client,
     /// The exec plugin the client runs for its tokens, if any. Once it fails, the manager
     /// ends the connection.
+    #[cfg(feature = "desktop")]
     pub(crate) exec_auth: Option<Arc<ExecAuth>>,
     pub(crate) discovery: Arc<Discovery>,
     pub(crate) info: ClusterInfo,
@@ -332,7 +339,7 @@ pub(crate) async fn establish(
     };
     let limit = connect_limit(entry, timeouts);
 
-    let (client, exec_auth) = build_client(
+    let built = build_client(
         handle,
         kubeconfig,
         entry,
@@ -343,6 +350,7 @@ pub(crate) async fn establish(
         sign_in,
     )
     .await?;
+    let client = built.client;
 
     handle.log(LogLevel::Info, "checking version");
     let version = timeout_at(deadline, client.apiserver_version())
@@ -382,11 +390,90 @@ pub(crate) async fn establish(
     };
     Ok(Established {
         client,
-        exec_auth,
+        #[cfg(feature = "desktop")]
+        exec_auth: built.exec_auth,
         discovery: Arc::new(discovery),
         info,
         server: entry.server.clone(),
         proxy_origin: ProxyOrigin::Source,
+    })
+}
+
+/// The client `build_client` made, and on the desktop the exec plugin it runs for tokens.
+struct Built {
+    client: Client,
+    #[cfg(feature = "desktop")]
+    exec_auth: Option<Arc<ExecAuth>>,
+}
+
+/// What the client adds to each request for its credentials, besides what `kube` takes from
+/// the kubeconfig itself.
+enum AuthLayer {
+    None,
+    /// The exec plugin's token (`exec_auth`).
+    #[cfg(feature = "desktop")]
+    Exec(ExecAuthLayer),
+}
+
+/// Lets `exec_auth` run the kubeconfig's exec plugin instead of `kube`, and gives its token
+/// source and the expiry of a client certificate it gave. Moves `deadline` on when the plugin
+/// showed a sign-in prompt, because the time the person took is theirs, not the server's.
+#[cfg(feature = "desktop")]
+async fn take_exec_auth(
+    config: &mut Config,
+    classifier: &Classifier,
+    deadline: &mut Instant,
+    timeouts: &ConnectTimeouts,
+    limit: Duration,
+    sign_in: PromptSink,
+) -> Result<(Option<Arc<ExecAuth>>, Option<Timestamp>), Failure> {
+    // `kube` would run an exec plugin three times to build the client, with a console window
+    // each time on Windows, and again for every request once it fails (`exec_auth`). The run
+    // keeps its own time, because a sign-in prompt gives it longer.
+    let started = Instant::now();
+    let first = Limits {
+        run: deadline.saturating_duration_since(started),
+        sign_in: timeouts.sign_in,
+    };
+    let later = Limits {
+        run: timeouts.version_exec,
+        sign_in: timeouts.sign_in,
+    };
+    let prompted = Arc::new(AtomicBool::new(false));
+    let sign_in: PromptSink = {
+        let prompted = prompted.clone();
+        Arc::new(move |prompt: Option<SignInPrompt>| {
+            if prompt.is_some() {
+                prompted.store(true, Ordering::Relaxed);
+            }
+            sign_in(prompt);
+        })
+    };
+    let take_over = exec_auth::take_over(config, first, later, sign_in)
+        .await
+        .map_err(|e| match e {
+            RunError::TimedOut {
+                prompted: false, ..
+            } => timed_out(&classifier.plugin_name(), limit),
+            RunError::TimedOut {
+                after,
+                prompted: true,
+            } => Failure::new(
+                FailureKind::SignInRequired,
+                format!(
+                    "{} timed out after {after:?} waiting for the sign-in",
+                    classifier.plugin_name()
+                ),
+            ),
+            RunError::Auth(e) => classifier.classify_auth(&e),
+        })?;
+    if prompted.load(Ordering::Relaxed) {
+        *deadline = Instant::now() + limit;
+    }
+    Ok(match take_over {
+        TakeOver::NotUsed => (None, None),
+        TakeOver::Token(auth) => (Some(auth), None),
+        TakeOver::Certificate { valid_until } => (None, valid_until),
     })
 }
 
@@ -402,7 +489,7 @@ async fn build_client(
     timeouts: &ConnectTimeouts,
     proxy: Option<&str>,
     sign_in: PromptSink,
-) -> Result<(Client, Option<Arc<ExecAuth>>), Failure> {
+) -> Result<Built, Failure> {
     let limit = connect_limit(entry, timeouts);
     let options = KubeConfigOptions {
         context: Some(entry.context_name.clone()),
@@ -444,62 +531,29 @@ async fn build_client(
     // A 429 is an answer to show, such as an eviction a disruption budget refuses.
     // The default retry would hold the user's action for minutes.
     config.default_retry = false;
-    // `kube` would run an exec plugin three times to build the client, with a console window
-    // each time on Windows, and again for every request once it fails (`exec_auth`). The run
-    // keeps its own time, because a sign-in prompt gives it longer.
-    let started = Instant::now();
-    let first = Limits {
-        run: deadline.saturating_duration_since(started),
-        sign_in: timeouts.sign_in,
+    #[cfg(feature = "desktop")]
+    let (exec_auth, valid_until) =
+        take_exec_auth(&mut config, classifier, deadline, timeouts, limit, sign_in).await?;
+    // A build without `desktop` refused every exec plugin before this point.
+    #[cfg(not(feature = "desktop"))]
+    let valid_until = {
+        drop(sign_in);
+        None
     };
-    let later = Limits {
-        run: timeouts.version_exec,
-        sign_in: timeouts.sign_in,
-    };
-    let prompted = Arc::new(AtomicBool::new(false));
-    let sign_in: PromptSink = {
-        let prompted = prompted.clone();
-        Arc::new(move |prompt: Option<SignInPrompt>| {
-            if prompt.is_some() {
-                prompted.store(true, Ordering::Relaxed);
-            }
-            sign_in(prompt);
-        })
-    };
-    let take_over = exec_auth::take_over(&mut config, first, later, sign_in)
-        .await
-        .map_err(|e| match e {
-            RunError::TimedOut {
-                prompted: false, ..
-            } => timed_out(&classifier.plugin_name(), limit),
-            RunError::TimedOut {
-                after,
-                prompted: true,
-            } => Failure::new(
-                FailureKind::SignInRequired,
-                format!(
-                    "{} timed out after {after:?} waiting for the sign-in",
-                    classifier.plugin_name()
-                ),
-            ),
-            RunError::Auth(e) => classifier.classify_auth(&e),
-        })?;
-    if prompted.load(Ordering::Relaxed) {
-        *deadline = Instant::now() + limit;
-    }
-    let (exec_auth, valid_until) = match take_over {
-        TakeOver::NotUsed => (None, None),
-        TakeOver::Token(auth) => (Some(auth), None),
-        TakeOver::Certificate { valid_until } => (None, valid_until),
-    };
-    let layer = exec_auth.clone().map(ExecAuthLayer);
+    #[cfg(feature = "desktop")]
+    let auth_layer = exec_auth
+        .clone()
+        .map_or(AuthLayer::None, |auth| AuthLayer::Exec(ExecAuthLayer(auth)));
+    #[cfg(not(feature = "desktop"))]
+    let auth_layer = AuthLayer::None;
     // Blocks for as long as an auth provider's command runs, and cannot be stopped once
     // started.
     let build = tokio::task::spawn_blocking(move || {
         let builder = ClientBuilder::try_from(config)?.with_valid_until(valid_until);
-        Ok::<_, kube::Error>(match layer {
-            Some(layer) => builder.with_layer(&layer).build(),
-            None => builder.build(),
+        Ok::<_, kube::Error>(match auth_layer {
+            AuthLayer::None => builder.build(),
+            #[cfg(feature = "desktop")]
+            AuthLayer::Exec(layer) => builder.with_layer(&layer).build(),
         })
     });
     let client = timeout_at(*deadline, build)
@@ -524,7 +578,11 @@ async fn build_client(
             }
             _ => classifier.classify(&e),
         })?;
-    Ok((client, exec_auth))
+    Ok(Built {
+        client,
+        #[cfg(feature = "desktop")]
+        exec_auth,
+    })
 }
 
 pub(super) async fn run_discovery(

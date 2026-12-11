@@ -445,6 +445,7 @@ impl AppCore {
     /// Events newest first, at most `MAX_EVENTS`, read in each of `namespaces`, or in all
     /// namespaces when `None`. `kind` keeps the events about objects of that kind, and
     /// `name` those about objects of that name.
+    #[cfg(feature = "desktop")]
     pub(crate) async fn events_in(
         &self,
         id: &ClusterId,

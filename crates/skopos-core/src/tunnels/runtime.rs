@@ -14,6 +14,7 @@ use url::Url;
 use super::model::{TunnelDef, TunnelKind};
 use super::prompts::Prompts;
 use super::route::Origin;
+#[cfg(feature = "desktop")]
 use super::ssh::SshTunnels;
 use super::ssh_hooks::SshTestHooks;
 use super::state::TunnelState;
@@ -49,6 +50,7 @@ pub(crate) struct TunnelRuntime {
     shutdown: CancellationToken,
     /// The SSH prompts that wait for the person.
     pub(crate) prompts: Prompts,
+    #[cfg(feature = "desktop")]
     pub(crate) ssh: SshTunnels,
     /// What tests change about `ssh` and the SSH host list (`ssh_hooks`).
     pub(crate) ssh_hooks: Mutex<SshTestHooks>,
@@ -81,6 +83,7 @@ impl TunnelRuntime {
             cancels: DashMap::new(),
             shutdown: CancellationToken::new(),
             prompts: Prompts::default(),
+            #[cfg(feature = "desktop")]
             ssh: SshTunnels::default(),
             ssh_hooks: Mutex::new(SshTestHooks::default()),
             timings: Mutex::new(TunnelTimings::default()),
@@ -98,6 +101,7 @@ impl TunnelRuntime {
     }
 
     /// A token that ends with the core, for the tunnel's `ssh`.
+    #[cfg(feature = "desktop")]
     pub(crate) fn shutdown_child(&self) -> CancellationToken {
         self.shutdown.child_token()
     }
@@ -108,8 +112,31 @@ impl TunnelRuntime {
             .map_or(0, |count| count.load(Ordering::Relaxed))
     }
 
+    /// Whether the tunnel's `ssh` runs; a build without `desktop` runs none.
+    #[cfg(feature = "desktop")]
+    pub(crate) fn ssh_running(&self, id: &str) -> bool {
+        self.ssh.running(id)
+    }
+
+    #[cfg(not(feature = "desktop"))]
+    pub(crate) fn ssh_running(&self, _id: &str) -> bool {
+        false
+    }
+
+    /// The tunnel's `ssh` stderr lines, for its view; a build without `desktop` has none.
+    #[cfg(feature = "desktop")]
+    pub(crate) fn ssh_log_lines(&self, id: &str) -> Vec<String> {
+        self.ssh.log_lines(id)
+    }
+
+    #[cfg(not(feature = "desktop"))]
+    pub(crate) fn ssh_log_lines(&self, _id: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Ends the tunnel's gateway connections and makes it `Idle`; the next use starts it.
     pub(crate) fn reset(&self, id: &str) {
+        #[cfg(feature = "desktop")]
         self.ssh.cancel(id);
         if let Some((_, token)) = self.cancels.remove(id) {
             token.cancel();
@@ -121,6 +148,7 @@ impl TunnelRuntime {
 
     /// Forgets a deleted tunnel: its token stops working at once.
     pub(crate) fn forget(&self, id: &str) {
+        #[cfg(feature = "desktop")]
         self.ssh.forget(id);
         self.reset(id);
         self.tokens.remove(id);
@@ -230,7 +258,7 @@ impl AppCore {
         let kept = runtime.states.get(id).map(|entry| entry.value().clone());
         match kept {
             Some((TunnelState::Up { .. }, at))
-                if !runtime.ssh.running(id)
+                if !runtime.ssh_running(id)
                     && at.elapsed() >= IDLE_AFTER
                     && runtime.open_count(id) == 0 =>
             {
@@ -385,6 +413,7 @@ impl AppCore {
 
     /// In use: a connected cluster uses it, or the gateway holds a connection for it (spec
     /// §6.4).
+    #[cfg(feature = "desktop")]
     pub(crate) fn tunnel_in_use(&self, id: &str) -> bool {
         self.tunnel_runtime().open_count(id) > 0 || !self.tunnel_clusters_in_use(id).is_empty()
     }
