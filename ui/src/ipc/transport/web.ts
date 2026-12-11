@@ -75,8 +75,8 @@ interface Stream {
   /** The channel numbers that reach this stream now. */
   readonly bound: Set<number>;
   /**
-   * The id the caller holds: the server's first answer, or an alias when a live stream's
-   * caller already holds that one; null for a stream no command addresses by id.
+   * The id the caller holds: the server's first answer, or an alias when this page already
+   * handed that id to a caller; null for a stream no command addresses by id.
    */
   callerId: string | null;
   /** The id the server knows on the current socket; null while it has none. */
@@ -102,6 +102,20 @@ function isConflict(error: unknown): boolean {
   return error instanceof TransportFailure && error.status === 409;
 }
 
+/**
+ * Calls a page callback. Its failure is thrown again on its own, so that it neither keeps a
+ * message from the other callbacks nor stops the transport's work around it.
+ */
+function guarded(call: () => void): void {
+  try {
+    call();
+  } catch (error) {
+    queueMicrotask(() => {
+      throw error;
+    });
+  }
+}
+
 /** The web transport (web contracts section 2): HTTP for commands, one WebSocket per tab. */
 export function createWebTransport(env: WebEnv): Transport {
   let tab: string | null = null;
@@ -109,6 +123,8 @@ export function createWebTransport(env: WebEnv): Transport {
   let lastAlias = 0;
   const streams = new Set<Stream>();
   const byCallerId = new Map<string, Stream>();
+  // Every id this page handed to a stream's caller, kept after the stream ends.
+  const issued = new Set<string>();
   const routes = new Map<number, { stream: Stream; arg: string }>();
   const listeners = new Map<string, Set<(payload: unknown) => void>>();
   const stateListeners = new Set<(state: LinkState) => void>();
@@ -132,14 +148,19 @@ export function createWebTransport(env: WebEnv): Transport {
   }
 
   /**
-   * The id to hand a stream's caller: the server's own, unless a live stream's caller already
-   * holds it (core counts ids, and counts again after a restart). Then an alias `<id>~<n>`
-   * that no server id looks like and that is never reused; commands rewrite it to `serverId`.
+   * The id to hand a stream's caller: the server's own, unless this page already handed it out
+   * (core counts ids, and counts again after a restart), even to a stream that has ended,
+   * whose caller may still send its stop. Then an alias `<id>~<n>` that no server id looks
+   * like and that is never reused; commands rewrite it to `serverId`.
    */
   function callerIdFor(serverId: string): string {
-    if (!byCallerId.has(serverId)) return serverId;
-    lastAlias += 1;
-    return `${serverId}~${lastAlias}`;
+    let callerId = serverId;
+    if (issued.has(serverId)) {
+      lastAlias += 1;
+      callerId = `${serverId}~${lastAlias}`;
+    }
+    issued.add(callerId);
+    return callerId;
   }
 
   function nextChannelId(): number {
@@ -184,7 +205,10 @@ export function createWebTransport(env: WebEnv): Transport {
   }
 
   function tell(stream: Stream, message: StreamMessage | null | undefined) {
-    if (message) stream.channels.get(message.arg)?.onMessage(message.message);
+    if (!message) return;
+    const channel = stream.channels.get(message.arg);
+    if (channel !== undefined)
+      guarded(() => channel.onMessage(message.message));
   }
 
   function unbind(stream: Stream): void {
@@ -207,29 +231,27 @@ export function createWebTransport(env: WebEnv): Transport {
     if (frame.kind === "heartbeat") return;
     if (frame.kind === "event") {
       for (const handler of [...(listeners.get(frame.name) ?? [])]) {
-        try {
-          handler(frame.payload);
-        } catch (error) {
-          // One listener's failure must not keep the event from the others.
-          queueMicrotask(() => {
-            throw error;
-          });
-        }
+        guarded(() => handler(frame.payload));
       }
       return;
     }
     const route = routes.get(frame.channel);
     if (route === undefined) return;
     const message = frame.kind === "bytes" ? frame.bytes : frame.payload;
-    route.stream.channels.get(route.arg)?.onMessage(message);
+    const channel = route.stream.channels.get(route.arg);
+    if (channel !== undefined) guarded(() => channel.onMessage(message));
     if (route.stream.rule.isLast(route.arg, message)) drop(route.stream);
   }
 
+  /**
+   * Runs inside the link's own state change, before it schedules the next socket or wakes
+   * the streams waiting for one: no callback of the page may throw out of it.
+   */
   function linkChanged(next: LinkState, previous: LinkState): void {
     if (next === "reconnecting") pauseAll();
     else if (next === "open" && previous === "reconnecting") resumeAll();
     else if (isFinal(next)) endAll(finalError(next));
-    for (const listener of [...stateListeners]) listener(next);
+    for (const listener of [...stateListeners]) guarded(() => listener(next));
   }
 
   /** The socket went: the server ended every stream of this tab. */
@@ -387,17 +409,22 @@ export function createWebTransport(env: WebEnv): Transport {
     }
   }
 
-  /** The stream a command addresses by the id its caller holds. */
+  /**
+   * The stream a command addresses by the id its caller holds; "ended" when it names an id
+   * this page handed out for a stream that has ended since.
+   */
   function addressed(
     args: Record<string, unknown>,
-  ): { stream: Stream; idArg: string } | null {
+  ): { stream: Stream; idArg: string } | "ended" | null {
+    let ended = false;
     for (const idArg of ID_ARGS) {
       const value = args[idArg];
-      const stream =
-        typeof value === "string" ? byCallerId.get(value) : undefined;
+      if (typeof value !== "string") continue;
+      const stream = byCallerId.get(value);
       if (stream !== undefined) return { stream, idArg };
+      if (issued.has(value)) ended = true;
     }
-    return null;
+    return ended ? "ended" : null;
   }
 
   function openExternal(raw: unknown): Promise<null> {
@@ -426,6 +453,8 @@ export function createWebTransport(env: WebEnv): Transport {
     if (channels.size > 0) return startStream(command, rest, channels);
     const target = addressed(args);
     if (target === null) return send("POST", `/api/call/${command}`, args);
+    // The server holds nothing under that id any more, and may hold another caller's stream.
+    if (target === "ended") return null;
     const { stream, idArg } = target;
     const stops = stream.rule.stop?.command === command;
     if (stops) stream.closed = true;

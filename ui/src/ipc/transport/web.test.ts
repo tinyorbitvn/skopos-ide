@@ -10,6 +10,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 const HEADERS = {
@@ -293,16 +294,17 @@ test("after a lost socket a table and a following log come back under the ids th
 
   await transport.invoke("session_ack", { sessionId: "log-1", bytes: 10 });
   await transport.invoke("resources_unsubscribe", { subscriptionId: "sub-1" });
-  await transport.invoke("session_write", { sessionId: "term-1", data: [104] });
+  // The shell ended: its id names nothing on the server, so the write is answered here.
+  await expect(
+    transport.invoke("session_write", { sessionId: "term-1", data: [104] }),
+  ).resolves.toBeNull();
   expect(server.bodiesOf("session_ack")).toEqual([
     { sessionId: "log-2", bytes: 10 },
   ]);
   expect(server.bodiesOf("resources_unsubscribe")).toEqual([
     { subscriptionId: "sub-2" },
   ]);
-  expect(server.bodiesOf("session_write")).toEqual([
-    { sessionId: "term-1", data: [104] },
-  ]);
+  expect(server.bodiesOf("session_write")).toEqual([]);
   server.socket().text('{"c":5,"d":{"type":"snapshot","items":[2]}}');
   expect(table).toHaveLength(2);
 });
@@ -349,6 +351,121 @@ test("after the server's core restarts, a new stream whose id an older caller st
   expect(server.bodiesOf("resources_unsubscribe")).toEqual([
     { subscriptionId: "watch-3" },
     { subscriptionId: "watch-1" },
+  ]);
+});
+
+test("after the server's core restarts, a stop for a table whose replay was refused sends nothing and leaves the new table that drew its id alone", async () => {
+  const { server, transport } = setup();
+  server.answer(
+    "/api/call/resources_subscribe",
+    sequence(ok("watch-1"), WIRE.limit, ok("watch-1")),
+  );
+  server.answer("/api/call/resources_unsubscribe", WIRE.callOkNull);
+  const older: unknown[] = [];
+  const newer: unknown[] = [];
+  const olderId = transport.invoke("resources_subscribe", {
+    ...WATCH_ARGS,
+    onEvent: transport.channel((event) => older.push(event)),
+  });
+  server.socket().open();
+  await expect(olderId).resolves.toBe("watch-1");
+
+  // The server's core restarted: it refuses the replay, then counts ids from 1 again.
+  server.socket().drop(1006);
+  await settle(1000);
+  server.socket().open();
+  await settle();
+  expect(older).toEqual([
+    RECONNECTING,
+    {
+      type: "status",
+      status: "notServed",
+      message: "Limit reached: 200 subscriptions",
+    },
+  ]);
+
+  await expect(
+    transport.invoke("resources_subscribe", {
+      ...WATCH_ARGS,
+      onEvent: transport.channel((event) => newer.push(event)),
+    }),
+  ).resolves.toBe("watch-1~1");
+  expect(server.bodiesOf("resources_subscribe")[2]).toEqual({
+    ...WATCH_ARGS,
+    onEvent: { __channel: 3 },
+  });
+
+  await expect(
+    transport.invoke("resources_unsubscribe", { subscriptionId: "watch-1" }),
+  ).resolves.toBeNull();
+  expect(server.bodiesOf("resources_unsubscribe")).toEqual([]);
+  server.socket().text('{"c":3,"d":{"type":"snapshot","items":[3]}}');
+  expect(newer).toEqual([{ type: "snapshot", items: [3] }]);
+
+  await transport.invoke("resources_unsubscribe", {
+    subscriptionId: "watch-1~1",
+  });
+  expect(server.bodiesOf("resources_unsubscribe")).toEqual([
+    { subscriptionId: "watch-1" },
+  ]);
+});
+
+test("a channel handler or link state listener that throws neither stops the next socket nor keeps streams waiting for it", async () => {
+  const rethrown: (() => void)[] = [];
+  vi.spyOn(globalThis, "queueMicrotask").mockImplementation((callback) => {
+    rethrown.push(callback);
+  });
+  const { server, transport } = setup();
+  server.answer(
+    "/api/call/resources_subscribe",
+    sequence(ok("sub-1"), ok("sub-2"), ok("sub-3"), ok("sub-4"), ok("sub-5")),
+  );
+  const second: unknown[] = [];
+  const ids = Promise.all([
+    transport.invoke("resources_subscribe", {
+      ...WATCH_ARGS,
+      onEvent: transport.channel(() => {
+        throw new Error("table failed");
+      }),
+    }),
+    transport.invoke("resources_subscribe", {
+      ...WATCH_ARGS,
+      onEvent: transport.channel((event) => second.push(event)),
+    }),
+  ]);
+  server.socket().open();
+  await expect(ids).resolves.toEqual(["sub-1", "sub-2"]);
+  transport.onLinkState((state) => {
+    throw new Error(`listener ${state}`);
+  });
+
+  server.socket().drop(1006);
+  expect(transport.linkState()).toBe("reconnecting");
+  expect(second).toEqual([RECONNECTING]);
+  const later = transport.invoke("resources_subscribe", {
+    ...WATCH_ARGS,
+    onEvent: transport.channel(() => {}),
+  });
+  await settle(1000);
+  expect(server.sockets).toHaveLength(2);
+
+  server.socket().open();
+  await settle();
+  await expect(later).resolves.toBe("sub-5");
+  expect(server.bodiesOf("resources_subscribe")).toHaveLength(5);
+
+  const errors = rethrown.map((callback) => {
+    try {
+      callback();
+    } catch (error) {
+      return (error as Error).message;
+    }
+    return null;
+  });
+  expect(errors).toEqual([
+    "table failed",
+    "listener reconnecting",
+    "listener open",
   ]);
 });
 
