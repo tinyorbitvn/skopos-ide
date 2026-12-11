@@ -12,6 +12,7 @@ use crate::commands::CommandTable;
 use crate::config::{LoadedConfig, ServerConfig};
 use crate::oidc::http::{OidcHttp, OidcHttpError};
 use crate::oidc::provider::ProviderSlot;
+use crate::oidc::refresh::Refresher;
 use crate::options::{ServerOptions, Timings};
 use crate::secret::SecretString;
 use crate::sessions::{SessionLimits, Sessions};
@@ -33,6 +34,7 @@ pub struct ServerInner {
     pub commands: CommandTable,
     pub http: OidcHttp,
     pub provider: ProviderSlot,
+    pub refresher: Refresher,
     pub timings: Timings,
     pub version: String,
     pub replica: Option<String>,
@@ -84,6 +86,7 @@ impl AppState {
             commands: options.commands,
             http,
             provider: ProviderSlot::new(),
+            refresher: Refresher::new(),
             timings: options.timings,
             version: options.version,
             replica: options.replica,

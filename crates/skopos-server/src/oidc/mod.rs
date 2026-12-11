@@ -4,6 +4,7 @@ pub mod claims;
 pub mod http;
 pub mod login;
 pub mod provider;
+pub mod refresh;
 
 use std::time::Duration;
 
