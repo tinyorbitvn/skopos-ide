@@ -669,7 +669,11 @@ mod tests {
         assert_eq!(store.get(), Sample { n: 3 });
         assert!(seen.has_changed().unwrap(), "the normalized value is sent");
         let (reopened, _) = JsonStore::<Sample>::open(path.clone(), 1);
-        assert_eq!(reopened.get(), Sample { n: 3 }, "the normalized value is saved");
+        assert_eq!(
+            reopened.get(),
+            Sample { n: 3 },
+            "the normalized value is saved"
+        );
 
         assert_eq!(store.update(|v| v.n = 9).unwrap(), Sample { n: 3 });
         store

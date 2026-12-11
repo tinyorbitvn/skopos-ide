@@ -181,7 +181,10 @@ mod tests {
             ..ClusterSettings::default()
         };
         SettingsPolicy::Web.apply_to_cluster_settings(&mut settings);
-        assert_eq!(settings.metrics_provider, MetricsProviderSetting::MetricsServer);
+        assert_eq!(
+            settings.metrics_provider,
+            MetricsProviderSetting::MetricsServer
+        );
     }
 
     #[test]

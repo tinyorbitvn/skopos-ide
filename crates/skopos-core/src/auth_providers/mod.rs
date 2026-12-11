@@ -217,7 +217,10 @@ mod tests {
             Box::pin(async move {
                 let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
                 if self.failing.load(Ordering::SeqCst) {
-                    return Err(IpcError::new(ErrorCode::Unauthorized, "the role cannot be assumed"));
+                    return Err(IpcError::new(
+                        ErrorCode::Unauthorized,
+                        "the role cannot be assumed",
+                    ));
                 }
                 Ok(Token {
                     bearer: Secret::new(format!("bearer-{n}")),
@@ -324,7 +327,11 @@ mod tests {
         let first = service.call(Request::new(())).await.unwrap();
         let second = service.call(Request::new(())).await.unwrap();
 
-        assert_eq!(first.status(), StatusCode::UNAUTHORIZED, "a 401 is not replayed");
+        assert_eq!(
+            first.status(),
+            StatusCode::UNAUTHORIZED,
+            "a 401 is not replayed"
+        );
         assert_eq!(second.status(), StatusCode::OK);
         assert_eq!(provider.calls(), 2);
         assert_eq!(sent(&seen), vec!["Bearer bearer-1", "Bearer bearer-2"]);
@@ -343,8 +350,14 @@ mod tests {
         let mut service = layer.layer(recorder);
         let err = service.call(Request::new(())).await.unwrap_err();
 
-        assert_eq!(err.to_string(), "Getting a token failed: the role cannot be assumed");
-        assert!(seen.lock().unwrap().is_empty(), "nothing reached the server");
+        assert_eq!(
+            err.to_string(),
+            "Getting a token failed: the role cannot be assumed"
+        );
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "nothing reached the server"
+        );
 
         provider.failing.store(false, Ordering::SeqCst);
         service.call(Request::new(())).await.unwrap();
