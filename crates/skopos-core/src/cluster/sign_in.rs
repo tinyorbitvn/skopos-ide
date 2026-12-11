@@ -7,6 +7,7 @@
 //! runs and never reach the connection log.
 
 use std::fmt;
+use std::sync::Arc;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -17,6 +18,9 @@ use url::Url;
 
 use crate::error::sanitize_text;
 use crate::external_url::check_external_url;
+
+/// Where a connect shows the sign-in prompts of its exec plugin, and clears them with `None`.
+pub(crate) type PromptSink = Arc<dyn Fn(Option<SignInPrompt>) + Send + Sync>;
 
 /// The plugin's latest lines that a prompt shows; older ones are done with.
 const SHOWN_LINES: usize = 8;

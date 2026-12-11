@@ -8,7 +8,7 @@ use ts_rs::TS;
 use crate::error::{CoreResult, ErrorCode, IpcError};
 use crate::kubeconfig::SyncSource;
 use crate::metrics::MetricsProviderSetting;
-use crate::tools::ToolName;
+use crate::tool_name::ToolName;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, PartialEq)]
 #[serde(rename_all = "camelCase", default)]

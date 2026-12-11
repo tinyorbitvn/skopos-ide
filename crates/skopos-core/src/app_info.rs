@@ -3,7 +3,7 @@
 use serde::Serialize;
 use ts_rs::TS;
 
-use crate::tools::pinned::{HELM_VERSION, KUBECTL_VERSION};
+use crate::tool_versions::{HELM_VERSION, KUBECTL_VERSION};
 
 /// Version facts for About and for Copy version info.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
@@ -68,7 +68,7 @@ impl AppInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::pinned::{HELM_VERSION, KUBECTL_VERSION};
+    use crate::tool_versions::{HELM_VERSION, KUBECTL_VERSION};
     use serde_json::json;
 
     #[test]

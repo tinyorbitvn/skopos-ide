@@ -2,7 +2,6 @@
 //! its askpass endpoint, reconnects with backoff while in use, and stopping when idle.
 
 use std::collections::HashMap;
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -22,10 +21,12 @@ use super::askpass_mode::{ASKPASS_ADDR_VAR, ASKPASS_TOKEN_VAR};
 use super::http::authority;
 use super::model::TunnelDef;
 use super::port_owner::{listener_on, Listener};
+use super::route::Origin;
 use super::ssh_cmd::{
     check_version, classify_exit, exit_message, open_failure, ssh_args, ArgOptions, ExitKind,
     LogRing,
 };
+use super::ssh_hooks::SshTestHooks;
 use super::state::TunnelState;
 use super::timings::TunnelTimings;
 use super::upstream::{DialError, ProxyUpstream, Stream};
@@ -67,16 +68,6 @@ pub(crate) fn ssh_batch(version: &Result<(), String>) -> bool {
     cfg!(windows) && (!WINDOWS_ASKPASS || version.is_err())
 }
 
-/// Who asks for the tunnel (spec §6.1, §6.4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Origin {
-    /// A connect, `Start` or `Test connection`: prompts open at once, a failed tunnel starts
-    /// again, and a reconnect tries at once.
-    Person,
-    /// A connection through the gateway: never starts a failed tunnel again.
-    Gateway,
-}
-
 /// What callers of `ssh_ensure_up` wait on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Phase {
@@ -85,20 +76,6 @@ pub(crate) enum Phase {
     Reconnecting { attempt: u32, last_error: String },
     Failed(String),
     Stopped,
-}
-
-/// What tests change about how `ssh` runs.
-#[derive(Debug, Clone, Default)]
-pub struct SshTestHooks {
-    /// Runs as `SSH_ASKPASS` instead of the app binary.
-    pub askpass: Option<PathBuf>,
-    /// Passed as `-F`, so tests never read `~/.ssh/config`.
-    pub config_file: Option<PathBuf>,
-    /// Added to the environment of `ssh` and of `ssh -V`.
-    pub env: Vec<(OsString, OsString)>,
-    /// One home for the SSH host list's sources (`~/.ssh/config`, VS Code's files), so tests
-    /// never read the real ones (host suggestions spec §9.4).
-    pub home: Option<PathBuf>,
 }
 
 /// One running SSH tunnel.
@@ -123,7 +100,6 @@ pub(crate) struct SshTunnels {
     logs: DashMap<String, Arc<Mutex<LogRing>>>,
     /// `ssh -V` outcomes, by program.
     versions: Mutex<HashMap<PathBuf, Result<(), String>>>,
-    hooks: Mutex<SshTestHooks>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -541,14 +517,6 @@ impl AppCore {
                 }
             }
         }
-    }
-
-    pub fn set_ssh_test_hooks(&self, hooks: SshTestHooks) {
-        *lock(&self.tunnel_runtime().ssh.hooks) = hooks;
-    }
-
-    pub(crate) fn ssh_hooks(&self) -> SshTestHooks {
-        lock(&self.tunnel_runtime().ssh.hooks).clone()
     }
 
     /// The `ssh` to run: Preferences › Tools, else `ssh` on `PATH` (spec §6.1).

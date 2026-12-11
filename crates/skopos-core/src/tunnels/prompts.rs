@@ -7,7 +7,7 @@ use serde::Serialize;
 use tokio::sync::oneshot;
 use ts_rs::TS;
 
-use crate::agents::endpoint::new_token;
+use crate::endpoint::new_token;
 use crate::secrets::Secret;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]

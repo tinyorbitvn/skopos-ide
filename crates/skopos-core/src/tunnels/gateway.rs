@@ -12,8 +12,8 @@ use tokio::runtime::Handle;
 use tokio_util::sync::CancellationToken;
 
 use super::http::{authority, read_head, status_reason};
+use super::route::Origin;
 use super::runtime::OpenGuard;
-use super::ssh::Origin;
 use super::upstream::{DialError, Stream};
 use crate::app_core::{AppCore, WeakCore};
 

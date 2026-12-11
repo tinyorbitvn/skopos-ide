@@ -2,11 +2,20 @@
 
 use super::model::TunnelDef;
 use super::runtime::host_port;
-use super::ssh::Origin;
 use crate::app_core::AppCore;
 use crate::error::CoreResult;
 use crate::kubeconfig::ClusterId;
 use crate::secrets::Secret;
+
+/// Who asks for the tunnel (spec §6.1, §6.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Origin {
+    /// A connect, `Start` or `Test connection`: prompts open at once, a failed tunnel starts
+    /// again, and a reconnect tries at once.
+    Person,
+    /// A connection through the gateway: never starts a failed tunnel again.
+    Gateway,
+}
 
 pub(crate) struct TunnelRoute {
     core: AppCore,

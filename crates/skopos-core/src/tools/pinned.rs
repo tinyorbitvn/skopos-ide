@@ -5,8 +5,7 @@
 use super::ToolName;
 use crate::helm::LooseVersion;
 
-pub const HELM_VERSION: &str = "v4.3.1";
-pub const KUBECTL_VERSION: &str = "v1.37.2";
+pub use crate::tool_versions::{HELM_VERSION, KUBECTL_VERSION};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveFormat {

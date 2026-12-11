@@ -4,7 +4,7 @@
 use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use flate2::read::GzDecoder;
 use futures::StreamExt;
@@ -165,19 +165,6 @@ pub(crate) fn temp_download(dir: &Path) -> std::io::Result<NamedTempFile> {
         .tempfile_in(dir)
 }
 
-impl ProgressGate {
-    pub(crate) fn ready(&mut self, now: Instant) -> bool {
-        if self
-            .last
-            .is_some_and(|last| now.duration_since(last) < self.every)
-        {
-            return false;
-        }
-        self.last = Some(now);
-        true
-    }
-}
-
 pub(crate) fn cancelled() -> IpcError {
     IpcError::new(ErrorCode::Cancelled, "the download was cancelled")
 }
@@ -329,18 +316,6 @@ pub(crate) async fn fetch(
         sha256,
         received,
     })
-}
-
-/// Lets a progress event through at most once per `every`.
-pub(crate) struct ProgressGate {
-    every: Duration,
-    last: Option<Instant>,
-}
-
-impl ProgressGate {
-    pub(crate) fn new(every: Duration) -> Self {
-        ProgressGate { every, last: None }
-    }
 }
 
 #[cfg(test)]
@@ -538,16 +513,6 @@ mod tests {
         assert!(redirect_allowed(&https, true));
         assert!(!redirect_allowed(&http, true));
         assert!(redirect_allowed(&http, false));
-    }
-
-    #[test]
-    fn progress_passes_at_most_once_per_interval() {
-        let start = Instant::now();
-        let mut gate = ProgressGate::new(Duration::from_millis(200));
-        assert!(gate.ready(start));
-        assert!(!gate.ready(start + Duration::from_millis(100)));
-        assert!(gate.ready(start + Duration::from_millis(200)));
-        assert!(!gate.ready(start + Duration::from_millis(250)));
     }
 
     #[cfg(unix)]

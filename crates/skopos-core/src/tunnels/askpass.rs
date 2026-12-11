@@ -15,9 +15,9 @@ use super::askpass_mode::{AskReply, AskRequest};
 use super::model::TunnelDef;
 use super::prompts::{classify, PromptAnswer, PromptKind};
 use super::state::TunnelState;
-use crate::agents::endpoint::{new_token, read_token_line, AsyncStream, Endpoint, Listen};
 use crate::app_core::{AppCore, CoreEvent, WeakCore};
 use crate::blocking::blocking;
+use crate::endpoint::{new_token, read_token_line, AsyncStream, Endpoint, Listen};
 use crate::error::{CoreResult, ErrorCode, IpcError};
 use crate::secrets::Secret;
 

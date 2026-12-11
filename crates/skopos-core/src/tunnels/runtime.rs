@@ -13,14 +13,16 @@ use url::Url;
 
 use super::model::{TunnelDef, TunnelKind};
 use super::prompts::Prompts;
-use super::ssh::{Origin, SshTunnels};
+use super::route::Origin;
+use super::ssh::SshTunnels;
+use super::ssh_hooks::SshTestHooks;
 use super::state::TunnelState;
 use super::store::{gone, TunnelView};
 use super::timings::TunnelTimings;
 use super::upstream::{DialError, ProxyUpstream, Stream};
-use crate::agents::endpoint::{new_token, same_bytes};
 use crate::app_core::{AppCore, CoreEvent};
 use crate::cluster::ConnectionState;
+use crate::endpoint::{new_token, same_bytes};
 use crate::error::{CoreResult, ErrorCode, IpcError};
 use crate::kubeconfig::ClusterId;
 use crate::metrics::MetricsProviderSetting;
@@ -48,6 +50,8 @@ pub(crate) struct TunnelRuntime {
     /// The SSH prompts that wait for the person.
     pub(crate) prompts: Prompts,
     pub(crate) ssh: SshTunnels,
+    /// What tests change about `ssh` and the SSH host list (`ssh_hooks`).
+    pub(crate) ssh_hooks: Mutex<SshTestHooks>,
     pub(crate) timings: Mutex<TunnelTimings>,
 }
 
@@ -78,6 +82,7 @@ impl TunnelRuntime {
             shutdown: CancellationToken::new(),
             prompts: Prompts::default(),
             ssh: SshTunnels::default(),
+            ssh_hooks: Mutex::new(SshTestHooks::default()),
             timings: Mutex::new(TunnelTimings::default()),
         }
     }

@@ -17,10 +17,10 @@ use kube::{Api, Client, Config, Discovery};
 use tokio::time::{timeout, timeout_at, Instant};
 
 use super::distribution::detect_distribution;
-use super::exec_auth::{self, ExecAuth, ExecAuthLayer, Limits, PromptSink, RunError, TakeOver};
+use super::exec_auth::{self, ExecAuth, ExecAuthLayer, Limits, RunError, TakeOver};
 use super::exec_command::exec_command;
 use super::manager::{ClusterHandle, LogLevel};
-use super::sign_in::SignInPrompt;
+use super::sign_in::{PromptSink, SignInPrompt};
 use super::state::{ClusterInfo, FailureKind};
 use crate::error::{
     auth_error_text, error_chain, find_auth_error, friendly_transport_message, sanitize_text,

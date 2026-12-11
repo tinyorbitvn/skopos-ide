@@ -18,9 +18,8 @@ use super::connect::{
     connect_limit, establish, prepare_kubeconfig, run_discovery, with_proxy_url, ConnectTimeouts,
     Established, Failure, Prepared, ProxyOrigin,
 };
-use super::exec_auth::PromptSink;
 use super::exec_command::{exec_command, ExecCommand, ExecEnvVar, ExecRequest, ExecRequestDetails};
-use super::sign_in::SignInPrompt;
+use super::sign_in::{PromptSink, SignInPrompt};
 use super::state::{ConnectionState, FailureKind};
 use crate::app_core::CoreEvent;
 use crate::error::{sanitize_text, CoreResult, ErrorCode, IpcError};
