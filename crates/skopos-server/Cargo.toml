@@ -1,0 +1,33 @@
+[package]
+name = "skopos-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+axum = { workspace = true, features = ["ws"] }
+axum-extra.workspace = true
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+futures.workspace = true
+openidconnect.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2"] }
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+sha2.workspace = true
+skopos-core = { path = "../skopos-core" }
+thiserror.workspace = true
+time = "0.3"
+tokio.workspace = true
+tower = { version = "0.5", features = ["util"] }
+tower-http.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url = "2"
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio-tungstenite = "0.29"
