@@ -1,0 +1,115 @@
+//! Starting and stopping the server.
+
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+
+use crate::config::LoadedConfig;
+use crate::maintenance;
+use crate::oidc::http::OidcHttpError;
+use crate::options::ServerOptions;
+use crate::routes;
+use crate::state::AppState;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ServerError {
+    #[error("cannot listen on {address}: {reason}")]
+    Listen { address: String, reason: String },
+    #[error(transparent)]
+    Http(#[from] OidcHttpError),
+}
+
+pub struct RunningServer {
+    address: SocketAddr,
+    state: AppState,
+    shutdown: Option<oneshot::Sender<()>>,
+    serve: Option<JoinHandle<std::io::Result<()>>>,
+    background: Vec<JoinHandle<()>>,
+}
+
+/// Binds `listen`, serves the router and starts the background tasks.
+pub async fn start(
+    loaded: LoadedConfig,
+    options: ServerOptions,
+) -> Result<RunningServer, ServerError> {
+    let listen = loaded.config.listen;
+    let state = AppState::new(loaded, options)?;
+    let listener = TcpListener::bind(listen)
+        .await
+        .map_err(|error| ServerError::Listen {
+            address: listen.to_string(),
+            reason: error.to_string(),
+        })?;
+    let address = listener.local_addr().map_err(|error| ServerError::Listen {
+        address: listen.to_string(),
+        reason: error.to_string(),
+    })?;
+    let router = routes::build_router(state.clone());
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    let serve = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            let _ = shutdown_rx.await;
+        })
+        .await
+    });
+    let background = maintenance::spawn_background(&state);
+    Ok(RunningServer {
+        address,
+        state,
+        shutdown: Some(shutdown_tx),
+        serve: Some(serve),
+        background,
+    })
+}
+
+impl RunningServer {
+    pub fn local_addr(&self) -> SocketAddr {
+        self.address
+    }
+
+    pub fn state(&self) -> &AppState {
+        &self.state
+    }
+
+    /// Stops the background tasks and the listener, and waits up to 5 s for open requests.
+    pub async fn shutdown(mut self) -> std::io::Result<()> {
+        self.stop_background();
+        if let Some(shutdown) = self.shutdown.take() {
+            let _ = shutdown.send(());
+        }
+        let Some(serve) = self.serve.take() else {
+            return Ok(());
+        };
+        let abort = serve.abort_handle();
+        match tokio::time::timeout(Duration::from_secs(5), serve).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Ok(()),
+            Err(_) => {
+                abort.abort();
+                Ok(())
+            }
+        }
+    }
+
+    fn stop_background(&mut self) {
+        for task in self.background.drain(..) {
+            task.abort();
+        }
+    }
+}
+
+impl Drop for RunningServer {
+    fn drop(&mut self) {
+        self.stop_background();
+        if let Some(serve) = self.serve.take() {
+            serve.abort();
+        }
+    }
+}

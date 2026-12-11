@@ -3,7 +3,15 @@
 pub mod audit;
 pub mod client;
 pub mod clock;
+pub mod config;
+pub mod health;
+pub mod maintenance;
 pub mod oidc;
+pub mod options;
+pub mod routes;
 pub mod secret;
+pub mod server;
 pub mod sessions;
+pub mod state;
+pub mod static_files;
 pub mod wire;

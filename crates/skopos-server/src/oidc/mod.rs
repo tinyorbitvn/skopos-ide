@@ -1,6 +1,7 @@
 //! OpenID Connect: the provider's client, sign-in, refresh and logout.
 
 pub mod http;
+pub mod provider;
 
 use openidconnect::core::CoreClient;
 use openidconnect::{EndpointMaybeSet, EndpointNotSet, EndpointSet};
