@@ -5,6 +5,7 @@ pub mod discovery;
 pub mod objects;
 pub mod proxy;
 
+mod authz;
 mod identity;
 mod request_log;
 mod tokens;
@@ -31,6 +32,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
+pub use authz::IdentityDenyRule;
 pub use identity::ClientIdentity;
 use objects::{
     default_resources, field_selector_matches, label_selector_matches, merge_patch, parse_path,
@@ -160,6 +162,8 @@ struct State_ {
     tokens: tokens::TokenState,
     /// Every request, oldest first (`request_log.rs`).
     request_log: Vec<request_log::RecordedRequest>,
+    /// Identity deny rules and the groups the server may impersonate (`authz.rs`).
+    authz: authz::AuthzState,
 }
 
 /// A served OpenAPI v3 document and the hash its URL carries.
@@ -455,6 +459,7 @@ impl FakeKube {
                 node_proxies: BTreeMap::new(),
                 tokens: tokens::TokenState::default(),
                 request_log: Vec::new(),
+                authz: authz::AuthzState::default(),
             }),
             events,
             stop_watches,
@@ -1193,6 +1198,13 @@ async fn count_and_auth(State(s): State<Shared>, req: Request, next: Next) -> Re
     if let Some(refused) = tokens::authenticate(&s, req.headers()) {
         return refused;
     }
+    let refused = {
+        let st = s.lock();
+        authz::refuse_impersonation(&st.authz, &st.tokens.user_of(req.headers()), req.headers())
+    };
+    if let Some(refused) = refused {
+        return refused;
+    }
     next.run(req).await
 }
 
@@ -1220,6 +1232,19 @@ async fn service_proxy(
                 "services \"{service}\" is forbidden: cannot {verb} resource \"services/proxy\" in the namespace \"{namespace}\""
             ),
         );
+    }
+    let services = FakeResource::new("", "v1", "Service", "services", true);
+    let refused = authz::refuse(
+        &s.lock().authz,
+        &headers,
+        &services,
+        verb,
+        "services/proxy",
+        Some(namespace.as_str()),
+        Some(service.as_str()),
+    );
+    if let Some(refused) = refused {
+        return refused;
     }
     let request = ProxyRequest {
         method: method.to_string(),
@@ -1550,6 +1575,18 @@ async fn generic(
     };
     if legacy_forbid || s.denied(verb, &denied_plural, ns) {
         return forbidden(&res, verb, ns);
+    }
+    let refused = authz::refuse(
+        &s.lock().authz,
+        &headers,
+        &res,
+        verb,
+        &denied_plural,
+        ns,
+        t.name.as_deref(),
+    );
+    if let Some(refused) = refused {
+        return refused;
     }
     if !matches!(verb, "get" | "list" | "watch") {
         if let Some(name) = t.name.as_deref() {
@@ -2153,6 +2190,17 @@ fn patch(
         // A server-side apply that would create the object also needs `create`.
         if s.denied("create", &res.plural, t.namespace.as_deref()) {
             return forbidden(res, "create", t.namespace.as_deref());
+        }
+        if let Some(refused) = authz::refuse(
+            &st.authz,
+            headers,
+            res,
+            "create",
+            &res.plural,
+            t.namespace.as_deref(),
+            Some(key.1.as_str()),
+        ) {
+            return refused;
         }
         let mut obj = patch_doc;
         set_identity(&mut obj, res, t, &key.1);
