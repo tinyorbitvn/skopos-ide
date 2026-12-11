@@ -4,6 +4,7 @@ import { App } from "./app/App";
 import { bootstrap } from "./app/bootstrap";
 import { installDropGuard } from "./app/dropGuard";
 import { Toaster, toast } from "./design";
+import { platform } from "./platform";
 import "@fontsource/manrope/400.css";
 import "@fontsource/manrope/500.css";
 import "@fontsource/manrope/600.css";
@@ -16,16 +17,19 @@ import "./kinds";
 
 installDropGuard(window);
 
-bootstrap().catch((error) => {
-  toast.error("Startup problem", failureMessage(error));
-});
+// The desktop starts at once; the web edition first checks the session (spec 5.15).
+platform.start(() => {
+  bootstrap().catch((error) => {
+    toast.error("Startup problem", failureMessage(error));
+  });
 
-const root = document.getElementById("root");
-if (root) {
-  createRoot(root).render(
-    <StrictMode>
-      <App />
-      <Toaster />
-    </StrictMode>,
-  );
-}
+  const root = document.getElementById("root");
+  if (root) {
+    createRoot(root).render(
+      <StrictMode>
+        <App />
+        <Toaster />
+      </StrictMode>,
+    );
+  }
+});
