@@ -1,10 +1,10 @@
-import { getVersion } from "@tauri-apps/api/app";
 import { useEffect, useMemo, useState } from "react";
 import { StatusDot } from "../design";
 import { Download } from "../design/icons";
 import { runningText } from "../features/portForward/forwardText";
 import { openUpdates, useUpdates } from "../features/updates/updateStore";
 import { statusButtonText } from "../features/updates/updateText";
+import { platform } from "../platform";
 import { useCatalog } from "../stores/catalog";
 import { runningCount, usePortForwards } from "../stores/portForwards";
 import { useWindowLayout } from "../stores/windowLayout";
@@ -84,7 +84,7 @@ export function StatusBar() {
   const [version, setVersion] = useState<string | null>(null);
 
   useEffect(() => {
-    getVersion().then(setVersion, () => setVersion(null));
+    platform.appVersion().then(setVersion, () => setVersion(null));
   }, []);
 
   return (

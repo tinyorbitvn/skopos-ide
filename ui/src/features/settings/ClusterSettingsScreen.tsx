@@ -1,4 +1,3 @@
-import { open } from "@tauri-apps/plugin-dialog";
 import {
   type FormEvent,
   type ReactNode,
@@ -26,6 +25,7 @@ import { api } from "../../ipc/api";
 import { failureMessage } from "../../ipc/client";
 import type { ClusterSettings } from "../../ipc/generated/ClusterSettings";
 import type { MetricsProviderSetting } from "../../ipc/generated/MetricsProviderSetting";
+import { platform } from "../../platform";
 import { useCatalog } from "../../stores/catalog";
 import { useClusterState } from "../../stores/clusters";
 import {
@@ -168,7 +168,7 @@ function PathField(props: {
   const id = useId();
   async function choose(): Promise<void> {
     try {
-      const path = await open({ directory: false, multiple: false });
+      const path = await platform.pickPath({ directory: false });
       if (path) props.onChange(path);
     } catch (error) {
       toast.error("Could not open the file picker", failureMessage(error));
@@ -191,12 +191,14 @@ function PathField(props: {
             data-testid={props.testId}
           />
         </div>
-        <Button
-          onClick={() => void choose()}
-          data-testid={`${props.testId}-choose`}
-        >
-          Choose…
-        </Button>
+        {platform.canPickPaths() ? (
+          <Button
+            onClick={() => void choose()}
+            data-testid={`${props.testId}-choose`}
+          >
+            Choose…
+          </Button>
+        ) : null}
       </div>
     </div>
   );

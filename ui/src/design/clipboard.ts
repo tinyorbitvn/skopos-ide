@@ -1,11 +1,11 @@
-import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { platform } from "../platform";
 
 /** Puts text on the system clipboard. */
 export function copyText(text: string): Promise<void> {
-  return writeText(text);
+  return platform.copyText(text);
 }
 
 /** The clipboard's text. Only a terminal's paste key reads it. */
 export function readClipboardText(): Promise<string> {
-  return readText();
+  return platform.readClipboardText();
 }

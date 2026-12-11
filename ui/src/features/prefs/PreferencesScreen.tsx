@@ -1,4 +1,3 @@
-import { open } from "@tauri-apps/plugin-dialog";
 import { type FormEvent, useEffect, useState } from "react";
 import { useSearchParams } from "react-router";
 import { useAnchorFocus } from "../../app/anchorFocus";
@@ -19,6 +18,7 @@ import { X } from "../../design/icons";
 import { failureMessage } from "../../ipc/client";
 import type { SyncSource } from "../../ipc/generated/SyncSource";
 import type { Theme } from "../../ipc/generated/Theme";
+import { platform } from "../../platform";
 import { classifySourcePath, usePrefs } from "../../stores/prefs";
 import {
   checkForUpdates,
@@ -85,7 +85,7 @@ function Sources({ sources }: { sources: SyncSource[] }) {
 
   async function browse(kind: SyncSource["kind"]): Promise<void> {
     try {
-      const path = await open({ directory: kind === "dir", multiple: false });
+      const path = await platform.pickPath({ directory: kind === "dir" });
       if (path) await add({ kind, path });
     } catch (error) {
       toast.error("Could not open the file picker", failureMessage(error));
@@ -129,8 +129,12 @@ function Sources({ sources }: { sources: SyncSource[] }) {
         >
           Add
         </Button>
-        <Button onClick={() => void browse("file")}>Browse file</Button>
-        <Button onClick={() => void browse("dir")}>Browse folder</Button>
+        {platform.canPickPaths() ? (
+          <>
+            <Button onClick={() => void browse("file")}>Browse file</Button>
+            <Button onClick={() => void browse("dir")}>Browse folder</Button>
+          </>
+        ) : null}
       </form>
     </section>
   );

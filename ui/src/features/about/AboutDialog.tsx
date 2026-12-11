@@ -1,4 +1,3 @@
-import { getVersion } from "@tauri-apps/api/app";
 import { useEffect, useState } from "react";
 import { ShellDialog } from "../../app/ShellDialog";
 import { Button, IconButton, toast } from "../../design";
@@ -7,6 +6,7 @@ import { Copy, X } from "../../design/icons";
 import { SkoposLogo } from "../../design/SkoposLogo";
 import { api } from "../../ipc/api";
 import type { AppInfo } from "../../ipc/generated/AppInfo";
+import { platform } from "../../platform";
 import { useShell } from "../../stores/shell";
 import styles from "./AboutDialog.module.css";
 import { type ComponentRow, components } from "./components";
@@ -26,7 +26,7 @@ export interface AboutFacts {
   lines: string[];
 }
 
-/** About's facts. `info` is null when `app_info` failed; the version then comes from `getVersion()`. */
+/** About's facts. `info` is null when `app_info` failed; the version then comes from `platform.appVersion()`. */
 export function aboutFacts(
   info: AppInfo | null,
   fallbackVersion: string,
@@ -76,7 +76,7 @@ const FACTS: { label: string; testId: string; value(f: AboutFacts): string }[] =
     },
   ];
 
-/** `app_info`, or after a failure the version from `getVersion()`; null while loading. */
+/** `app_info`, or after a failure the version from `platform.appVersion()`; null while loading. */
 function useAboutFacts(): AboutFacts | null {
   const [facts, setFacts] = useState<AboutFacts | null>(null);
   useEffect(() => {
@@ -87,7 +87,7 @@ function useAboutFacts(): AboutFacts | null {
     api.appInfo().then(
       (info) => settle(aboutFacts(info, info.version)),
       () =>
-        getVersion().then(
+        platform.appVersion().then(
           (version) => settle(aboutFacts(null, version)),
           () => settle(aboutFacts(null, UNKNOWN)),
         ),
