@@ -12,6 +12,8 @@ helm install skopos-web oci://ghcr.io/tinyorbitvn/charts/skopos-web --namespace 
   --set oidcClientSecret=<client secret>
 ```
 
+The NetworkPolicy admits only the chart's own pods. With `ingress.enabled` or `httpRoute.enabled`, add `--set networkPolicy.ingressFrom={ingress-nginx}` (the namespace of your ingress controller or gateway), or the site times out.
+
 ## Secrets
 
 - `oidc-client-secret` and `cookie-key` live in the Secret `<fullname>-secrets`, mounted at `/etc/skopos/secrets/`.
