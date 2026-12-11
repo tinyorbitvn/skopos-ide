@@ -2,6 +2,7 @@
 
 mod deps;
 mod health;
+mod session_api;
 mod static_files;
 mod support;
 mod wire_fixtures;

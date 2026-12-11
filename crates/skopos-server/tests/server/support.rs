@@ -207,4 +207,36 @@ impl TestServer {
         )
         .await
     }
+
+    /// Creates a session in the server directly; returns the `Cookie` header value and the record.
+    pub async fn create_session(
+        &self,
+        user: &str,
+        groups: &[&str],
+    ) -> (String, skopos_server::sessions::SessionRecord) {
+        let (id, record) = self
+            .server
+            .state()
+            .sessions
+            .create(new_session(user, groups))
+            .await
+            .expect("create");
+        (
+            format!("{}={}", skopos_server::wire::SESSION_COOKIE, id.as_str()),
+            record,
+        )
+    }
+
+    /// `GET /api/session` with the CSRF header and `cookie`.
+    pub async fn api_session(&self, cookie: &str) -> Answer {
+        let response = self
+            .client
+            .get(self.url("/api/session"))
+            .header("x-skopos-csrf", "1")
+            .header("cookie", cookie)
+            .send()
+            .await
+            .expect("request");
+        Answer::read(response).await
+    }
 }
