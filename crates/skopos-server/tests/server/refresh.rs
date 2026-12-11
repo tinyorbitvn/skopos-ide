@@ -204,3 +204,90 @@ async fn a_refresh_after_a_key_rotation_keeps_the_session() {
         .iter()
         .all(|event| event["event"] != json!("session_end")));
 }
+
+fn no_session_end(server: &TestServer) -> bool {
+    server
+        .audit
+        .events()
+        .iter()
+        .all(|event| event["event"] != json!("session_end"))
+}
+
+#[tokio::test]
+async fn unreadable_claims_retry_with_the_rotated_token() {
+    let mut setup = Setup::new();
+    setup.sign_in_groups = vec!["team-a".to_string()];
+    let (fake, server) = with_provider(setup, alice(&["team-a"])).await;
+    let cookie = server.sign_in().await;
+    let first = stored(&server).await.expect("a session");
+    fake.set_id_token_on_refresh(false);
+    fake.set_userinfo_fails(true);
+    fake.set_person(alice(&["team-b"]));
+    server.clock.advance(TimeDelta::seconds(201));
+    let failed = wait_for_record(&server, |record| record.refresh_failures == 1).await;
+    assert_eq!(
+        failed.refresh_at,
+        Some(start_time() + TimeDelta::seconds(206))
+    );
+    assert_eq!(
+        failed.access_expires_at, first.access_expires_at,
+        "no new expiry without the groups read again"
+    );
+    assert_eq!(failed.groups, first.groups);
+    assert_ne!(
+        failed.refresh_token, first.refresh_token,
+        "the rotated refresh token is kept"
+    );
+    assert_eq!(server.api_session(&cookie).await.status, 200);
+
+    fake.set_userinfo_fails(false);
+    server.clock.advance(TimeDelta::seconds(5));
+    let ended = wait_for_end(&server).await;
+    assert_eq!(ended["cause"], json!("left_sign_in_groups"));
+    assert_eq!(fake.refresh_requests(), 2);
+}
+
+#[tokio::test]
+async fn unreadable_claims_end_the_session_at_the_access_expiry() {
+    let (fake, server) = with_provider(Setup::new(), alice(&["team-a"])).await;
+    let _cookie = server.sign_in().await;
+    fake.set_id_token_on_refresh(false);
+    fake.set_userinfo_fails(true);
+    server.clock.advance(TimeDelta::seconds(201));
+    wait_for_record(&server, |record| record.refresh_failures == 1).await;
+    server.clock.advance(TimeDelta::seconds(100));
+    let ended = wait_for_end(&server).await;
+    assert_eq!(ended["cause"], json!("refresh_failed"));
+}
+
+#[tokio::test]
+async fn a_failed_key_reread_retries_the_refresh() {
+    let (fake, server) = with_provider(Setup::new(), alice(&["team-a"])).await;
+    let cookie = server.sign_in().await;
+    let first = stored(&server).await.expect("a session");
+    let before = fake.jwks_requests();
+    fake.rotate_key().expect("rotate");
+    fake.set_jwks_fails(true);
+    server.clock.advance(TimeDelta::seconds(201));
+    let failed = wait_for_record(&server, |record| record.refresh_failures == 1).await;
+    assert_eq!(fake.jwks_requests(), before + 1);
+    assert_eq!(failed.id_token, first.id_token);
+    assert_eq!(failed.access_expires_at, first.access_expires_at);
+    assert_ne!(
+        failed.refresh_token, first.refresh_token,
+        "the rotated refresh token is kept"
+    );
+    assert!(no_session_end(&server));
+    assert_eq!(server.api_session(&cookie).await.status, 200);
+
+    fake.set_jwks_fails(false);
+    server.clock.advance(TimeDelta::seconds(61));
+    let refreshed = wait_for_record(&server, |record| record.id_token != first.id_token).await;
+    assert_eq!(refreshed.refresh_failures, 0);
+    assert_eq!(
+        refreshed.access_expires_at,
+        start_time() + TimeDelta::seconds(562)
+    );
+    assert_eq!(fake.refresh_requests(), 2);
+    assert!(no_session_end(&server));
+}

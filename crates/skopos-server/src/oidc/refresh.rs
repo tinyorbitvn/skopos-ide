@@ -122,7 +122,12 @@ async fn end(state: &AppState, hash: &SessionHash, cause: EndCause) {
 }
 
 /// After a failed attempt: retry later, or end the session when its access token expired.
-async fn retry_later(state: &AppState, hash: &SessionHash) {
+///
+/// `rotated` is the refresh token a grant that succeeded handed out before a later step failed
+/// (the groups could not be read again, or the provider's keys could not be read). It is kept,
+/// since the provider may have revoked the old one; the expiry, ID token and groups stay as they
+/// were, so a session whose groups cannot be read again ends at its access token's expiry.
+async fn retry_later(state: &AppState, hash: &SessionHash, rotated: Option<SecretString>) {
     let now = state.clock.now();
     let Ok(Some(mut current)) = state.sessions.get(hash).await else {
         return;
@@ -130,6 +135,9 @@ async fn retry_later(state: &AppState, hash: &SessionHash) {
     if now >= current.access_expires_at {
         end(state, hash, EndCause::RefreshFailed).await;
         return;
+    }
+    if let Some(token) = rotated {
+        current.refresh_token = Some(token);
     }
     current.refresh_failures = current.refresh_failures.saturating_add(1);
     let next = now
@@ -172,7 +180,7 @@ pub async fn refresh_session(state: &AppState, hash: SessionHash) {
         return;
     };
     let Some(provider) = state.provider.get() else {
-        retry_later(state, &hash).await;
+        retry_later(state, &hash, None).await;
         return;
     };
     let token = RefreshToken::new(refresh_token.expose().to_string());
@@ -195,12 +203,12 @@ pub async fn refresh_session(state: &AppState, hash: SessionHash) {
         }
         Ok(Err(error)) => {
             tracing::warn!("refreshing a session failed: {error}");
-            retry_later(state, &hash).await;
+            retry_later(state, &hash, None).await;
             return;
         }
         Err(_) => {
             tracing::warn!("refreshing a session timed out");
-            retry_later(state, &hash).await;
+            retry_later(state, &hash, None).await;
             return;
         }
     };
@@ -215,13 +223,21 @@ pub async fn refresh_session(state: &AppState, hash: SessionHash) {
         Some(id_token) => provider.check_id_token(id_token, accept_any_nonce),
     };
     // A key the provider rotated in: read the keys once more (at most once a minute), check again.
-    let newer = if checked.as_ref().is_err_and(names_unknown_key) {
-        state.provider.reread_keys(state, &provider).await
-    } else {
-        None
-    };
-    if let (Some(newer), Some(id_token)) = (&newer, response.id_token()) {
-        checked = newer.check_id_token(id_token, accept_any_nonce);
+    // When no new keys could be had (the read failed, or ran less than a minute ago), retry later
+    // instead of ending the session; it still ends at its access token's expiry.
+    if checked.as_ref().is_err_and(names_unknown_key) {
+        match state.provider.reread_keys(state, &provider).await {
+            Some(newer) => {
+                if let Some(id_token) = response.id_token() {
+                    checked = newer.check_id_token(id_token, accept_any_nonce);
+                }
+            }
+            None => {
+                tracing::warn!("the refreshed ID token names a key that could not be read");
+                retry_later(state, &hash, new_refresh_token).await;
+                return;
+            }
+        }
     }
     if let Err(error) = checked {
         tracing::warn!("the refreshed ID token was refused: {error}");
@@ -236,29 +252,27 @@ pub async fn refresh_session(state: &AppState, hash: SessionHash) {
             None => None,
         },
     };
-    let mut new_groups = None;
-    if let Some(fresh) = &fresh_claims {
-        if claims::string_claim(fresh, "sub").as_deref() != Some(record.subject.as_str()) {
-            tracing::warn!("the refreshed claims name another subject");
-            end(state, &hash, EndCause::RefreshRefused).await;
-            return;
-        }
-        new_groups = Some(claims::groups(fresh, &state.config.oidc.groups_claim));
+    // Fail closed: without fresh claims the groups were not read again, so this is no success.
+    let Some(fresh) = fresh_claims else {
+        tracing::warn!("the groups could not be read again after a refresh");
+        retry_later(state, &hash, new_refresh_token).await;
+        return;
+    };
+    if claims::string_claim(&fresh, "sub").as_deref() != Some(record.subject.as_str()) {
+        tracing::warn!("the refreshed claims name another subject");
+        end(state, &hash, EndCause::RefreshRefused).await;
+        return;
     }
-    let left = new_groups
-        .as_ref()
-        .is_some_and(|groups| !claims::may_sign_in(groups, &state.config.access.sign_in_groups));
-    if left {
+    let groups = claims::groups(&fresh, &state.config.oidc.groups_claim);
+    if !claims::may_sign_in(&groups, &state.config.access.sign_in_groups) {
         end(state, &hash, EndCause::LeftSignInGroups).await;
         return;
     }
     let Ok(Some(mut current)) = state.sessions.get(&hash).await else {
         return;
     };
-    if let Some(groups) = new_groups {
-        current.admin = claims::is_admin(&groups, &state.config.access.admin_groups);
-        current.groups = groups;
-    }
+    current.admin = claims::is_admin(&groups, &state.config.access.admin_groups);
+    current.groups = groups;
     if let Some(token) = new_refresh_token {
         current.refresh_token = Some(token);
     }

@@ -85,6 +85,8 @@ struct Inner {
     refresh_behavior: RefreshBehavior,
     id_token_on_refresh: bool,
     deny_authorization: bool,
+    userinfo_fails: bool,
+    jwks_fails: bool,
     refresh_requests: usize,
     jwks_requests: usize,
     end_session_requests: Vec<HashMap<String, String>>,
@@ -168,6 +170,8 @@ impl FakeOidc {
                 refresh_behavior: RefreshBehavior::Normal,
                 id_token_on_refresh: true,
                 deny_authorization: false,
+                userinfo_fails: false,
+                jwks_fails: false,
                 refresh_requests: 0,
                 jwks_requests: 0,
                 end_session_requests: Vec::new(),
@@ -216,6 +220,16 @@ impl FakeOidc {
 
     pub fn set_deny_authorization(&self, deny: bool) {
         lock(&self.shared.inner).deny_authorization = deny;
+    }
+
+    /// While `true`, `GET /userinfo` answers 503.
+    pub fn set_userinfo_fails(&self, fails: bool) {
+        lock(&self.shared.inner).userinfo_fails = fails;
+    }
+
+    /// While `true`, `GET /jwks` answers 503 (the request is still counted).
+    pub fn set_jwks_fails(&self, fails: bool) {
+        lock(&self.shared.inner).jwks_fails = fails;
     }
 
     /// Refresh grants received, whatever their outcome.
@@ -353,7 +367,13 @@ async fn discovery(State(shared): SharedState) -> Response {
 }
 
 async fn jwks(State(shared): SharedState) -> Response {
-    lock(&shared.inner).jwks_requests += 1;
+    {
+        let mut inner = lock(&shared.inner);
+        inner.jwks_requests += 1;
+        if inner.jwks_fails {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+    }
     let published = lock(&shared.keys).published.clone();
     axum::Json(json!({ "keys": published })).into_response()
 }
@@ -585,6 +605,9 @@ async fn userinfo(State(shared): SharedState, headers: HeaderMap) -> Response {
         .and_then(|value| value.strip_prefix("Bearer "))
         .unwrap_or("");
     let inner = lock(&shared.inner);
+    if inner.userinfo_fails {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
     let Some(person) = inner
         .access_tokens
         .get(token)
