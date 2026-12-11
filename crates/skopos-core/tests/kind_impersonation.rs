@@ -66,8 +66,7 @@ fn quiet_pod(name: &str) -> Value {
 /// The kind cluster's server URL and CA bundle (PEM).
 fn kind_server() -> (String, Vec<u8>) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../e2e/.tmp/kubeconfig");
-    let source: Value =
-        serde_yaml_ng::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let source: Value = serde_yaml_ng::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let cluster = &source["clusters"][0]["cluster"];
     let server = cluster["server"].as_str().unwrap().to_owned();
     let ca = base64::engine::general_purpose::STANDARD
@@ -80,7 +79,9 @@ async fn remove_cluster_rbac(client: &Client) {
     let roles: Api<ClusterRole> = Api::all(client.clone());
     let _ = roles.delete(IMPERSONATOR, &DeleteParams::default()).await;
     let bindings: Api<ClusterRoleBinding> = Api::all(client.clone());
-    let _ = bindings.delete(IMPERSONATOR, &DeleteParams::default()).await;
+    let _ = bindings
+        .delete(IMPERSONATOR, &DeleteParams::default())
+        .await;
 }
 
 /// A token for a ServiceAccount that may only impersonate `USER` and `GROUP`.

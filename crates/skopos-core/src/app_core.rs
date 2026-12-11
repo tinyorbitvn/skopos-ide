@@ -878,7 +878,14 @@ impl AppCore {
             state = self
                 .inner
                 .connections
-                .connect(entry, settings, None, None, Some(cluster.clone()), Some(&fresh))
+                .connect(
+                    entry,
+                    settings,
+                    None,
+                    None,
+                    Some(cluster.clone()),
+                    Some(&fresh),
+                )
                 .await;
             let stale = source
                 .get(id)
