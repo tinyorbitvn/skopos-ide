@@ -151,9 +151,30 @@ mod tests {
         assert_eq!(channel_id(&json!(7)), None);
     }
 
-    #[test]
-    fn odd_command_names_are_not_echoed() {
+    async fn error_message(response: Response) -> String {
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        let body: Value = serde_json::from_slice(&bytes).expect("json body");
+        body["error"]["message"]
+            .as_str()
+            .expect("error.message")
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn odd_command_names_are_not_echoed() {
         let response = unknown_command("<script>");
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let message = error_message(response).await;
+        assert_eq!(message, "Unknown command");
+        assert!(!message.contains("<script>"));
+    }
+
+    #[tokio::test]
+    async fn command_shaped_names_are_echoed() {
+        let response = unknown_command("list_pods");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(error_message(response).await, "Unknown command: list_pods");
     }
 }
