@@ -2,6 +2,7 @@
 pub mod agents;
 pub mod app_core;
 pub mod app_info;
+pub mod auth_providers;
 pub mod blocking;
 pub mod catalog;
 #[cfg(feature = "desktop")]
