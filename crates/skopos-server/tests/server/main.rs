@@ -1,5 +1,6 @@
 //! Integration tests of the server. One binary, so every shared helper is used.
 
+mod call;
 mod deps;
 mod health;
 mod session_api;

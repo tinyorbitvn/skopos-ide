@@ -7,6 +7,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use futures::{SinkExt, StreamExt};
 use skopos_server::audit::MemorySink;
 use skopos_server::clock::ManualClock;
+use skopos_server::commands::CommandTable;
 use skopos_server::config;
 use skopos_server::options::{ServerOptions, Timings};
 use skopos_server::secret::SecretString;
@@ -56,6 +57,7 @@ pub struct Setup {
     pub version: String,
     pub timings: Timings,
     pub tab_close_hook: Option<TabCloseHook>,
+    pub commands: CommandTable,
 }
 
 impl Setup {
@@ -77,6 +79,7 @@ impl Setup {
                 ..Timings::default()
             },
             tab_close_hook: None,
+            commands: CommandTable::wave_one(),
         }
     }
 }
@@ -180,6 +183,7 @@ impl TestServer {
         options.timings = setup.timings;
         options.version = setup.version;
         options.tab_close_hook = setup.tab_close_hook;
+        options.commands = setup.commands;
         let server = server::start(loaded, options)
             .await
             .expect("the server starts");
@@ -333,5 +337,23 @@ pub async fn wait_until(mut condition: impl FnMut() -> bool) {
             "the condition did not hold within 5 s"
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+impl TestServer {
+    /// `POST /api/call/{command}` with the CSRF and tab headers, `cookie` and `body`.
+    pub async fn call(&self, cookie: &str, tab: &str, command: &str, body: &str) -> Answer {
+        let response = self
+            .client
+            .post(self.url(&format!("/api/call/{command}")))
+            .header("x-skopos-csrf", "1")
+            .header("x-skopos-tab", tab)
+            .header("cookie", cookie)
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .expect("request");
+        Answer::read(response).await
     }
 }

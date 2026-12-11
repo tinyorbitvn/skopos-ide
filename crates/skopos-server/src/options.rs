@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use crate::audit::{AuditSink, StdoutSink};
 use crate::clock::{Clock, SystemClock};
+use crate::commands::CommandTable;
 use crate::sessions::memory::MemorySessionStore;
 use crate::sessions::SessionStore;
 use crate::transport::tabs::TabCloseHook;
@@ -52,6 +53,8 @@ pub struct ServerOptions {
     pub namespace: Option<String>,
     /// Runs when a tab's socket closes; wave 2 stops what the tab owned there.
     pub tab_close_hook: Option<TabCloseHook>,
+    /// The commands of `POST /api/call/{command}`; wave 2 registers its own here.
+    pub commands: CommandTable,
 }
 
 impl ServerOptions {
@@ -65,6 +68,7 @@ impl ServerOptions {
             replica: None,
             namespace: None,
             tab_close_hook: None,
+            commands: CommandTable::wave_one(),
         }
     }
 }

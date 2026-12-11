@@ -8,6 +8,7 @@ use chrono::TimeDelta;
 
 use crate::audit::Audit;
 use crate::clock::Clock;
+use crate::commands::CommandTable;
 use crate::config::{LoadedConfig, ServerConfig};
 use crate::oidc::http::{OidcHttp, OidcHttpError};
 use crate::oidc::provider::ProviderSlot;
@@ -29,6 +30,7 @@ pub struct ServerInner {
     pub audit: Audit,
     pub sessions: Arc<Sessions>,
     pub tabs: TabRegistry,
+    pub commands: CommandTable,
     pub http: OidcHttp,
     pub provider: ProviderSlot,
     pub timings: Timings,
@@ -79,6 +81,7 @@ impl AppState {
             audit,
             sessions,
             tabs,
+            commands: options.commands,
             http,
             provider: ProviderSlot::new(),
             timings: options.timings,
