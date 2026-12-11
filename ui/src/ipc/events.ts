@@ -1,4 +1,3 @@
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { ConnectionState } from "./generated/ConnectionState";
 import type { PortForward } from "./generated/PortForward";
 import type { SignInPrompt } from "./generated/SignInPrompt";
@@ -7,13 +6,11 @@ import type { SyncWarning } from "./generated/SyncWarning";
 import type { ToolProgress } from "./generated/ToolProgress";
 import type { UpdateState } from "./generated/UpdateState";
 import type { WindowLayout } from "./generated/WindowLayout";
+import { transport, type Unlisten } from "./transport";
 import { windowLabel } from "./window";
 
-function on<T>(
-  name: string,
-  handler: (payload: T) => void,
-): Promise<UnlistenFn> {
-  return listen<T>(name, (event) => handler(event.payload));
+function on<T>(name: string, handler: (payload: T) => void): Promise<Unlisten> {
+  return transport.listen<T>(name, handler);
 }
 
 /**
@@ -23,10 +20,8 @@ function on<T>(
 function onOwn<T>(
   name: string,
   handler: (payload: T) => void,
-): Promise<UnlistenFn> {
-  return listen<T>(name, (event) => handler(event.payload), {
-    target: { kind: "WebviewWindow", label: windowLabel() },
-  });
+): Promise<Unlisten> {
+  return transport.listen<T>(name, handler, { ownWindow: true });
 }
 
 export const events = {
