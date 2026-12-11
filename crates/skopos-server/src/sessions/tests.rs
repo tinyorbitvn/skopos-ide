@@ -2,7 +2,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
+use futures::future::BoxFuture;
 use serde_json::json;
+use tokio::sync::broadcast;
 
 use super::memory::MemorySessionStore;
 use super::*;
@@ -140,6 +142,145 @@ async fn activity_keeps_a_session_and_is_written_at_most_once_a_minute() {
     assert_eq!(stored.last_active_at, start() + TimeDelta::seconds(61));
     s.clock.advance(TimeDelta::minutes(29));
     assert!(s.sessions.current(&id).await.expect("lookup").is_some());
+}
+
+#[tokio::test]
+async fn touches_holding_the_same_old_copy_write_once_a_minute() {
+    let s = setup(10);
+    let (_, record) = s
+        .sessions
+        .create(new_session("alice", "sid-1"))
+        .await
+        .expect("create");
+    // Two requests of one page load both got this copy from `current` after a quiet minute.
+    s.clock.advance(TimeDelta::seconds(61));
+    s.sessions.touch(&record).await.expect("first touch");
+    s.clock.advance(TimeDelta::seconds(1));
+    s.sessions.touch(&record).await.expect("second touch");
+    let stored = s
+        .store
+        .get(record.hash.clone())
+        .await
+        .expect("get")
+        .expect("record");
+    assert_eq!(
+        stored.last_active_at,
+        start() + TimeDelta::seconds(61),
+        "the second touch is inside the minute of the first write"
+    );
+    assert_eq!(
+        s.sessions.idle_ends_at(&stored),
+        start() + TimeDelta::seconds(62) + TimeDelta::minutes(30),
+        "the second touch still counts in memory"
+    );
+}
+
+/// Saves a refreshed record (rotated tokens) the moment `touch` reaches the store, the way a
+/// refresh on another request can land between a read and a write.
+struct RefreshDuringTouch {
+    inner: MemorySessionStore,
+    armed: std::sync::atomic::AtomicBool,
+}
+
+impl RefreshDuringTouch {
+    async fn refresh_once(&self, hash: &SessionHash) {
+        if !self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let mut record = self
+            .inner
+            .get(hash.clone())
+            .await
+            .expect("get")
+            .expect("record");
+        record.refresh_token = Some(SecretString::new("rotated-refresh"));
+        record.id_token = SecretString::new("rotated-id-token");
+        assert!(self.inner.update(record).await.expect("refresh save"));
+    }
+}
+
+impl SessionStore for RefreshDuringTouch {
+    fn insert(&self, record: SessionRecord) -> BoxFuture<'_, Result<(), StoreError>> {
+        self.inner.insert(record)
+    }
+
+    fn get(&self, hash: SessionHash) -> BoxFuture<'_, Result<Option<SessionRecord>, StoreError>> {
+        Box::pin(async move {
+            let found = self.inner.get(hash.clone()).await?;
+            self.refresh_once(&hash).await;
+            Ok(found)
+        })
+    }
+
+    fn update(&self, record: SessionRecord) -> BoxFuture<'_, Result<bool, StoreError>> {
+        self.inner.update(record)
+    }
+
+    fn record_activity(
+        &self,
+        hash: SessionHash,
+        at: DateTime<Utc>,
+        min_gap: TimeDelta,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            self.refresh_once(&hash).await;
+            self.inner.record_activity(hash, at, min_gap).await
+        })
+    }
+
+    fn remove(
+        &self,
+        hash: SessionHash,
+    ) -> BoxFuture<'_, Result<Option<SessionRecord>, StoreError>> {
+        self.inner.remove(hash)
+    }
+
+    fn list(&self) -> BoxFuture<'_, Result<Vec<SessionRecord>, StoreError>> {
+        self.inner.list()
+    }
+
+    fn removed_elsewhere(&self) -> broadcast::Receiver<SessionRecord> {
+        self.inner.removed_elsewhere()
+    }
+}
+
+#[tokio::test]
+async fn activity_never_puts_back_tokens_a_refresh_replaced() {
+    let clock = Arc::new(ManualClock::new(start()));
+    let store = Arc::new(RefreshDuringTouch {
+        inner: MemorySessionStore::new(),
+        armed: std::sync::atomic::AtomicBool::new(false),
+    });
+    let audit = Audit::new(Arc::new(MemorySink::new()), clock.clone(), None);
+    let limits = SessionLimits {
+        idle: TimeDelta::minutes(30),
+        absolute: TimeDelta::hours(10),
+        per_user: 10,
+    };
+    let sessions = Sessions::new(store.clone(), clock.clone(), audit, limits);
+    let (_, record) = sessions
+        .create(new_session("alice", "sid-1"))
+        .await
+        .expect("create");
+    clock.advance(TimeDelta::seconds(61));
+    store.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    sessions.touch(&record).await.expect("touch");
+    assert!(
+        !store.armed.load(std::sync::atomic::Ordering::SeqCst),
+        "the refresh landed during the touch"
+    );
+    let stored = store
+        .inner
+        .get(record.hash.clone())
+        .await
+        .expect("get")
+        .expect("record");
+    assert_eq!(
+        stored.refresh_token.as_ref().map(SecretString::expose),
+        Some("rotated-refresh")
+    );
+    assert_eq!(stored.id_token.expose(), "rotated-id-token");
+    assert_eq!(stored.last_active_at, start() + TimeDelta::seconds(61));
 }
 
 #[tokio::test]

@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use chrono::{DateTime, TimeDelta, Utc};
 use futures::future::BoxFuture;
 use tokio::sync::broadcast;
 
@@ -70,6 +71,24 @@ impl SessionStore for MemorySessionStore {
                     Ok(true)
                 }
                 None => Ok(false),
+            }
+        })
+    }
+
+    fn record_activity(
+        &self,
+        hash: SessionHash,
+        at: DateTime<Utc>,
+        min_gap: TimeDelta,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let mut records = lock(&self.records);
+            match records.get_mut(&hash) {
+                Some(record) if at.signed_duration_since(record.last_active_at) >= min_gap => {
+                    record.last_active_at = at;
+                    Ok(true)
+                }
+                _ => Ok(false),
             }
         })
     }

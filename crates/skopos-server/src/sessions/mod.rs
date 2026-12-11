@@ -281,19 +281,18 @@ impl Sessions {
     }
 
     /// Counts activity (a command, terminal input). Kept in memory; written to the store when
-    /// the stored time is a minute old or more.
+    /// the stored time is a minute old or more. The store checks its own time, so parallel
+    /// requests holding the same old copy write once, and it writes only that field, so it
+    /// never puts back tokens a refresh replaced meanwhile.
     pub async fn touch(&self, record: &SessionRecord) -> Result<(), SessionError> {
         let now = self.clock.now();
         lock(&self.activity).insert(record.hash.clone(), now);
-        if now.signed_duration_since(record.last_active_at)
-            >= TimeDelta::seconds(ACTIVITY_WRITE_SECONDS)
-        {
-            if let Some(mut stored) = self.store.get(record.hash.clone()).await? {
-                if stored.last_active_at < now {
-                    stored.last_active_at = now;
-                    self.store.update(stored).await?;
-                }
-            }
+        let min_gap = TimeDelta::seconds(ACTIVITY_WRITE_SECONDS);
+        // The caller's copy is never newer than the store, so a recent copy skips the store.
+        if now.signed_duration_since(record.last_active_at) >= min_gap {
+            self.store
+                .record_activity(record.hash.clone(), now, min_gap)
+                .await?;
         }
         Ok(())
     }
