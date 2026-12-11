@@ -744,9 +744,34 @@ test("open_external opens https, or http to this computer, in a new tab without 
     code: "InvalidInput",
     message: "the URL cannot be read",
   });
+  const only = "only https, or http to this computer, can be opened";
+  const credentials = "a URL with a user name or password cannot be opened";
+  const unreadable = "the URL cannot be read";
+  // None of these opens a window or reaches the server.
+  const refused: [unknown, string][] = [
+    ["javascript:alert(1)", only],
+    ["data:text/html,x", only],
+    ["file:///etc/passwd", only],
+    ["http://localhost:x@evil.example/", credentials],
+    ["https://user@example.com/", credentials],
+    ["http://127.0.0.1.evil.example/", only],
+    ["//example.com/", unreadable],
+    [42, unreadable],
+  ];
+  for (const [url, message] of refused) {
+    await expect(
+      transport.invoke("open_external", { url }),
+    ).rejects.toMatchObject({ code: "InvalidInput", message });
+  }
+
+  // The host is read in lower case, so this one is this computer too.
+  await expect(
+    transport.invoke("open_external", { url: "http://LOCALHOST:8080/" }),
+  ).resolves.toBeNull();
 
   expect(server.opened).toEqual([
     "https://example.com/docs",
+    "http://localhost:8080/",
     "http://localhost:8080/",
   ]);
   expect(server.requests).toEqual([]);

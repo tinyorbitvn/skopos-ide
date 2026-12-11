@@ -79,7 +79,11 @@ export function createWebPlatform(deps: WebPlatformDeps): Platform {
 
 /** The web build's platform. */
 export const webPlatform: Platform = createWebPlatform({
-  page: () => window.location,
+  page: () => ({
+    pathname: window.location.pathname,
+    search: window.location.search,
+    assign: (url: string) => window.location.assign(url),
+  }),
   session: () => webApi.session(),
   onLinkState: (listener) => transport.onLinkState(listener),
   clipboard: () => ("clipboard" in navigator ? navigator.clipboard : null),

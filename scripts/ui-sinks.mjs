@@ -19,6 +19,36 @@ const SINKS = [
   { name: "location", pattern: /\blocation\.(?:href\s*=(?!=)|(?:assign|replace)\s*\()/g },
 ];
 
+/**
+ * The two calls of the web edition that leave the page, named by file and sink, never by line.
+ * The web page has no native side to open a link, so it opens an outside link itself, in a new
+ * tab, once `externalUrl` has checked the address; and it leaves for the server's own sign-in
+ * address when the session is gone. Each file may hold its sink exactly once.
+ */
+export const ALLOWED = [
+  { file: "ui/src/ipc/transport/web.ts", name: "window.open" },
+  { file: "ui/src/platform/web.ts", name: "location" },
+];
+
+/**
+ * What is wrong with the sinks of one file of `ui/src`, as lines of text. `file` is its path
+ * from the repository root with `/` separators. A sink that is not allowed for that file is
+ * `<file>:<line> <name>`; an allowed sink that is not there exactly once is one line of its own,
+ * so a stale entry cannot stay and a second call cannot join the first.
+ */
+export function unexpectedSinks(file, text) {
+  const allowed = ALLOWED.filter((entry) => entry.file === file).map((entry) => entry.name);
+  const found = findSinks(text);
+  const lines = found
+    .filter((sink) => !allowed.includes(sink.name))
+    .map((sink) => `${file}:${sink.line} ${sink.name}`);
+  for (const name of allowed) {
+    const count = found.filter((sink) => sink.name === name).length;
+    if (count !== 1) lines.push(`${file} ${name} is allowed once, found ${count}`);
+  }
+  return lines;
+}
+
 /** Every sink in the text, in its order, as `{ line, name }` with lines counted from 1. */
 export function findSinks(text) {
   const found = [];
