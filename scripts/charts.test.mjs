@@ -438,3 +438,147 @@ t("skopos-web still lints with every optional object on", () => {
   const run = helm(["lint", WEB], values);
   assert.equal(run.status, 0, run.stdout + run.stderr);
 });
+
+// ---------------------------------------------------------------- skopos-web: clusters[]
+
+const PEM = "-----BEGIN CERTIFICATE-----\nMIIBfake\n-----END CERTIFICATE-----";
+
+const SA_ENTRY = {
+  name: "prod",
+  displayName: "Production EU",
+  server: "https://10.0.0.1:6443",
+  ca: PEM,
+  token: "fake-token-value",
+  credential: { kind: "serviceAccountToken" },
+  groups: [{ name: "platform-team" }, { name: "team-a", namespaces: ["team-a", "team-a-staging"] }],
+};
+
+const AWS_ENTRY = {
+  name: "prod-aws",
+  credential: { kind: "aws", region: "eu-west-1", clusterName: "prod", roleArn: "arn:aws:iam::1:role/skopos" },
+};
+
+const withClusters = (...clusters) => ({ ...BASE, clusters });
+
+t("no clusters entry renders no registry Secret", () => {
+  assert.deepEqual(
+    names(objects(WEB, BASE)).filter((n) => n.includes("skopos-cluster-")),
+    [],
+  );
+});
+
+t("a serviceAccountToken entry renders config.yaml, ca.crt and token, labelled as a cluster", () => {
+  const secret = find(objects(WEB, withClusters(SA_ENTRY)), "Secret", "skopos-cluster-prod");
+  assert.ok(secret);
+  assert.equal(secret.metadata.namespace, NS);
+  assert.equal(secret.metadata.labels["skopos-ide.app/kind"], "cluster");
+  assert.equal(secret.metadata.annotations?.["skopos-ide.app/managed-by"], undefined);
+  // Exactly these keys and no `data` map: the server keeps renewed tokens under `renewed-token`
+  // in the live Secret, and an upgrade must never name or clear that key.
+  assert.deepEqual(Object.keys(secret.stringData).sort(), ["ca.crt", "config.yaml", "token"]);
+  assert.equal(secret.data, undefined);
+  assert.equal(secret.stringData["ca.crt"].trim(), PEM);
+  assert.equal(secret.stringData.token, "fake-token-value");
+  assert.deepEqual(YAML.parse(secret.stringData["config.yaml"]), {
+    displayName: "Production EU",
+    server: "https://10.0.0.1:6443",
+    credential: { kind: "serviceAccountToken" },
+    groups: [
+      { name: "platform-team", namespaces: [] },
+      { name: "team-a", namespaces: ["team-a", "team-a-staging"] },
+    ],
+    features: {},
+  });
+});
+
+t("a cloud entry renders config.yaml only, with its own identifiers and no server", () => {
+  const secret = find(objects(WEB, withClusters(AWS_ENTRY)), "Secret", "skopos-cluster-prod-aws");
+  assert.deepEqual(Object.keys(secret.stringData), ["config.yaml"]);
+  assert.deepEqual(YAML.parse(secret.stringData["config.yaml"]), {
+    displayName: "prod-aws",
+    credential: { kind: "aws", region: "eu-west-1", clusterName: "prod", roleArn: "arn:aws:iam::1:role/skopos" },
+    groups: [],
+    features: {},
+  });
+});
+
+t("proxyUrl and the per-cluster switches are written when set", () => {
+  const entry = {
+    ...AWS_ENTRY,
+    proxyUrl: "http://proxy.internal:3128",
+    features: { nodeShell: false },
+  };
+  const secret = find(objects(WEB, withClusters(entry)), "Secret", "skopos-cluster-prod-aws");
+  const config = YAML.parse(secret.stringData["config.yaml"]);
+  assert.equal(config.proxyUrl, "http://proxy.internal:3128");
+  assert.deepEqual(config.features, { nodeShell: false });
+});
+
+t("every cloud kind and inCluster renders, each with its own fields", () => {
+  const entries = [
+    AWS_ENTRY,
+    {
+      name: "prod-azure",
+      credential: { kind: "azure", subscriptionId: "sub-1", resourceGroup: "rg", clusterName: "aks", tenantId: "t-1" },
+    },
+    { name: "prod-gcp", credential: { kind: "gcp", project: "p", location: "europe-west1", clusterName: "gke" } },
+    { name: "home", credential: { kind: "inCluster" } },
+  ];
+  const objs = objects(WEB, withClusters(...entries));
+  assert.deepEqual(
+    names(objs).filter((n) => n.includes("skopos-cluster-")),
+    ["Secret/skopos-cluster-home", "Secret/skopos-cluster-prod-aws", "Secret/skopos-cluster-prod-azure", "Secret/skopos-cluster-prod-gcp"],
+  );
+});
+
+t("a cloud entry that names server, ca or token fails and names the entry", () => {
+  const extras = { server: "https://attacker.example.com", ca: PEM, token: "x" };
+  for (const kind of ["aws", "azure", "gcp", "inCluster"]) {
+    const credential = {
+      aws: AWS_ENTRY.credential,
+      azure: { kind: "azure", subscriptionId: "s", resourceGroup: "r", clusterName: "c" },
+      gcp: { kind: "gcp", project: "p", location: "l", clusterName: "c" },
+      inCluster: { kind: "inCluster" },
+    }[kind];
+    for (const [field, value] of Object.entries(extras)) {
+      const stderr = fails(WEB, withClusters({ name: "prod-x", credential, [field]: value }));
+      assert.match(stderr, /cluster "prod-x"/, `${kind} ${field}`);
+      assert.match(stderr, new RegExp(`cannot set ${field}`), `${kind} ${field}`);
+    }
+  }
+});
+
+t("a serviceAccountToken entry needs server, ca and token", () => {
+  for (const field of ["server", "ca", "token"]) {
+    const entry = { ...SA_ENTRY };
+    delete entry[field];
+    const stderr = fails(WEB, withClusters(entry));
+    assert.match(stderr, /cluster "prod"/);
+    assert.match(stderr, new RegExp(`needs ${field}`));
+  }
+});
+
+t("each kind needs its own fields and refuses another kind's", () => {
+  const missing = fails(WEB, withClusters({ name: "a", credential: { kind: "aws", clusterName: "c" } }));
+  assert.match(missing, /cluster "a"/);
+  assert.match(missing, /needs credential\.region/);
+  const foreign = fails(WEB, withClusters({ name: "g", credential: { kind: "gcp", project: "p", location: "l", clusterName: "c", region: "eu" } }));
+  assert.match(foreign, /cluster "g"/);
+  assert.match(foreign, /credential field region is not used by kind gcp/);
+});
+
+t("two entries with one name are refused", () => {
+  const stderr = fails(WEB, withClusters(AWS_ENTRY, { ...AWS_ENTRY }));
+  assert.match(stderr, /duplicate name "prod-aws"/);
+});
+
+t("a misspelled cluster field and a bad name are refused", () => {
+  assert.match(fails(WEB, withClusters({ ...AWS_ENTRY, servr: "https://x" })), /servr/);
+  assert.match(fails(WEB, withClusters({ ...AWS_ENTRY, name: "Prod_AWS" })), /name/);
+  assert.match(fails(WEB, withClusters({ ...AWS_ENTRY, credential: { kind: "digitalocean" } })), /kind/);
+});
+
+t("skopos-web lints with one entry of each sort", () => {
+  const run = helm(["lint", WEB], withClusters(SA_ENTRY, AWS_ENTRY));
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+});

@@ -1,0 +1,77 @@
+{{- $allowed := dict
+  "serviceAccountToken" (list)
+  "inCluster" (list)
+  "aws" (list "region" "clusterName" "roleArn")
+  "azure" (list "subscriptionId" "resourceGroup" "clusterName" "tenantId" "serverAppId")
+  "gcp" (list "project" "location" "clusterName") }}
+{{- $required := dict
+  "serviceAccountToken" (list)
+  "inCluster" (list)
+  "aws" (list "region" "clusterName")
+  "azure" (list "subscriptionId" "resourceGroup" "clusterName")
+  "gcp" (list "project" "location" "clusterName") }}
+{{- $seen := dict }}
+{{- range $index, $entry := .Values.clusters }}
+{{- $name := required (printf "clusters[%d]: name is required" $index) $entry.name }}
+{{- if hasKey $seen $name }}
+{{- fail (printf "clusters: duplicate name %q" $name) }}
+{{- end }}
+{{- $_ := set $seen $name true }}
+{{- $kind := $entry.credential.kind }}
+{{- if eq $kind "serviceAccountToken" }}
+{{- range $field := list "server" "ca" "token" }}
+{{- if not (get $entry $field) }}
+{{- fail (printf "cluster %q: kind serviceAccountToken needs %s" $name $field) }}
+{{- end }}
+{{- end }}
+{{- else }}
+{{- range $field := list "server" "ca" "token" }}
+{{- if get $entry $field }}
+{{- fail (printf "cluster %q: an entry of kind %s cannot set %s; the server takes the endpoint and the CA from the cloud, and a credential is sent only to the server it was made for" $name $kind $field) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- range $field := get $required $kind }}
+{{- if not (get $entry.credential $field) }}
+{{- fail (printf "cluster %q: kind %s needs credential.%s" $name $kind $field) }}
+{{- end }}
+{{- end }}
+{{- range $key, $ignored := omit $entry.credential "kind" }}
+{{- if not (has $key (get $allowed $kind)) }}
+{{- fail (printf "cluster %q: credential field %s is not used by kind %s" $name $key $kind) }}
+{{- end }}
+{{- end }}
+{{- $groups := list }}
+{{- range $entry.groups }}
+{{- $groups = append $groups (dict "name" .name "namespaces" (default (list) .namespaces)) }}
+{{- end }}
+{{- $config := dict
+  "displayName" (default $name $entry.displayName)
+  "credential" $entry.credential
+  "groups" $groups
+  "features" (default (dict) $entry.features) }}
+{{- if eq $kind "serviceAccountToken" }}
+{{- $_ := set $config "server" $entry.server }}
+{{- end }}
+{{- with $entry.proxyUrl }}
+{{- $_ := set $config "proxyUrl" . }}
+{{- end }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ printf "skopos-cluster-%s" $name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "skopos-web.labels" $ | nindent 4 }}
+    skopos-ide.app/kind: cluster
+type: Opaque
+stringData:
+  config.yaml: |
+    {{- toYaml $config | nindent 4 }}
+  {{- if eq $kind "serviceAccountToken" }}
+  ca.crt: |
+    {{- $entry.ca | trim | nindent 4 }}
+  token: {{ $entry.token | trim | quote }}
+  {{- end }}
+{{- end }}
