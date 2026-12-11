@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -188,6 +188,8 @@ struct Inner {
     source: Option<SourceList>,
     /// Reconnects the list's clusters whose connection changed (`follow_source`).
     source_follower: Mutex<Option<JoinHandle<()>>>,
+    /// Set by `shutdown`, before it disconnects: a list connect that begins later is dropped.
+    closed: AtomicBool,
     events: broadcast::Sender<CoreEvent>,
     startup_warnings: Mutex<Vec<StoreWarning>>,
     /// The in-app updates (in-app update spec §5.1).
@@ -295,35 +297,31 @@ async fn publish_sync_changes(
     }
 }
 
-/// Reconnects each connecting or connected cluster of a list whose connection changed
-/// (`SourceCluster::same_connection`), until the core is gone. `publish_sync_changes`
-/// disconnects a removed one, as it does a removed kubeconfig context.
+/// Compares each connecting or connected cluster of a list with the cluster its connection
+/// was made with, on every change of the list, until the core is gone: one that left the list
+/// is disconnected, one whose connection changed (`SourceCluster::same_connection`) is
+/// reconnected. The reconnects run in this task's set, so stopping the follower stops them.
 async fn follow_source(core: WeakCore, mut clusters: watch::Receiver<Vec<SourceCluster>>) {
-    let mut last = clusters.borrow_and_update().clone();
+    let mut reconnects = tokio::task::JoinSet::new();
     while clusters.changed().await.is_ok() {
         let current = clusters.borrow_and_update().clone();
         let Some(strong) = core.upgrade() else {
             return;
         };
-        for cluster in &current {
-            let changed = last
-                .iter()
-                .find(|old| old.id == cluster.id)
-                .is_some_and(|old| !old.same_connection(cluster));
-            let live = matches!(
-                strong.cluster_state(&cluster.id),
-                ConnectionState::Connecting | ConnectionState::Connected { .. }
-            );
-            if changed && live {
-                let strong = strong.clone();
-                let id = cluster.id.clone();
-                tokio::spawn(async move {
-                    let _ = strong.cluster_disconnect(&id).await;
-                    let _ = strong.cluster_connect(&id).await;
-                });
+        while reconnects.try_join_next().is_some() {}
+        for (id, made_with) in strong.inner.connections.source_connections() {
+            match current.iter().find(|cluster| cluster.id == id) {
+                None => strong.inner.connections.disconnect(&id),
+                Some(cluster) if !made_with.same_connection(cluster) => {
+                    let strong = strong.clone();
+                    reconnects.spawn(async move {
+                        let _ = strong.cluster_disconnect(&id).await;
+                        let _ = strong.cluster_connect(&id).await;
+                    });
+                }
+                Some(_) => {}
             }
         }
-        last = current;
     }
 }
 
@@ -539,6 +537,7 @@ impl AppCore {
                 sync_events: Mutex::new(Some(sync_events)),
                 source: list,
                 source_follower: Mutex::new(None),
+                closed: AtomicBool::new(false),
                 events,
                 startup_warnings: Mutex::new(warnings),
                 updates,
@@ -844,7 +843,7 @@ impl AppCore {
         Ok(self
             .inner
             .connections
-            .connect(entry, settings, allowed, route, None)
+            .connect(entry, settings, allowed, route, None, None)
             .await)
     }
 
@@ -855,21 +854,40 @@ impl AppCore {
         source: &SourceList,
         id: &ClusterId,
     ) -> CoreResult<ConnectionState> {
-        let cluster = source
-            .get(id)
-            .ok_or_else(|| IpcError::new(ErrorCode::NotFound, format!("no cluster {id}")))?;
-        let mut settings = self.cluster_settings_get(id);
-        for namespace in &cluster.namespaces {
-            if !settings.accessible_namespaces.contains(namespace) {
-                settings.accessible_namespaces.push(namespace.clone());
+        // A list that changes while the attempt begins is read again; a few rounds are
+        // enough, since each one needs another change of the list.
+        let mut state = ConnectionState::Disconnected;
+        for _ in 0..3 {
+            let cluster = source
+                .get(id)
+                .ok_or_else(|| IpcError::new(ErrorCode::NotFound, format!("no cluster {id}")))?;
+            let mut settings = self.cluster_settings_get(id);
+            for namespace in &cluster.namespaces {
+                if !settings.accessible_namespaces.contains(namespace) {
+                    settings.accessible_namespaces.push(namespace.clone());
+                }
+            }
+            let entry = cluster.entry();
+            let fresh = || {
+                if self.inner.closed.load(Ordering::SeqCst) {
+                    None
+                } else {
+                    source.get(id)
+                }
+            };
+            state = self
+                .inner
+                .connections
+                .connect(entry, settings, None, None, Some(cluster.clone()), Some(&fresh))
+                .await;
+            let stale = source
+                .get(id)
+                .is_some_and(|now| !now.same_connection(&cluster));
+            if !(stale && state == ConnectionState::Disconnected) {
+                break;
             }
         }
-        let entry = cluster.entry();
-        Ok(self
-            .inner
-            .connections
-            .connect(entry, settings, None, None, Some(cluster))
-            .await)
+        Ok(state)
     }
 
     /// What core lets anyone do on `id` (web spec §5.2 item 4): everything for a kubeconfig
@@ -1291,6 +1309,12 @@ impl AppCore {
     /// snapshot stays readable.
     pub async fn shutdown(&self) {
         let quit = &self.inner.quit;
+        // The follower first, with the reconnects it runs, and the flag before any
+        // disconnect, so nothing connects a list's cluster again once the core is shut down.
+        self.inner.closed.store(true, Ordering::SeqCst);
+        if let Some(follower) = lock(&self.inner.source_follower).take() {
+            follower.abort();
+        }
         self.inner.updates.stop();
         self.sessions_stop_all();
         quit.step("updates and sessions asked to stop");
@@ -1302,9 +1326,6 @@ impl AppCore {
         quit.step("clusters disconnected");
         self.ssh_stop_all().await;
         quit.step("ssh tunnels stopped");
-        if let Some(follower) = lock(&self.inner.source_follower).take() {
-            follower.abort();
-        }
         let sync = lock(&self.inner.sync).take();
         let sync_events = lock(&self.inner.sync_events).take();
         // A list's snapshots end only with the list, so its publisher is stopped here.

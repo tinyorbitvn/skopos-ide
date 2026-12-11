@@ -209,6 +209,9 @@ struct Shared {
     held_exec: Option<HeldExec>,
     /// What the exec plugin asks the person to do while it runs. Never logged.
     sign_in: Option<SignInPrompt>,
+    /// The list's cluster the current attempt or connection was made with, for a list core.
+    /// The follower compares it with the list, not with an earlier version of the list.
+    made_with: Option<SourceCluster>,
 }
 
 impl Shared {
@@ -255,6 +258,7 @@ impl ClusterHandle {
                 live: None,
                 held_exec: None,
                 sign_in: None,
+                made_with: None,
             }),
         }
     }
@@ -306,7 +310,7 @@ impl ClusterHandle {
 
     /// Moves to `Connecting` and returns the new attempt's token, or `None` when
     /// there is already an attempt or a connection for the caller to share.
-    fn begin_attempt(&self) -> Option<CancellationToken> {
+    fn begin_attempt(&self, direct: Option<&SourceCluster>) -> Option<CancellationToken> {
         let mut shared = lock(&self.shared);
         let idle = matches!(
             *self.state.borrow(),
@@ -318,6 +322,7 @@ impl ClusterHandle {
         let token = CancellationToken::new();
         shared.token = token.clone();
         shared.held_exec = None;
+        shared.made_with = direct.cloned();
         self.set_state(&mut shared, ConnectionState::Connecting);
         Some(token)
     }
@@ -411,6 +416,7 @@ impl ClusterHandle {
         shared.token.cancel();
         shared.live = None;
         shared.held_exec = None;
+        shared.made_with = None;
         self.clear_sign_in(&mut shared);
         // Inside the lock, so it cannot delete the file of an attempt begun after this.
         remove_kubeconfig(&self.kubeconfig_path);
@@ -635,6 +641,9 @@ impl ClusterManager {
     /// `allowed` is the fingerprint of the exec command the user allowed for this cluster;
     /// `route` is the cluster's tunnel, dropped when this call joins a running attempt.
     /// `direct` is a list's cluster (`catalog::source`), connected with its own identity.
+    /// `fresh` reads that cluster from the list again once the attempt has begun: a change
+    /// to the list after that moment reaches the follower, which sees the attempt, and one
+    /// before it is seen here, where the attempt is dropped and the state is `Disconnected`.
     pub(crate) async fn connect(
         &self,
         entry: ContextEntry,
@@ -642,6 +651,7 @@ impl ClusterManager {
         allowed: Option<String>,
         route: Option<TunnelRoute>,
         direct: Option<SourceCluster>,
+        fresh: Option<&(dyn Fn() -> Option<SourceCluster> + Sync)>,
     ) -> ConnectionState {
         let handle = self
             .handles
@@ -655,7 +665,13 @@ impl ClusterManager {
             })
             .value()
             .clone();
-        if let Some(token) = handle.begin_attempt() {
+        if let Some(token) = handle.begin_attempt(direct.as_ref()) {
+            if let (Some(made_with), Some(fresh)) = (&direct, fresh) {
+                if !fresh().is_some_and(|now| now.same_connection(made_with)) {
+                    handle.disconnect();
+                    return ConnectionState::Disconnected;
+                }
+            }
             let timeouts = lock(&self.timeouts).clone();
             tokio::spawn(run_attempt(
                 handle.clone(),
@@ -690,6 +706,24 @@ impl ClusterManager {
                 handle.disconnect();
             }
         }
+    }
+
+    /// The list clusters that are connecting or connected, each with what its attempt was
+    /// made with.
+    pub(crate) fn source_connections(&self) -> Vec<(ClusterId, SourceCluster)> {
+        self.all_handles()
+            .into_iter()
+            .filter(|handle| {
+                matches!(
+                    *handle.state.borrow(),
+                    ConnectionState::Connecting | ConnectionState::Connected { .. }
+                )
+            })
+            .filter_map(|handle| {
+                let made_with = lock(&handle.shared).made_with.clone()?;
+                Some((handle.id.clone(), made_with))
+            })
+            .collect()
     }
 
     pub(crate) fn state(&self, id: &ClusterId) -> ConnectionState {

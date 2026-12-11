@@ -146,6 +146,44 @@ async fn replacing_the_list_reconnects_only_what_changed() {
 }
 
 #[tokio::test]
+async fn a_cluster_removed_while_it_connects_does_not_stay_connected() {
+    let fake = FakeKube::start(FakeKubeConfig::default()).await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let prod = fake_cluster("prod", &fake.url(), ClusterPolicy::PERMISSIVE);
+    let list = SourceList::new(vec![prod]).unwrap();
+    let core = list_core(root.path(), &list, SettingsPolicy::Web).await;
+    let id = "prod".to_owned();
+
+    let connecting = core.clone();
+    let connect_id = id.clone();
+    let connect = tokio::spawn(async move { connecting.cluster_connect(&connect_id).await });
+    list.replace(Vec::new()).unwrap();
+    let _ = connect.await.unwrap();
+    wait_for(&core, "prod", disconnected).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(disconnected(&core.cluster_state(&id)));
+
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_shut_down_core_does_not_connect_again() {
+    let fake = FakeKube::start(FakeKubeConfig::default()).await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let prod = fake_cluster("prod", &fake.url(), ClusterPolicy::PERMISSIVE);
+    let list = SourceList::new(vec![prod]).unwrap();
+    let core = list_core(root.path(), &list, SettingsPolicy::Web).await;
+    let id = "prod".to_owned();
+    assert!(connected(&core.cluster_connect(&id).await.unwrap()));
+
+    core.shutdown().await;
+    assert!(disconnected(&core.cluster_state(&id)));
+    let state = core.cluster_connect(&id).await.unwrap();
+    assert!(disconnected(&state), "{state:?}");
+    assert!(disconnected(&core.cluster_state(&id)));
+}
+
+#[tokio::test]
 async fn web_settings_are_reset_when_loaded_and_when_set() {
     let root = tempfile::tempdir().unwrap();
     let list = SourceList::new(vec![fake_cluster(
