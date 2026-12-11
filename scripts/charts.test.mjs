@@ -228,3 +228,213 @@ t("a Secret value never appears in the ConfigMap", () => {
   const map = find(objects(WEB, BASE), "ConfigMap", `${FULL}-config`);
   assert.doesNotMatch(JSON.stringify(map), /client-secret-value/);
 });
+
+// ---------------------------------------------------------------- skopos-web: the workload
+
+const ALL_DEFAULT_OBJECTS = [
+  `ConfigMap/${FULL}-config`,
+  `NetworkPolicy/${FULL}`,
+  `PodDisruptionBudget/${FULL}`,
+  `Role/${FULL}`,
+  `RoleBinding/${FULL}`,
+  `Secret/${FULL}-secrets`,
+  `Service/${FULL}`,
+  `Service/${FULL}-peers`,
+  `ServiceAccount/${FULL}`,
+  `StatefulSet/${FULL}`,
+].sort();
+
+t("the default render has exactly the objects of the contract", () => {
+  assert.deepEqual(names(objects(WEB, BASE)), ALL_DEFAULT_OBJECTS);
+});
+
+t("a release named after the chart gets the chart's name as the fullname", () => {
+  const run = helm(["template", "skopos-web", WEB, "--namespace", NS], BASE);
+  assert.equal(run.status, 0, run.stderr);
+  const docs = YAML.parseAllDocuments(run.stdout).map((d) => d.toJSON()).filter(Boolean);
+  assert.ok(find(docs, "StatefulSet", "skopos-web"));
+  assert.ok(find(docs, "Service", "skopos-web-peers"));
+});
+
+t("the StatefulSet runs two replicas as a non-root user with a read-only root file system", () => {
+  const sts = find(objects(WEB, BASE), "StatefulSet", FULL);
+  assert.equal(sts.spec.replicas, 2);
+  assert.equal(sts.spec.serviceName, `${FULL}-peers`);
+  const pod = sts.spec.template.spec;
+  assert.equal(pod.serviceAccountName, FULL);
+  assert.equal(pod.securityContext.runAsNonRoot, true);
+  assert.equal(pod.securityContext.seccompProfile.type, "RuntimeDefault");
+  assert.equal(pod.containers.length, 1);
+  const c = pod.containers[0];
+  assert.equal(c.name, "skopos-web");
+  assert.equal(c.image, "ghcr.io/tinyorbitvn/skopos-web:0.20.0");
+  assert.equal(c.securityContext.readOnlyRootFilesystem, true);
+  assert.equal(c.securityContext.allowPrivilegeEscalation, false);
+  assert.deepEqual(c.securityContext.capabilities.drop, ["ALL"]);
+  assert.deepEqual(c.ports, [{ name: "http", containerPort: 8080, protocol: "TCP" }]);
+  assert.equal(c.livenessProbe.httpGet.path, "/healthz");
+  assert.equal(c.livenessProbe.httpGet.port, "http");
+  assert.equal(c.readinessProbe.httpGet.path, "/readyz");
+  assert.equal(c.readinessProbe.httpGet.port, "http");
+});
+
+t("the pod gets the three environment variables, the config file, the secrets and /var/lib/skopos", () => {
+  const sts = find(objects(WEB, BASE), "StatefulSet", FULL);
+  const c = sts.spec.template.spec.containers[0];
+  const env = Object.fromEntries(c.env.map((e) => [e.name, e]));
+  assert.equal(env.SKOPOS_SERVER_CONFIG.value, "/etc/skopos/config.yaml");
+  assert.equal(env.POD_NAME.valueFrom.fieldRef.fieldPath, "metadata.name");
+  assert.equal(env.POD_NAMESPACE.valueFrom.fieldRef.fieldPath, "metadata.namespace");
+  const mounts = Object.fromEntries(c.volumeMounts.map((m) => [m.mountPath, m]));
+  assert.equal(mounts["/etc/skopos/config.yaml"].subPath, "config.yaml");
+  assert.equal(mounts["/etc/skopos/config.yaml"].readOnly, true);
+  assert.equal(mounts["/etc/skopos/secrets"].readOnly, true);
+  assert.ok(mounts["/var/lib/skopos"]);
+  const volumes = Object.fromEntries(sts.spec.template.spec.volumes.map((v) => [v.name, v]));
+  assert.equal(volumes[mounts["/etc/skopos/config.yaml"].name].configMap.name, `${FULL}-config`);
+  assert.equal(volumes[mounts["/etc/skopos/secrets"].name].secret.secretName, `${FULL}-secrets`);
+  assert.deepEqual(volumes[mounts["/var/lib/skopos"].name].emptyDir, {});
+});
+
+t("existingSecret is the Secret the pods mount", () => {
+  const { oidcClientSecret: _unused, ...rest } = BASE;
+  const sts = find(objects(WEB, { ...rest, existingSecret: "mine" }), "StatefulSet", FULL);
+  const secretVolumes = sts.spec.template.spec.volumes.filter((v) => v.secret);
+  assert.deepEqual(secretVolumes.map((v) => v.secret.secretName), ["mine"]);
+});
+
+t("the pod template carries a checksum of the ConfigMap, so a config change restarts the pods", () => {
+  const sts = find(objects(WEB, BASE), "StatefulSet", FULL);
+  const first = sts.spec.template.metadata.annotations["checksum/config"];
+  assert.match(first, /^[0-9a-f]{64}$/);
+  const changed = structuredClone(BASE);
+  changed.config.session = { idleMinutes: 7 };
+  const other = find(objects(WEB, changed), "StatefulSet", FULL).spec.template.metadata.annotations["checksum/config"];
+  assert.notEqual(first, other);
+});
+
+t("selector labels match the pod labels, and replicaCount, resources and podLabels pass through", () => {
+  const values = { ...BASE, replicaCount: 3, podLabels: { team: "platform" }, resources: { requests: { cpu: "100m" } } };
+  const sts = find(objects(WEB, values), "StatefulSet", FULL);
+  assert.equal(sts.spec.replicas, 3);
+  for (const [key, value] of Object.entries(sts.spec.selector.matchLabels)) {
+    assert.equal(sts.spec.template.metadata.labels[key], value);
+  }
+  assert.equal(sts.spec.template.metadata.labels.team, "platform");
+  assert.equal(sts.spec.template.spec.containers[0].resources.requests.cpu, "100m");
+});
+
+t("the Services: port 80 to http, and a headless one that publishes no unready address", () => {
+  const objs = objects(WEB, BASE);
+  const service = find(objs, "Service", FULL);
+  assert.deepEqual(service.spec.ports, [{ name: "http", port: 80, targetPort: "http", protocol: "TCP" }]);
+  const peers = find(objs, "Service", `${FULL}-peers`);
+  assert.equal(peers.spec.clusterIP, "None");
+  assert.equal(peers.spec.publishNotReadyAddresses, false);
+  assert.deepEqual(peers.spec.selector, service.spec.selector);
+});
+
+t("the Role and RoleBinding give the pod what the registry and the peers need and no more", () => {
+  const objs = objects(WEB, BASE);
+  const role = find(objs, "Role", FULL);
+  assert.deepEqual(role.rules, [
+    {
+      apiGroups: [""],
+      resources: ["secrets", "configmaps"],
+      verbs: ["get", "list", "watch", "create", "update", "patch", "delete"],
+    },
+    { apiGroups: ["discovery.k8s.io"], resources: ["endpointslices"], verbs: ["get", "list", "watch"] },
+  ]);
+  const binding = find(objs, "RoleBinding", FULL);
+  assert.deepEqual(binding.roleRef, { apiGroup: "rbac.authorization.k8s.io", kind: "Role", name: FULL });
+  assert.deepEqual(binding.subjects, [{ kind: "ServiceAccount", name: FULL, namespace: NS }]);
+});
+
+t("serviceAccount.annotations reach the ServiceAccount", () => {
+  const values = { ...BASE, serviceAccount: { annotations: { "eks.amazonaws.com/role-arn": "arn:aws:iam::1:role/x" } } };
+  const account = find(objects(WEB, values), "ServiceAccount", FULL);
+  assert.equal(account.metadata.annotations["eks.amazonaws.com/role-arn"], "arn:aws:iam::1:role/x");
+});
+
+t("the PodDisruptionBudget allows one pod down and selects the chart's pods", () => {
+  const objs = objects(WEB, BASE);
+  const pdb = find(objs, "PodDisruptionBudget", FULL);
+  assert.equal(pdb.apiVersion, "policy/v1");
+  assert.equal(pdb.spec.maxUnavailable, 1);
+  assert.deepEqual(pdb.spec.selector.matchLabels, find(objs, "StatefulSet", FULL).spec.selector.matchLabels);
+});
+
+t("the NetworkPolicy admits port 8080 from the chart's own pods and the listed namespaces", () => {
+  const values = { ...BASE, networkPolicy: { ingressFrom: ["ingress-nginx", "gateway"] } };
+  const objs = objects(WEB, values);
+  const policy = find(objs, "NetworkPolicy", FULL);
+  assert.deepEqual(policy.spec.policyTypes, ["Ingress"]);
+  assert.deepEqual(policy.spec.podSelector.matchLabels, find(objs, "StatefulSet", FULL).spec.selector.matchLabels);
+  assert.equal(policy.spec.ingress.length, 1);
+  assert.deepEqual(policy.spec.ingress[0].ports, [{ protocol: "TCP", port: 8080 }]);
+  const from = policy.spec.ingress[0].from;
+  assert.deepEqual(from[0].podSelector.matchLabels, policy.spec.podSelector.matchLabels);
+  assert.deepEqual(
+    from.slice(1).map((peer) => peer.namespaceSelector.matchLabels["kubernetes.io/metadata.name"]),
+    ["ingress-nginx", "gateway"],
+  );
+  const off = objects(WEB, { ...BASE, networkPolicy: { enabled: false } });
+  assert.equal(find(off, "NetworkPolicy", FULL), undefined);
+});
+
+t("an Ingress is rendered only when enabled, needs a host, and keeps class, annotations and TLS", () => {
+  assert.equal(find(objects(WEB, BASE), "Ingress", FULL), undefined);
+  assert.match(fails(WEB, { ...BASE, ingress: { enabled: true } }), /ingress\.host/);
+  const values = {
+    ...BASE,
+    ingress: {
+      enabled: true,
+      className: "nginx",
+      host: "skopos.example.com",
+      annotations: { "nginx.ingress.kubernetes.io/proxy-body-size": "8m" },
+      tls: [{ hosts: ["skopos.example.com"], secretName: "skopos-tls" }],
+    },
+  };
+  const ingress = find(objects(WEB, values), "Ingress", FULL);
+  assert.equal(ingress.spec.ingressClassName, "nginx");
+  assert.equal(ingress.metadata.annotations["nginx.ingress.kubernetes.io/proxy-body-size"], "8m");
+  assert.deepEqual(ingress.spec.tls, [{ hosts: ["skopos.example.com"], secretName: "skopos-tls" }]);
+  const rule = ingress.spec.rules[0];
+  assert.equal(rule.host, "skopos.example.com");
+  assert.deepEqual(rule.http.paths, [
+    { path: "/", pathType: "Prefix", backend: { service: { name: FULL, port: { number: 80 } } } },
+  ]);
+});
+
+t("an HTTPRoute is rendered only when enabled and needs a parent gateway", () => {
+  assert.equal(find(objects(WEB, BASE), "HTTPRoute", FULL), undefined);
+  assert.match(fails(WEB, { ...BASE, httpRoute: { enabled: true } }), /httpRoute\.parentRefs/);
+  const values = {
+    ...BASE,
+    httpRoute: {
+      enabled: true,
+      hostnames: ["skopos.example.com"],
+      parentRefs: [{ name: "shared-gateway", namespace: "gateways", sectionName: "https" }],
+    },
+  };
+  const route = find(objects(WEB, values), "HTTPRoute", FULL);
+  assert.equal(route.apiVersion, "gateway.networking.k8s.io/v1");
+  assert.deepEqual(route.spec.hostnames, ["skopos.example.com"]);
+  assert.deepEqual(route.spec.parentRefs, [{ name: "shared-gateway", namespace: "gateways", sectionName: "https" }]);
+  assert.deepEqual(route.spec.rules, [
+    {
+      matches: [{ path: { type: "PathPrefix", value: "/" } }],
+      backendRefs: [{ name: FULL, port: 80 }],
+    },
+  ]);
+});
+
+t("skopos-web still lints with every optional object on", () => {
+  const values = {
+    ...BASE,
+    ingress: { enabled: true, host: "skopos.example.com" },
+    httpRoute: { enabled: true, parentRefs: [{ name: "gw" }] },
+  };
+  const run = helm(["lint", WEB], values);
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+});
