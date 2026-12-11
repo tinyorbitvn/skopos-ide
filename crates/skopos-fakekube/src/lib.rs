@@ -8,6 +8,7 @@ pub mod proxy;
 mod authz;
 mod identity;
 mod request_log;
+mod token_request;
 mod tokens;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -40,6 +41,7 @@ use objects::{
 };
 pub use objects::{DenyRule, FakeResource};
 pub use request_log::{RecordedRequest, UNKNOWN_TOKEN};
+pub use token_request::{rfc3339, service_account_jwt, IssuedToken, TOKEN_ISSUER};
 
 #[derive(Clone, Default)]
 pub struct FakeKubeConfig {
@@ -164,6 +166,8 @@ struct State_ {
     request_log: Vec<request_log::RecordedRequest>,
     /// Identity deny rules and the groups the server may impersonate (`authz.rs`).
     authz: authz::AuthzState,
+    /// TokenRequest issuing, failures and the issued tokens (`token_request.rs`).
+    token_requests: token_request::TokenRequestState,
 }
 
 /// A served OpenAPI v3 document and the hash its URL carries.
@@ -460,6 +464,7 @@ impl FakeKube {
                 tokens: tokens::TokenState::default(),
                 request_log: Vec::new(),
                 authz: authz::AuthzState::default(),
+                token_requests: token_request::TokenRequestState::default(),
             }),
             events,
             stop_watches,
@@ -1715,30 +1720,7 @@ fn subresource(
     let key = key_of(res, t);
     match (sub, method.as_str(), res.plural.as_str()) {
         ("log", "GET", "pods") => pod_log(s, res, &key, q),
-        ("token", "POST", "serviceaccounts") => {
-            let st = s.lock();
-            let exists = st
-                .objects
-                .get(&res.plural)
-                .is_some_and(|m| m.contains_key(&key));
-            if !exists {
-                return not_found_object(res, &key.1);
-            }
-            let spec = serde_json::from_slice::<Value>(body)
-                .ok()
-                .and_then(|doc| doc.get("spec").cloned())
-                .unwrap_or(Value::Null);
-            json_ok(json!({
-                "kind": "TokenRequest",
-                "apiVersion": "authentication.k8s.io/v1",
-                "metadata": { "name": key.1, "namespace": key.0 },
-                "spec": spec,
-                "status": {
-                    "token": format!("fake-token-{}", key.1),
-                    "expirationTimestamp": "2030-01-01T00:00:00Z",
-                },
-            }))
-        }
+        ("token", "POST", "serviceaccounts") => token_request::token_request(s, res, &key, body),
         ("approval", "PUT", "certificatesigningrequests") => {
             let doc = match parse_object(body) {
                 Ok(v) => v,
