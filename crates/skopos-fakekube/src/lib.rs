@@ -5,6 +5,9 @@ pub mod discovery;
 pub mod objects;
 pub mod proxy;
 
+mod identity;
+mod tokens;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -27,6 +30,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
+pub use identity::ClientIdentity;
 use objects::{
     default_resources, field_selector_matches, label_selector_matches, merge_patch, parse_path,
     Target,
@@ -150,6 +154,8 @@ struct State_ {
     readyz_checks: Vec<(String, bool)>,
     /// Node name -> what the kubelet behind `/api/v1/nodes/{name}/proxy/...` answers.
     node_proxies: BTreeMap<String, ProxyHandler>,
+    /// The bearer tokens the fake accepts (`tokens.rs`).
+    tokens: tokens::TokenState,
 }
 
 /// A served OpenAPI v3 document and the hash its URL carries.
@@ -443,6 +449,7 @@ impl FakeKube {
                     .map(|name| (name.to_owned(), true))
                     .collect(),
                 node_proxies: BTreeMap::new(),
+                tokens: tokens::TokenState::default(),
             }),
             events,
             stop_watches,
@@ -1011,6 +1018,10 @@ fn router(inner: Shared) -> Router {
             post(rules_review),
         )
         .route(
+            "/apis/authentication.k8s.io/v1/selfsubjectreviews",
+            post(identity::self_subject_review),
+        )
+        .route(
             "/api/v1/namespaces/{namespace}/services/{service}/proxy",
             any(service_proxy),
         )
@@ -1172,6 +1183,9 @@ async fn count_and_auth(State(s): State<Shared>, req: Request, next: Next) -> Re
     }
     if s.cfg.unauthorized {
         return status(401, "Unauthorized", "Unauthorized");
+    }
+    if let Some(refused) = tokens::authenticate(&s, req.headers()) {
+        return refused;
     }
     next.run(req).await
 }
