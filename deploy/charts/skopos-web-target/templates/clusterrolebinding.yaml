@@ -1,0 +1,20 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: skopos-web-impersonate
+  labels:
+    {{- include "skopos-web-target.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: skopos-web-impersonate
+subjects:
+  {{- if eq .Values.credential.kind "serviceAccountToken" }}
+  - kind: ServiceAccount
+    name: skopos-web
+    namespace: skopos-web
+  {{- else }}
+  - apiGroup: rbac.authorization.k8s.io
+    kind: {{ required (printf "subject.kind (User or Group) is required when credential.kind is %s" .Values.credential.kind) .Values.subject.kind }}
+    name: {{ required (printf "subject.name is required when credential.kind is %s" .Values.credential.kind) .Values.subject.name | quote }}
+  {{- end }}

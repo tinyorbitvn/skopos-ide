@@ -1,0 +1,95 @@
+# SkoposIDE web edition: values of the skopos-web chart.
+# `config` is the server's configuration file, key for key (the ConfigMap is a rendering of it).
+# Everything outside `config` is chart-only.
+
+nameOverride: ""
+fullnameOverride: ""
+
+# Replicas of the StatefulSet.
+replicaCount: 2
+
+image:
+  repository: ghcr.io/tinyorbitvn/skopos-web
+  # Empty: the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# A list of {name: <secret>} for a private registry.
+imagePullSecrets: []
+
+config:
+  listen: 0.0.0.0:8080
+  # Required: the address people open, for example https://skopos.example.com
+  publicUrl: ""
+  uiDir: /usr/share/skopos/ui
+  oidc:
+    # Required.
+    issuerUrl: ""
+    # Required.
+    clientId: ""
+    clientSecretFile: /etc/skopos/secrets/oidc-client-secret
+    scopes: [openid, profile, email]
+    usernameClaim: preferred_username
+    usernamePrefix: "oidc:"
+    groupsClaim: groups
+    groupsPrefix: "oidc:"
+  access:
+    signInGroups: []
+    adminGroups: []
+  session:
+    cookieKeyFile: /etc/skopos/secrets/cookie-key
+    idleMinutes: 30
+    maxHours: 10
+  features:
+    nodeShell: true
+    secretValues: true
+    serviceAccountKubeconfig: false
+  credentials:
+    tokenLifetimeHours: 24
+  limits:
+    clustersPerUser: 10
+    subscriptionsPerUser: 200
+    sessionsPerUser: 10
+
+# The OIDC client secret. Required unless existingSecret is set.
+oidcClientSecret: ""
+# 64 hexadecimal characters. Empty: generated on the first install and kept on upgrades.
+cookieKey: ""
+# The name of a Secret you made, with the keys oidc-client-secret and cookie-key.
+# When set, the chart renders no Secret of its own.
+existingSecret: ""
+
+serviceAccount:
+  # For example the IAM role or the workload identity of the cloud.
+  annotations: {}
+
+podAnnotations: {}
+podLabels: {}
+resources: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  # Required when enabled.
+  host: ""
+  # A list of {hosts: [...], secretName: ...}.
+  tls: []
+
+httpRoute:
+  enabled: false
+  annotations: {}
+  hostnames: []
+  # Required when enabled: a list of {name: <gateway>, namespace: ..., sectionName: ...}.
+  parentRefs: []
+
+networkPolicy:
+  enabled: true
+  # Names of the namespaces whose pods may reach port 8080 (the ingress controller's).
+  ingressFrom: []
+
+# Registry entries, one Secret each (see the README).
+clusters: []

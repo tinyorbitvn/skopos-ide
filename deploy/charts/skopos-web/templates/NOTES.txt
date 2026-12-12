@@ -1,0 +1,9 @@
+{{- if and .Values.networkPolicy.enabled (not .Values.networkPolicy.ingressFrom) (or .Values.ingress.enabled .Values.httpRoute.enabled) }}
+WARNING: the NetworkPolicy admits only this release's own pods, so the ingress
+controller or gateway cannot reach port 8080 and the site will time out.
+Name the namespace of the ingress controller or gateway, for example:
+
+  --set networkPolicy.ingressFrom={ingress-nginx}
+
+or set networkPolicy.enabled=false.
+{{- end }}

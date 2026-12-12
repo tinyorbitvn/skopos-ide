@@ -1,0 +1,17 @@
+{{- if eq .Values.credential.kind "serviceAccountToken" }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: skopos-web-token
+  namespace: skopos-web
+  labels:
+    {{- include "skopos-web-target.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: skopos-web-token
+subjects:
+  - kind: ServiceAccount
+    name: skopos-web
+    namespace: skopos-web
+{{- end }}

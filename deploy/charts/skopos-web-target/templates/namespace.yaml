@@ -1,0 +1,8 @@
+{{- if and (eq .Values.credential.kind "serviceAccountToken") .Values.createNamespace }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: skopos-web
+  labels:
+    {{- include "skopos-web-target.labels" . | nindent 4 }}
+{{- end }}
