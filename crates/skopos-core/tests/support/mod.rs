@@ -24,7 +24,10 @@ use skopos_core::secrets::{MemorySecretStore, SecretStore};
 use skopos_fakekube::{FakeKube, FakeKubeConfig};
 use tempfile::TempDir;
 
+pub mod source;
+#[cfg(feature = "desktop")]
 pub mod ssh;
+#[cfg(feature = "desktop")]
 pub mod tunnel;
 
 const FAKE_CONTEXT: &str = "fake";

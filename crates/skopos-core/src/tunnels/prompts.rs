@@ -7,7 +7,9 @@ use serde::Serialize;
 use tokio::sync::oneshot;
 use ts_rs::TS;
 
-use crate::agents::endpoint::new_token;
+#[cfg(feature = "desktop")]
+use crate::endpoint::new_token;
+#[cfg(feature = "desktop")]
 use crate::secrets::Secret;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
@@ -51,6 +53,7 @@ pub struct TunnelPrompt {
 ///
 /// A server's keyboard-interactive prompt starts with `(user@host) ` (OpenSSH 8.5 and later), so
 /// only `ssh`'s own text, at its start, reads as a passphrase or a host key question.
+#[cfg(feature = "desktop")]
 pub(crate) fn classify(text: &str, hint: Option<&str>) -> PromptKind {
     if hint == Some("confirm") {
         return PromptKind::Confirm;
@@ -69,7 +72,11 @@ pub(crate) fn classify(text: &str, hint: Option<&str>) -> PromptKind {
 
 /// The person's answer. No `Debug`: it holds the secret (T1).
 pub(crate) enum PromptAnswer {
-    Text { answer: Secret, remember: bool },
+    #[cfg(feature = "desktop")]
+    Text {
+        answer: Secret,
+        remember: bool,
+    },
     Cancel,
 }
 
@@ -85,6 +92,7 @@ pub(crate) struct Prompts {
 }
 
 impl Prompts {
+    #[cfg(feature = "desktop")]
     pub(crate) fn open(
         &self,
         tunnel: &str,
@@ -130,6 +138,7 @@ impl Prompts {
     }
 
     /// Forgets a prompt whose wait ended.
+    #[cfg(feature = "desktop")]
     pub(crate) fn close(&self, id: &str) {
         self.lock().retain(|pending| pending.prompt.id != id);
     }
@@ -142,6 +151,7 @@ impl Prompts {
 
     /// The person acted on the tunnel: its prompts open at once (spec §6.1). `true` when one
     /// changed.
+    #[cfg(feature = "desktop")]
     pub(crate) fn open_at_once(&self, tunnel: &str) -> bool {
         let mut changed = false;
         for pending in self
@@ -162,9 +172,12 @@ impl Prompts {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "desktop")]
     use super::PromptKind::*;
+    #[cfg(feature = "desktop")]
     use super::*;
 
+    #[cfg(feature = "desktop")]
     #[test]
     fn prompts_are_classified_by_their_text() {
         assert_eq!(
@@ -208,6 +221,7 @@ mod tests {
         assert!(!HostKey.can_remember() && !Confirm.can_remember() && !Other.can_remember());
     }
 
+    #[cfg(feature = "desktop")]
     #[tokio::test]
     async fn the_first_answer_wins_and_clearing_ends_the_wait() {
         let prompts = Prompts::default();

@@ -9,7 +9,8 @@ pub mod chat;
 pub mod chats;
 pub mod diff;
 pub mod editor_tab;
-pub mod endpoint;
+/// Moved to `crate::endpoint`, which tunnels use in every build; kept here for its old path.
+pub use crate::endpoint;
 pub mod events;
 pub mod known_folders;
 pub(crate) mod kubeconfig;

@@ -1,6 +1,7 @@
 //! Chats end to end (agents spec §4.1, §4.3, §4.8, §6): fakekube, and the fake agent as a
 //! custom agent that notes its process id and environment in a file. Agents run natively, on
 //! every OS (native agents spec §4.2).
+#![cfg(feature = "desktop")]
 
 mod support;
 

@@ -21,7 +21,8 @@ tauri-plugin-dialog = "2.8"
 tauri-plugin-opener = "2.7"
 tauri-plugin-updater = "2.14"
 keyring = "4.2"
-skopos-core = { path = "../skopos-core" }
+# The desktop app runs plugins, tools, terminals and agents (web spec §5.2 item 1).
+skopos-core = { path = "../skopos-core", features = ["desktop"] }
 serde.workspace = true
 tokio.workspace = true
 serde_json.workspace = true

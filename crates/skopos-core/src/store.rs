@@ -1,7 +1,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
@@ -31,6 +31,9 @@ struct EnvelopeRef<'a, T> {
     data: &'a T,
 }
 
+/// What a store does to every value it loads or saves (`JsonStore::normalize_with`).
+type Normalizer<T> = Box<dyn Fn(&mut T) + Send + Sync>;
+
 /// A versioned JSON file with atomic writes and change subscription.
 pub struct JsonStore<T> {
     path: PathBuf,
@@ -45,6 +48,8 @@ pub struct JsonStore<T> {
     tx: watch::Sender<T>,
     /// Set by a failed write of `try_update_kept`, cleared by a good one.
     save_failing: AtomicBool,
+    /// Applied to each value before it is saved, once `normalize_with` set it.
+    normalizer: OnceLock<Normalizer<T>>,
 }
 
 fn unix_ts() -> u64 {
@@ -95,6 +100,7 @@ where
                 updating: Mutex::new(()),
                 tx,
                 save_failing: AtomicBool::new(false),
+                normalizer: OnceLock::new(),
             },
             warning,
         )
@@ -158,6 +164,8 @@ where
     pub fn update(&self, f: impl FnOnce(&mut T)) -> CoreResult<T> {
         self.try_update(|value| {
             f(value);
+            // The caller gets the value as it is saved.
+            self.normalize(value);
             Ok(value.clone())
         })
     }
@@ -169,6 +177,7 @@ where
         let _updating = self.updating();
         let mut next = self.get();
         let out = f(&mut next)?;
+        self.normalize(&mut next);
         self.write(&next)?;
         self.replace(next);
         Ok(out)
@@ -186,6 +195,7 @@ where
         let _updating = self.updating();
         let mut next = self.get();
         let out = f(&mut next)?;
+        self.normalize(&mut next);
         let warning = self.keep(next);
         Ok((out, warning))
     }
@@ -218,6 +228,13 @@ where
     fn replace(&self, next: T) {
         *self.lock() = next.clone();
         self.tx.send_replace(next);
+    }
+
+    /// Applies the normalizer, if `normalize_with` set one.
+    fn normalize(&self, value: &mut T) {
+        if let Some(normalize) = self.normalizer.get() {
+            normalize(value);
+        }
     }
 
     pub fn subscribe(&self) -> watch::Receiver<T> {
@@ -272,11 +289,35 @@ where
         let current = self.get();
         let mut next = current.clone();
         let out = f(&mut next)?;
+        self.normalize(&mut next);
         if next == current {
             return Ok((out, false, None));
         }
         let warning = self.keep(next);
         Ok((out, true, warning))
+    }
+
+    /// Applies `normalize` to every value saved from now on, and to the value loaded now: a
+    /// value it changes is saved and sent, and a failed save comes back as the warning (the
+    /// value is kept in memory, as `try_update_kept` keeps it). Set once: a later call keeps
+    /// the first normalizer and changes nothing. `normalize` must give the same value when
+    /// applied twice.
+    pub fn normalize_with(
+        &self,
+        normalize: impl Fn(&mut T) + Send + Sync + 'static,
+    ) -> Option<StoreWarning> {
+        let _updating = self.updating();
+        let normalize: Normalizer<T> = Box::new(normalize);
+        if self.normalizer.set(normalize).is_err() {
+            return None;
+        }
+        let current = self.get();
+        let mut next = current.clone();
+        self.normalize(&mut next);
+        if next == current {
+            return None;
+        }
+        self.keep(next)
     }
 }
 
@@ -610,5 +651,57 @@ mod tests {
         std::fs::write(p.join("x"), "x").unwrap();
         assert!(s.update(|v| v.n = 9).is_err());
         assert_eq!(s.get(), Sample::default());
+    }
+
+    #[test]
+    fn a_normalizer_applies_to_the_loaded_value_and_every_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.json");
+        let (store, _) = JsonStore::<Sample>::open(path.clone(), 1);
+        store.update(|v| v.n = 7).unwrap();
+        drop(store);
+
+        let (store, _) = JsonStore::<Sample>::open(path.clone(), 1);
+        let seen = store.subscribe();
+        let warning = store.normalize_with(|v| v.n = v.n.min(3));
+
+        assert!(warning.is_none());
+        assert_eq!(store.get(), Sample { n: 3 });
+        assert!(seen.has_changed().unwrap(), "the normalized value is sent");
+        let (reopened, _) = JsonStore::<Sample>::open(path.clone(), 1);
+        assert_eq!(
+            reopened.get(),
+            Sample { n: 3 },
+            "the normalized value is saved"
+        );
+
+        assert_eq!(store.update(|v| v.n = 9).unwrap(), Sample { n: 3 });
+        store
+            .try_update(|v| {
+                v.n = 10;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(store.get(), Sample { n: 3 });
+        store
+            .try_update_kept(|v| {
+                v.n = 11;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(store.get(), Sample { n: 3 });
+        let ((), changed, _) = store
+            .try_update_kept_if_changed(|v| {
+                v.n = 12;
+                Ok(())
+            })
+            .unwrap();
+        assert!(!changed, "the change normalizes back to the saved value");
+        store.update(|v| v.n = 2).unwrap();
+        assert_eq!(store.get(), Sample { n: 2 });
+
+        // A second normalizer is ignored.
+        assert!(store.normalize_with(|v| v.n = 0).is_none());
+        assert_eq!(store.get(), Sample { n: 2 });
     }
 }

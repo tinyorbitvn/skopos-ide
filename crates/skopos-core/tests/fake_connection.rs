@@ -93,6 +93,7 @@ fn config_text(server: &str, user: &str, namespace: Option<&str>) -> String {
 
 const TOKEN_USER: &str = "{ token: fake-token }";
 
+#[cfg(feature = "desktop")]
 fn exec_user(command: &str, args: &[&str]) -> String {
     let args: Vec<String> = args
         .iter()
@@ -113,6 +114,7 @@ fn failure(state: &ConnectionState) -> (FailureKind, &str) {
 }
 
 /// Allows the context's exec plugin, as the consent dialog would.
+#[cfg(feature = "desktop")]
 async fn allow_exec(core: &AppCore, id: &ClusterId) {
     let state = core.cluster_connect(id).await.unwrap();
     assert_eq!(failure(&state).0, FailureKind::ExecNotAllowed);
@@ -273,6 +275,7 @@ async fn slow_version_times_out_as_unreachable() {
     assert!(started.elapsed() < LIMIT);
 }
 
+#[cfg(feature = "desktop")]
 #[tokio::test]
 async fn missing_exec_plugin_fails_and_names_the_command() {
     let text = config_text(
@@ -293,7 +296,7 @@ async fn missing_exec_plugin_fails_and_names_the_command() {
     assert!(message.contains("auth-plugin"), "{message}");
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "desktop"))]
 #[tokio::test]
 async fn failing_exec_plugin_reports_the_command_and_its_stderr() {
     let text = config_text(
@@ -313,7 +316,7 @@ async fn failing_exec_plugin_reports_the_command_and_its_stderr() {
     assert!(message.contains("no-such-profile"), "{message}");
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "desktop"))]
 #[tokio::test]
 async fn failing_exec_plugin_does_not_leak_secrets_to_state_or_log() {
     use std::os::unix::fs::PermissionsExt;
@@ -356,7 +359,7 @@ async fn failing_exec_plugin_does_not_leak_secrets_to_state_or_log() {
     );
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "desktop"))]
 #[tokio::test]
 async fn exec_plugin_printing_garbage_does_not_leak_it() {
     let text = config_text(
@@ -376,7 +379,7 @@ async fn exec_plugin_printing_garbage_does_not_leak_it() {
 }
 
 /// The plugin runs while the client is built, before any request.
-#[cfg(unix)]
+#[cfg(all(unix, feature = "desktop"))]
 #[tokio::test]
 async fn hanging_exec_plugin_times_out_and_names_the_command() {
     let text = config_text(
@@ -401,7 +404,7 @@ async fn hanging_exec_plugin_times_out_and_names_the_command() {
     assert!(message.contains("/bin/sh"), "{message}");
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "desktop"))]
 #[tokio::test]
 async fn working_exec_plugin_connects() {
     let fake = FakeKube::start(FakeKubeConfig::default()).await.unwrap();

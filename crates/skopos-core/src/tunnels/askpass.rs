@@ -2,29 +2,50 @@
 //! connects with the supervisor's token and relays `ssh`'s prompt. A remembered answer goes
 //! back at once; anything else waits for the person in `Prompts`.
 
+#[cfg(feature = "desktop")]
 use std::collections::HashSet;
+#[cfg(feature = "desktop")]
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(feature = "desktop")]
 use std::sync::{Arc, Mutex, MutexGuard};
+#[cfg(feature = "desktop")]
 use std::time::Duration;
 
+#[cfg(feature = "desktop")]
 use sha2::{Digest, Sha256};
+#[cfg(feature = "desktop")]
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+#[cfg(feature = "desktop")]
 use tokio_util::sync::CancellationToken;
 
+#[cfg(feature = "desktop")]
 use super::askpass_mode::{AskReply, AskRequest};
+#[cfg(feature = "desktop")]
 use super::model::TunnelDef;
-use super::prompts::{classify, PromptAnswer, PromptKind};
+use super::prompts::PromptAnswer;
+#[cfg(feature = "desktop")]
+use super::prompts::{classify, PromptKind};
+#[cfg(feature = "desktop")]
 use super::state::TunnelState;
-use crate::agents::endpoint::{new_token, read_token_line, AsyncStream, Endpoint, Listen};
-use crate::app_core::{AppCore, CoreEvent, WeakCore};
+use crate::app_core::AppCore;
+#[cfg(feature = "desktop")]
+use crate::app_core::{CoreEvent, WeakCore};
+#[cfg(feature = "desktop")]
 use crate::blocking::blocking;
+#[cfg(feature = "desktop")]
+use crate::endpoint::{new_token, read_token_line, AsyncStream, Endpoint, Listen};
 use crate::error::{CoreResult, ErrorCode, IpcError};
+#[cfg(feature = "desktop")]
 use crate::secrets::Secret;
 
+#[cfg(feature = "desktop")]
 const REQUEST_WAIT: Duration = Duration::from_secs(10);
+#[cfg(feature = "desktop")]
 const REQUEST_CAP: u64 = 64 * 1024;
 pub(crate) const PROMPT_GONE: &str = "This prompt was answered already or is gone.";
+#[cfg(feature = "desktop")]
 pub(crate) const PROMPT_CANCELLED: &str = "The prompt was cancelled";
+#[cfg(feature = "desktop")]
 pub(crate) const PROMPT_UNANSWERED: &str = "The prompt got no answer within 2 minutes";
 
 fn prompt_gone() -> IpcError {
@@ -32,6 +53,7 @@ fn prompt_gone() -> IpcError {
 }
 
 /// The keychain account of a remembered answer: the prompt's text, hashed (spec §5.3).
+#[cfg(feature = "desktop")]
 pub(crate) fn ssh_answer_account(tunnel: &str, prompt: &str) -> String {
     let hex: String = Sha256::digest(prompt.as_bytes())
         .iter()
@@ -46,6 +68,7 @@ pub(crate) fn ssh_answers_prefix(tunnel: &str) -> String {
 }
 
 /// Why an `ssh` run fails although `ssh` may go on asking.
+#[cfg(feature = "desktop")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refusal {
     /// The person cancelled a prompt.
@@ -54,6 +77,7 @@ pub(crate) enum Refusal {
     Unanswered,
 }
 
+#[cfg(feature = "desktop")]
 #[derive(Default)]
 struct AskRun {
     /// The remembered-answer accounts this run showed.
@@ -62,6 +86,7 @@ struct AskRun {
 }
 
 /// What the askpass endpoint of one SSH tunnel knows about the `ssh` run it serves.
+#[cfg(feature = "desktop")]
 pub(crate) struct AskState {
     pub(crate) tunnel: String,
     run: Mutex<AskRun>,
@@ -72,14 +97,17 @@ pub(crate) struct AskState {
 }
 
 /// Counts one waiting prompt until dropped, also when the wait is cancelled.
+#[cfg(feature = "desktop")]
 struct Waiting<'a>(&'a AtomicUsize);
 
+#[cfg(feature = "desktop")]
 impl Drop for Waiting<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
+#[cfg(feature = "desktop")]
 impl AskState {
     pub(crate) fn new(tunnel: &str, at_once: bool) -> Arc<AskState> {
         Arc::new(AskState {
@@ -132,6 +160,7 @@ impl AskState {
 }
 
 /// One connection of the askpass mode: the token line, one request line, one reply line.
+#[cfg(feature = "desktop")]
 async fn serve_ask(
     core: WeakCore,
     ask: Arc<AskState>,
@@ -166,6 +195,7 @@ async fn serve_ask(
 impl AppCore {
     /// Binds the askpass endpoint of one SSH tunnel and serves it until `stop` (spec §6.3).
     /// Gives its address and token, for `ssh`'s environment.
+    #[cfg(feature = "desktop")]
     pub(crate) async fn tunnel_ask_serve(
         &self,
         ask: Arc<AskState>,
@@ -199,6 +229,7 @@ impl AppCore {
     }
 
     /// The reply to one prompt of `ssh` (spec §6.3).
+    #[cfg(feature = "desktop")]
     pub(crate) async fn tunnel_ask(&self, ask: &AskState, request: AskRequest) -> AskReply {
         if ask.refusal().is_some() {
             // The person said no, or nobody answered: every later prompt of the run is a no.
@@ -272,6 +303,7 @@ impl AppCore {
     }
 
     /// The person's answer to a prompt (spec §6.3). The first answer from any window wins.
+    #[cfg(feature = "desktop")]
     pub fn tunnel_prompt_answer(
         &self,
         prompt_id: &str,
@@ -295,6 +327,7 @@ impl AppCore {
     }
 
     /// A remembered answer for exactly this prompt, if the tunnel kept one.
+    #[cfg(feature = "desktop")]
     async fn tunnel_remembered(&self, def: &TunnelDef, account: &str) -> Option<Secret> {
         let kept = def.remembered.iter().any(|kept| kept == account)
             || self.tunnel_secrets().memory_only(account).is_some();
@@ -309,6 +342,7 @@ impl AppCore {
     }
 
     /// Keeps the answer: in the keychain when it takes it, else in memory for this run.
+    #[cfg(feature = "desktop")]
     async fn tunnel_remember(&self, id: &str, account: &str, answer: Secret) {
         let (core, id, account) = (self.clone(), id.to_owned(), account.to_owned());
         let saved = blocking(move || {
@@ -329,6 +363,7 @@ impl AppCore {
     }
 
     /// Forgets a remembered answer that turned out wrong.
+    #[cfg(feature = "desktop")]
     async fn tunnel_forget_answer(&self, id: &str, account: &str) {
         let (core, id, account) = (self.clone(), id.to_owned(), account.to_owned());
         let forgot = blocking(move || {

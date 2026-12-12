@@ -1,6 +1,7 @@
 //! The ACP client and the probes against the scripted fake agent (`skopos-fakeagent`),
 //! started natively, on every OS. The fake names its script and log on its command line, so a
 //! test does not depend on the environment it runs in.
+#![cfg(feature = "desktop")]
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

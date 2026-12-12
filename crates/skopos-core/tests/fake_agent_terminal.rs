@@ -1,5 +1,6 @@
 //! `run_in_terminal` through a real chat gate on the fake cluster, with real local shells
 //! (native agents spec §5.3, §5.4).
+#![cfg(feature = "desktop")]
 
 mod support;
 

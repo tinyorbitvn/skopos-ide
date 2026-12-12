@@ -1,6 +1,7 @@
 //! SSH tunnels with a scripted `ssh` (tunnels spec §6.2, §6.4, §6.5; §6.6 "the state machine
 //! with a fake ssh program"). The askpass is `skopos-agent-host`, which runs the app binary's
 //! askpass mode.
+#![cfg(feature = "desktop")]
 
 use std::ffi::OsString;
 use std::path::PathBuf;

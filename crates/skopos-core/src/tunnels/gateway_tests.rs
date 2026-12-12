@@ -198,6 +198,7 @@ async fn the_gateway_url_keeps_its_port_and_each_tunnel_its_token() {
     assert_eq!(first.password().map(str::len), Some(32));
 }
 
+#[cfg(feature = "desktop")]
 #[tokio::test]
 async fn gateway_traffic_never_restarts_a_failed_ssh_tunnel() {
     let echo = echo_server().await;

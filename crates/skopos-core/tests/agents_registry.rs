@@ -4,6 +4,7 @@
 //! Each script leaves a mark when it runs, so the tests also show that finding agents runs
 //! none of them: probes come later. The tests of execute bits, links, `~/…` detail lines and
 //! shell quoting run on Unix.
+#![cfg(feature = "desktop")]
 
 use std::path::{Path, PathBuf};
 

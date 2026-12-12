@@ -1,6 +1,7 @@
 //! The local terminal, with real shells on each OS. The cluster behind it is the fake: the
 //! terminal needs a connection only for the kubeconfig. Output is searched for what the
 //! test itself made the shell print, never for wording from the OS.
+#![cfg(feature = "desktop")]
 
 mod support;
 

@@ -1,6 +1,7 @@
 //! Clusters and the gateway through an SSH tunnel whose `ssh` is the scripted
 //! `skopos-fakessh` (tunnels spec §6.1, §6.2, §6.4). Its SOCKS5 server dials the targets
 //! itself, as `ssh -D` would on the far side.
+#![cfg(feature = "desktop")]
 
 use std::ffi::OsString;
 use std::path::PathBuf;

@@ -16,6 +16,8 @@ check: ui-build
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets -- -D warnings
 	cargo test --workspace
+	cargo clippy -p skopos-core --no-default-features --all-targets -- -D warnings
+	TS_RS_EXPORT_DIR=$(CURDIR)/tmp/ts-rs-nodesktop cargo test -p skopos-core --no-default-features
 	git diff --exit-code -- ui/src/ipc/generated && test -z "$$(git ls-files --others --exclude-standard -- ui/src/ipc/generated)"
 	pnpm -C ui typecheck
 	pnpm -C ui lint
@@ -41,6 +43,7 @@ e2e: e2e-build
 test-kind:
 	scripts/kind-up.sh
 	cargo test -p skopos-core --test 'kind_*' -- --ignored --test-threads=1
+	TS_RS_EXPORT_DIR=$(CURDIR)/tmp/ts-rs-nodesktop cargo test -p skopos-core --no-default-features --test kind_impersonation -- --ignored --test-threads=1
 test-argocd:
 	scripts/kind-up.sh
 	scripts/argocd-up.sh

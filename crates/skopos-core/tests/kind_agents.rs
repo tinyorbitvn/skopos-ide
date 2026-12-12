@@ -2,7 +2,7 @@
 //! strategic patch that waits for approval, a JSON patch and its dry run, server-side apply as
 //! `skopos-agent`, and a command run in a container, through the MCP server a chat serves.
 //! Needs `make test-kind`. Only `e2e/.tmp/kubeconfig` is read, never a default one.
-#![cfg(unix)]
+#![cfg(all(unix, feature = "desktop"))]
 
 mod support;
 

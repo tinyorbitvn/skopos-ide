@@ -12,8 +12,8 @@ use tokio::runtime::Handle;
 use tokio_util::sync::CancellationToken;
 
 use super::http::{authority, read_head, status_reason};
+use super::route::Origin;
 use super::runtime::OpenGuard;
-use super::ssh::Origin;
 use super::upstream::{DialError, Stream};
 use crate::app_core::{AppCore, WeakCore};
 
@@ -233,6 +233,7 @@ impl AppCore {
                     status_reason(&format!("Tunnel \"{}\" timed out", def.name))
                 ))
             }
+            #[cfg(feature = "desktop")]
             Err(DialError::Reconnecting(_)) => {
                 tracing::info!("tunnel {}: {target} waits for a reconnect", def.name);
                 Err(format!(

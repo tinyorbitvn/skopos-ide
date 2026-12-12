@@ -13,14 +13,15 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use futures::future::{BoxFuture, FutureExt, Shared};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 use ts_rs::TS;
 
 use crate::app_core::{AppCore, CoreEvent};
 use crate::error::{sanitize_text, CoreResult, ErrorCode, IpcError};
 use crate::process::{self, Output, ProcessSpec};
-use download::{DownloadLimits, ProgressGate};
+use crate::progress::ProgressGate;
+use download::DownloadLimits;
 use pinned::{current_platform, extra_downloads, pinned_downloads, PinnedDownload};
 
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -28,33 +29,7 @@ const VERSION_OUTPUT_LIMIT: usize = 64 * 1024;
 /// While downloading, progress goes out at most this often.
 const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
-#[ts(export)]
-pub enum ToolName {
-    Helm,
-    Kubectl,
-}
-
-impl ToolName {
-    pub const ALL: [ToolName; 2] = [ToolName::Helm, ToolName::Kubectl];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ToolName::Helm => "helm",
-            ToolName::Kubectl => "kubectl",
-        }
-    }
-
-    /// The file name on this OS.
-    pub fn binary(self) -> String {
-        if cfg!(windows) {
-            format!("{}.exe", self.as_str())
-        } else {
-            self.as_str().to_owned()
-        }
-    }
-}
+pub use crate::tool_name::ToolName;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]

@@ -1,6 +1,7 @@
 //! The `skopos` MCP server's read tools against the fake API server, through an in-process
 //! MCP client over a duplex pipe, as an agent calls them. The Helm tools run a fake `helm`
 //! shell script, so their test runs on Unix.
+#![cfg(feature = "desktop")]
 
 mod support;
 

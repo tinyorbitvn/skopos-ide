@@ -235,6 +235,7 @@ impl AppCore {
 
     /// The values of the cluster's secret variables, for the person's own terminal, and a note
     /// for each one that cannot be read. Blocks.
+    #[cfg(feature = "desktop")]
     pub(crate) fn terminal_env_secret_values(
         &self,
         id: &ClusterId,

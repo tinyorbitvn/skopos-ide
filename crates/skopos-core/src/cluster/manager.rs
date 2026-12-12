@@ -15,14 +15,19 @@ use tokio_util::sync::CancellationToken;
 use ts_rs::TS;
 
 use super::connect::{
-    connect_limit, establish, prepare_kubeconfig, run_discovery, with_proxy_url, ConnectTimeouts,
-    Established, Failure, Prepared, ProxyOrigin,
+    connect_limit, establish, prepare_kubeconfig, prepare_source_kubeconfig, run_discovery,
+    with_proxy_url, ConnectTimeouts, Established, Failure, Prepared, ProxyOrigin,
 };
-use super::exec_auth::PromptSink;
-use super::exec_command::{exec_command, ExecCommand, ExecEnvVar, ExecRequest, ExecRequestDetails};
-use super::sign_in::SignInPrompt;
+#[cfg(feature = "desktop")]
+use super::exec_auth::ExecAuth;
+use super::exec_command::{
+    build_refusal, exec_command, ExecCommand, ExecEnvVar, ExecRequest, ExecRequestDetails,
+};
+use super::identity::ClientIdentity;
+use super::sign_in::{PromptSink, SignInPrompt};
 use super::state::{ConnectionState, FailureKind};
 use crate::app_core::CoreEvent;
+use crate::catalog::source::SourceCluster;
 use crate::error::{sanitize_text, CoreResult, ErrorCode, IpcError};
 use crate::kubeconfig::{ClusterId, ContextEntry};
 use crate::paths::create_private_dir;
@@ -204,6 +209,9 @@ struct Shared {
     held_exec: Option<HeldExec>,
     /// What the exec plugin asks the person to do while it runs. Never logged.
     sign_in: Option<SignInPrompt>,
+    /// The list's cluster the current attempt or connection was made with, for a list core.
+    /// The follower compares it with the list, not with an earlier version of the list.
+    made_with: Option<SourceCluster>,
 }
 
 impl Shared {
@@ -233,7 +241,11 @@ pub(crate) struct ClusterHandle {
 }
 
 impl ClusterHandle {
-    fn new(id: &ClusterId, runtime_dir: &Path, events: broadcast::Sender<CoreEvent>) -> Self {
+    pub(super) fn new(
+        id: &ClusterId,
+        runtime_dir: &Path,
+        events: broadcast::Sender<CoreEvent>,
+    ) -> Self {
         Self {
             id: id.clone(),
             kubeconfig_path: runtime_dir.join(format!("{id}.yaml")),
@@ -246,6 +258,7 @@ impl ClusterHandle {
                 live: None,
                 held_exec: None,
                 sign_in: None,
+                made_with: None,
             }),
         }
     }
@@ -297,7 +310,7 @@ impl ClusterHandle {
 
     /// Moves to `Connecting` and returns the new attempt's token, or `None` when
     /// there is already an attempt or a connection for the caller to share.
-    fn begin_attempt(&self) -> Option<CancellationToken> {
+    fn begin_attempt(&self, direct: Option<&SourceCluster>) -> Option<CancellationToken> {
         let mut shared = lock(&self.shared);
         let idle = matches!(
             *self.state.borrow(),
@@ -309,6 +322,7 @@ impl ClusterHandle {
         let token = CancellationToken::new();
         shared.token = token.clone();
         shared.held_exec = None;
+        shared.made_with = direct.cloned();
         self.set_state(&mut shared, ConnectionState::Connecting);
         Some(token)
     }
@@ -370,6 +384,7 @@ impl ClusterHandle {
 
     /// The exec plugin of the connection that `token` belongs to failed (`exec_auth`). Ends
     /// that connection as a disconnect does, and asks the person to sign in again.
+    #[cfg(feature = "desktop")]
     fn sign_in_required(&self, token: &CancellationToken, message: &str) {
         let mut shared = lock(&self.shared);
         // Disconnected since, or connected again: the connection is gone already.
@@ -401,6 +416,7 @@ impl ClusterHandle {
         shared.token.cancel();
         shared.live = None;
         shared.held_exec = None;
+        shared.made_with = None;
         self.clear_sign_in(&mut shared);
         // Inside the lock, so it cannot delete the file of an attempt begun after this.
         remove_kubeconfig(&self.kubeconfig_path);
@@ -411,6 +427,7 @@ impl ClusterHandle {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_attempt(
     handle: Arc<ClusterHandle>,
     token: CancellationToken,
@@ -419,6 +436,7 @@ async fn run_attempt(
     allowed: Option<String>,
     timeouts: ConnectTimeouts,
     route: Option<TunnelRoute>,
+    direct: Option<SourceCluster>,
 ) {
     let _running = handle.attempt.lock().await;
     if token.is_cancelled() {
@@ -432,53 +450,77 @@ async fn run_attempt(
         let entry = entry.clone();
         let path = handle.kubeconfig_path.clone();
         let proxy = route.as_ref().map(|route| route.url.expose().to_owned());
-        tokio::task::spawn_blocking(move || prepare_kubeconfig(&entry, &path, proxy.as_deref()))
-            .await
+        let direct = direct.clone();
+        tokio::task::spawn_blocking(move || match &direct {
+            Some(cluster) => prepare_source_kubeconfig(cluster, &path),
+            None => prepare_kubeconfig(&entry, &path, proxy.as_deref()),
+        })
+        .await
     };
+    let identity = direct.as_ref().map(SourceCluster::identity);
     let mut held_exec = None;
     let outcome = match prepared {
-        Ok(Ok(prepared)) => {
-            // The approval covers the tunnel's target, not this run's gateway URL (spec §5.7).
-            let trust = route
-                .as_ref()
-                .map(|route| with_proxy_url(&prepared.source, &route.trust_marker()));
-            match refused_exec(
-                trust.as_ref().unwrap_or(&prepared.source),
-                &entry,
-                allowed.as_deref(),
-            ) {
-                // Before `establish`, where the program runs.
-                Some(refused) => {
-                    let failure = refused.failure();
-                    held_exec = Some(refused);
-                    Err(failure)
+        Ok(Ok(prepared)) => match build_refusal(&prepared.source) {
+            // Before the consent check: this build never runs the program, so there is
+            // nothing to allow.
+            Some(message) => Err(Failure::new(FailureKind::Other, message)),
+            None => {
+                // The approval covers the tunnel's target, not this run's gateway URL (spec §5.7).
+                let trust = route
+                    .as_ref()
+                    .map(|route| with_proxy_url(&prepared.source, &route.trust_marker()));
+                match refused_exec(
+                    trust.as_ref().unwrap_or(&prepared.source),
+                    &entry,
+                    allowed.as_deref(),
+                ) {
+                    // Before `establish`, where the program runs.
+                    Some(refused) => {
+                        let failure = refused.failure();
+                        held_exec = Some(refused);
+                        Err(failure)
+                    }
+                    None => tokio::select! {
+                        biased;
+                        () = token.cancelled() => Err(Failure::new(FailureKind::Other, "cancelled")),
+                        outcome = establish_routed(
+                            &handle,
+                            prepared,
+                            &entry,
+                            &settings,
+                            &timeouts,
+                            route.as_ref(),
+                            identity.as_ref(),
+                            sign_in_sink(&handle, &token),
+                        ) => outcome,
+                    },
                 }
-                None => tokio::select! {
-                    biased;
-                    () = token.cancelled() => Err(Failure::new(FailureKind::Other, "cancelled")),
-                    outcome = establish_routed(
-                        &handle,
-                        prepared,
-                        &entry,
-                        &settings,
-                        &timeouts,
-                        route.as_ref(),
-                        sign_in_sink(&handle, &token),
-                    ) => outcome,
-                },
             }
-        }
+        },
         Ok(Err(failure)) => Err(failure),
         Err(e) => Err(Failure::new(
             FailureKind::Other,
             format!("reading the kubeconfig failed: {e}"),
         )),
     };
+    #[cfg(feature = "desktop")]
     let exec_auth = outcome
         .as_ref()
         .ok()
         .and_then(|established| established.exec_auth.clone());
     handle.finish_attempt(&token, outcome, held_exec);
+    #[cfg(feature = "desktop")]
+    watch_exec_auth(&handle, token, exec_auth);
+}
+
+/// Ends the connection as `SignInRequired` once its exec plugin fails, and stops the plugin
+/// when the connection ends.
+#[cfg(feature = "desktop")]
+fn watch_exec_auth(
+    handle: &Arc<ClusterHandle>,
+    token: CancellationToken,
+    exec_auth: Option<Arc<ExecAuth>>,
+) {
     if let Some(auth) = exec_auth {
         let handle = handle.clone();
         tokio::spawn(async move {
@@ -503,6 +545,7 @@ fn sign_in_sink(handle: &Arc<ClusterHandle>, token: &CancellationToken) -> Promp
 }
 
 /// Probes the tunnel when the cluster has one, then establishes (tunnels spec §5.7).
+#[allow(clippy::too_many_arguments)]
 async fn establish_routed(
     handle: &ClusterHandle,
     prepared: Prepared,
@@ -510,6 +553,7 @@ async fn establish_routed(
     settings: &ClusterSettings,
     timeouts: &ConnectTimeouts,
     route: Option<&TunnelRoute>,
+    identity: Option<&ClientIdentity>,
     sign_in: PromptSink,
 ) -> Result<Established, Failure> {
     if let Some(route) = route {
@@ -542,6 +586,7 @@ async fn establish_routed(
         settings,
         timeouts,
         proxy.as_deref(),
+        identity,
         deadline,
         sign_in,
     )
@@ -575,6 +620,7 @@ impl ClusterManager {
     }
 
     /// `<data>/runtime`, emptied at every start.
+    #[cfg(feature = "desktop")]
     pub(crate) fn runtime_dir(&self) -> &Path {
         &self.runtime_dir
     }
@@ -594,12 +640,18 @@ impl ClusterManager {
     /// runs in its own task, so a caller going away neither stops it nor leaves it stuck.
     /// `allowed` is the fingerprint of the exec command the user allowed for this cluster;
     /// `route` is the cluster's tunnel, dropped when this call joins a running attempt.
+    /// `direct` is a list's cluster (`catalog::source`), connected with its own identity.
+    /// `fresh` reads that cluster from the list again once the attempt has begun: a change
+    /// to the list after that moment reaches the follower, which sees the attempt, and one
+    /// before it is seen here, where the attempt is dropped and the state is `Disconnected`.
     pub(crate) async fn connect(
         &self,
         entry: ContextEntry,
         settings: ClusterSettings,
         allowed: Option<String>,
         route: Option<TunnelRoute>,
+        direct: Option<SourceCluster>,
+        fresh: Option<&(dyn Fn() -> Option<SourceCluster> + Sync)>,
     ) -> ConnectionState {
         let handle = self
             .handles
@@ -613,7 +665,13 @@ impl ClusterManager {
             })
             .value()
             .clone();
-        if let Some(token) = handle.begin_attempt() {
+        if let Some(token) = handle.begin_attempt(direct.as_ref()) {
+            if let (Some(made_with), Some(fresh)) = (&direct, fresh) {
+                if !fresh().is_some_and(|now| now.same_connection(made_with)) {
+                    handle.disconnect();
+                    return ConnectionState::Disconnected;
+                }
+            }
             let timeouts = lock(&self.timeouts).clone();
             tokio::spawn(run_attempt(
                 handle.clone(),
@@ -623,6 +681,7 @@ impl ClusterManager {
                 allowed,
                 timeouts,
                 route,
+                direct,
             ));
         }
         handle.settled().await
@@ -647,6 +706,24 @@ impl ClusterManager {
                 handle.disconnect();
             }
         }
+    }
+
+    /// The list clusters that are connecting or connected, each with what its attempt was
+    /// made with.
+    pub(crate) fn source_connections(&self) -> Vec<(ClusterId, SourceCluster)> {
+        self.all_handles()
+            .into_iter()
+            .filter(|handle| {
+                matches!(
+                    *handle.state.borrow(),
+                    ConnectionState::Connecting | ConnectionState::Connected { .. }
+                )
+            })
+            .filter_map(|handle| {
+                let made_with = lock(&handle.shared).made_with.clone()?;
+                Some((handle.id.clone(), made_with))
+            })
+            .collect()
     }
 
     pub(crate) fn state(&self, id: &ClusterId) -> ConnectionState {

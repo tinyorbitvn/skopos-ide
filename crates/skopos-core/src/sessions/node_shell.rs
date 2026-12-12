@@ -276,6 +276,7 @@ impl AppCore {
         output: mpsc::Sender<SessionOutput>,
         owner: &str,
     ) -> CoreResult<String> {
+        self.require_node_shell(id)?;
         if !is_path_segment(node) {
             return Err(invalid("the node name is not valid"));
         }

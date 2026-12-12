@@ -12,8 +12,8 @@ use super::{Progress, UpdateMemory, UpdatePhase, UpdateSource, UpdateState, STOR
 use crate::app_core::CoreEvent;
 use crate::error::{CoreResult, ErrorCode, IpcError};
 use crate::prefs::Prefs;
+use crate::progress::ProgressGate;
 use crate::store::JsonStore;
-use crate::tools::download::ProgressGate;
 
 /// The first automatic check waits for the app to settle (spec D2).
 const FIRST_CHECK: Duration = Duration::from_secs(10);

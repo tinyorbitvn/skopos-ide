@@ -1,6 +1,7 @@
 //! The real pinned helm and kubectl, downloaded from the official hosts into
 //! `e2e/.tmp/tools`, where later runs find them in place and download nothing. The first run
 //! needs the network. Run with `make test-kind`.
+#![cfg(feature = "desktop")]
 
 use std::ffi::OsString;
 use std::path::Path;

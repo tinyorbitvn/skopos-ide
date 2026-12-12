@@ -3,11 +3,12 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use dashmap::DashMap;
+#[cfg(feature = "desktop")]
 use kube::config::Kubeconfig;
 use serde::Serialize;
 use tokio::sync::{broadcast, watch};
@@ -15,15 +16,20 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use ts_rs::TS;
 
+#[cfg(feature = "desktop")]
 use crate::agents::registry::AgentProbes;
 use crate::catalog::folders::CatalogFolders;
+use crate::catalog::source::{ClusterSource, SourceCluster, SourceList};
 use crate::catalog::{build_entries, ClusterEntry, PastedConfigs};
+#[cfg(feature = "desktop")]
+use crate::cluster::{exec_command, ExecCommand};
 use crate::cluster::{
-    exec_command, ClusterManager, ConnectTimeouts, ConnectionLogEntry, ConnectionState,
-    ExecCommand, ExecConsent, ExecRequest, ExecRequestDetails, HeldExec, SignInPrompt,
+    ClusterManager, ConnectTimeouts, ConnectionLogEntry, ConnectionState, ExecConsent, ExecRequest,
+    ExecRequestDetails, HeldExec, SignInPrompt,
 };
 use crate::error::{CoreResult, ErrorCode, IpcError};
 use crate::graph::GraphHub;
+#[cfg(feature = "desktop")]
 use crate::helm::Helm;
 use crate::kubeconfig::{
     default_sources, ClusterId, ContextEntry, KubeconfigSync, SyncSnapshot, SyncSource, SyncWarning,
@@ -31,6 +37,7 @@ use crate::kubeconfig::{
 use crate::metrics::Metrics;
 use crate::openapi::ApiDocs;
 use crate::paths::AppPaths;
+use crate::policy::{ClusterPolicy, SettingsPolicy};
 use crate::portforward::{PortForward, PortForwards};
 use crate::prefs::{ClusterSettings, Prefs};
 use crate::quit::QuitWatch;
@@ -39,6 +46,7 @@ use crate::resources::{ApiResourceInfo, RunningCertUser, RunningDrain, SingleFli
 use crate::secrets::{MemorySecretStore, SecretStore, Secrets};
 use crate::sessions::SessionRegistry;
 use crate::store::{JsonStore, StoreWarning};
+#[cfg(feature = "desktop")]
 use crate::tools::{ToolProgress, Tools};
 use crate::topology::TopologyHub;
 use crate::ui_state::UiState;
@@ -86,6 +94,7 @@ pub enum CoreEvent {
     },
     /// The tunnels or one tunnel's state changed (tunnels spec §5.2, §5.9).
     TunnelsChanged,
+    #[cfg(feature = "desktop")]
     ToolProgress {
         progress: ToolProgress,
     },
@@ -151,12 +160,16 @@ struct Inner {
     discoveries: DashMap<ClusterId, Arc<SingleFlight<Vec<ApiResourceInfo>>>>,
     sessions: Arc<SessionRegistry>,
     /// The running chats and the stored ones (agents spec §4.8).
+    #[cfg(feature = "desktop")]
     chats: crate::agents::chat::Chats,
     home: PathBuf,
     /// The app's data folder; agents keep their folders and run folders under it.
+    #[cfg(feature = "desktop")]
     data: PathBuf,
     portforwards: Arc<PortForwards>,
+    #[cfg(feature = "desktop")]
     tools: Tools,
+    #[cfg(feature = "desktop")]
     helm: Helm,
     metrics: Metrics,
     /// The passwords and tokens of metrics URLs (spec §10).
@@ -171,6 +184,12 @@ struct Inner {
     sync: Mutex<Option<KubeconfigSync>>,
     snapshots: watch::Receiver<SyncSnapshot>,
     sync_events: Mutex<Option<JoinHandle<()>>>,
+    /// The list a server gives, or `None` for the kubeconfig files (`catalog::source`).
+    source: Option<SourceList>,
+    /// Reconnects the list's clusters whose connection changed (`follow_source`).
+    source_follower: Mutex<Option<JoinHandle<()>>>,
+    /// Set by `shutdown`, before it disconnects: a list connect that begins later is dropped.
+    closed: AtomicBool,
     events: broadcast::Sender<CoreEvent>,
     startup_warnings: Mutex<Vec<StoreWarning>>,
     /// The in-app updates (in-app update spec §5.1).
@@ -178,7 +197,9 @@ struct Inner {
     /// The steps of the app's quit, once it has begun.
     quit: QuitWatch,
     /// The agents' probe results of this app run (agents spec §4.2).
+    #[cfg(feature = "desktop")]
     agent_probes: AgentProbes,
+    #[cfg(feature = "desktop")]
     cloud: crate::cloud::CloudState,
 }
 
@@ -276,6 +297,34 @@ async fn publish_sync_changes(
     }
 }
 
+/// Compares each connecting or connected cluster of a list with the cluster its connection
+/// was made with, on every change of the list, until the core is gone: one that left the list
+/// is disconnected, one whose connection changed (`SourceCluster::same_connection`) is
+/// reconnected. The reconnects run in this task's set, so stopping the follower stops them.
+async fn follow_source(core: WeakCore, mut clusters: watch::Receiver<Vec<SourceCluster>>) {
+    let mut reconnects = tokio::task::JoinSet::new();
+    while clusters.changed().await.is_ok() {
+        let current = clusters.borrow_and_update().clone();
+        let Some(strong) = core.upgrade() else {
+            return;
+        };
+        while reconnects.try_join_next().is_some() {}
+        for (id, made_with) in strong.inner.connections.source_connections() {
+            match current.iter().find(|cluster| cluster.id == id) {
+                None => strong.inner.connections.disconnect(&id),
+                Some(cluster) if !made_with.same_connection(cluster) => {
+                    let strong = strong.clone();
+                    reconnects.spawn(async move {
+                        let _ = strong.cluster_disconnect(&id).await;
+                        let _ = strong.cluster_connect(&id).await;
+                    });
+                }
+                Some(_) => {}
+            }
+        }
+    }
+}
+
 fn source_path(source: &SyncSource) -> &str {
     match source {
         SyncSource::File(path) | SyncSource::Dir(path) => path,
@@ -340,13 +389,75 @@ impl AppCore {
         tunnel_secrets: Arc<dyn SecretStore>,
         env_secrets: Arc<dyn SecretStore>,
     ) -> CoreResult<AppCore> {
+        Self::start_inner(
+            paths,
+            ClusterSource::Kubeconfig { kubeconfig_env },
+            SettingsPolicy::Desktop,
+            secrets,
+            tunnel_secrets,
+            env_secrets,
+        )
+        .await
+    }
+
+    /// Starts a core whose clusters come from `source` and whose settings follow `settings`
+    /// (web spec §5.2). `secrets` keeps the secrets of metrics URLs; tunnel passwords and
+    /// terminal variables are kept in memory.
+    pub async fn start_with_source(
+        paths: AppPaths,
+        secrets: Arc<dyn SecretStore>,
+        source: ClusterSource,
+        settings: SettingsPolicy,
+    ) -> CoreResult<AppCore> {
+        Self::start_inner(
+            paths,
+            source,
+            settings,
+            secrets,
+            Arc::new(MemorySecretStore::default()),
+            Arc::new(MemorySecretStore::default()),
+        )
+        .await
+    }
+
+    /// The body of every constructor.
+    async fn start_inner(
+        paths: AppPaths,
+        source: ClusterSource,
+        settings: SettingsPolicy,
+        secrets: Arc<dyn SecretStore>,
+        tunnel_secrets: Arc<dyn SecretStore>,
+        env_secrets: Arc<dyn SecretStore>,
+    ) -> CoreResult<AppCore> {
         paths.ensure_dirs()?;
         let (events, _) = broadcast::channel(EVENT_BACKLOG);
         let connections = Arc::new(ClusterManager::start(&paths.data, events.clone()));
+        #[cfg(feature = "desktop")]
         let helm = Helm::new(connections.runtime_dir().to_path_buf());
         let mut warnings = Vec::new();
+        let (kubeconfig_env, list) = match source {
+            ClusterSource::Kubeconfig { kubeconfig_env } => (kubeconfig_env, None),
+            ClusterSource::List(list) => (None, Some(list)),
+        };
         let (prefs, sources) = open_prefs(&paths, kubeconfig_env.as_deref(), &mut warnings);
-        let clusters = open_store(&paths, CLUSTERS_FILE, &mut warnings);
+        let clusters: JsonStore<HashMap<ClusterId, ClusterSettings>> =
+            open_store(&paths, CLUSTERS_FILE, &mut warnings);
+        // Before anything reads them (web spec §5.2 item 5).
+        let sources = if settings == SettingsPolicy::Web {
+            warnings.extend(prefs.normalize_with(move |value: &mut Prefs| {
+                settings.apply_to_prefs(value);
+            }));
+            warnings.extend(clusters.normalize_with(
+                move |all: &mut HashMap<ClusterId, ClusterSettings>| {
+                    for one in all.values_mut() {
+                        settings.apply_to_cluster_settings(one);
+                    }
+                },
+            ));
+            prefs.get().sync_sources
+        } else {
+            sources
+        };
         let hotbar = open_store(&paths, HOTBAR_FILE, &mut warnings);
         let exec_consents = open_store(&paths, EXEC_CONSENTS_FILE, &mut warnings);
         let folders = open_folders(&paths, &mut warnings);
@@ -365,13 +476,21 @@ impl AppCore {
             open_store(&paths, UPDATES_FILE, &mut warnings);
         let updates = Updates::new(update_memory, events.clone(), env!("CARGO_PKG_VERSION"));
 
-        let (sync, snapshots) = KubeconfigSync::start(all_sources(&pasted, sources), SYNC_POLL);
+        let (sync, snapshots) = match &list {
+            None => {
+                let (sync, snapshots) =
+                    KubeconfigSync::start(all_sources(&pasted, sources), SYNC_POLL);
+                (Some(sync), snapshots)
+            }
+            Some(list) => (None, list.snapshots()),
+        };
         let sync_events = tokio::spawn(publish_sync_changes(
             snapshots.clone(),
             events.clone(),
             connections.clone(),
         ));
 
+        #[cfg(feature = "desktop")]
         let cloud = crate::cloud::CloudState::new(&paths, &mut warnings);
         let core = AppCore {
             inner: Arc::new(Inner {
@@ -395,11 +514,15 @@ impl AppCore {
                 next_cert_user: AtomicU64::new(1),
                 discoveries: DashMap::new(),
                 sessions: Arc::new(SessionRegistry::default()),
+                #[cfg(feature = "desktop")]
                 chats: crate::agents::chat::Chats::new(&paths.data),
                 home: paths.home.clone(),
+                #[cfg(feature = "desktop")]
                 data: paths.data.clone(),
                 portforwards: Arc::new(PortForwards::new(portforward_definitions, events.clone())),
+                #[cfg(feature = "desktop")]
                 tools: Tools::new(&paths.data),
+                #[cfg(feature = "desktop")]
                 helm,
                 metrics: Metrics::default(),
                 secrets: Secrets::new(secrets),
@@ -409,22 +532,35 @@ impl AppCore {
                     tokio::runtime::Handle::current(),
                 ),
                 api_docs: ApiDocs::default(),
-                sync: Mutex::new(Some(sync)),
+                sync: Mutex::new(sync),
                 snapshots,
                 sync_events: Mutex::new(Some(sync_events)),
+                source: list,
+                source_follower: Mutex::new(None),
+                closed: AtomicBool::new(false),
                 events,
                 startup_warnings: Mutex::new(warnings),
                 updates,
                 quit: QuitWatch::default(),
+                #[cfg(feature = "desktop")]
                 agent_probes: AgentProbes::default(),
+                #[cfg(feature = "desktop")]
                 cloud,
             }),
         };
-        // Before anything connects (tunnels spec §5.4).
-        let migrating = core.clone();
-        let moved = crate::blocking::blocking(move || Ok(migrating.migrate_proxy_urls())).await?;
-        lock(&core.inner.startup_warnings).extend(moved);
+        // Before anything connects (tunnels spec §5.4). A web core reads no proxy setting.
+        if settings == SettingsPolicy::Desktop {
+            let migrating = core.clone();
+            let moved =
+                crate::blocking::blocking(move || Ok(migrating.migrate_proxy_urls())).await?;
+            lock(&core.inner.startup_warnings).extend(moved);
+        }
+        if let Some(list) = &core.inner.source {
+            let follower = tokio::spawn(follow_source(core.downgrade(), list.subscribe()));
+            *lock(&core.inner.source_follower) = Some(follower);
+        }
         // Extra tool versions and link folders no cluster chooses (cluster tools spec D11).
+        #[cfg(feature = "desktop")]
         core.tools_cleanup().await;
         Ok(core)
     }
@@ -466,6 +602,12 @@ impl AppCore {
     }
 
     pub fn catalog_add_pasted(&self, yaml: &str) -> CoreResult<Vec<ClusterId>> {
+        if self.inner.source.is_some() {
+            return Err(IpcError::new(
+                ErrorCode::Unsupported,
+                "This catalog lists only the clusters its source gives.",
+            ));
+        }
         self.inner.pasted.add(yaml)
     }
 
@@ -568,10 +710,18 @@ impl AppCore {
     pub fn cluster_settings_set(&self, id: &ClusterId, mut s: ClusterSettings) -> CoreResult<()> {
         s.metrics_provider = s.metrics_provider.normalized()?;
         s.agent = s.agent.normalized()?;
-        let tools = self.tools();
-        s.tools = s
-            .tools
-            .normalized(|tool, version| tools.pinned_version(tool, version).is_some())?;
+        #[cfg(feature = "desktop")]
+        {
+            let tools = self.tools();
+            s.tools = s
+                .tools
+                .normalized(|tool, version| tools.pinned_version(tool, version).is_some())?;
+        }
+        // A build without `desktop` manages no tool versions, so it knows none.
+        #[cfg(not(feature = "desktop"))]
+        {
+            s.tools = s.tools.normalized(|_, _| false)?;
+        }
         s.terminal_env = crate::terminal_env::normalized(s.terminal_env)?;
         let accounts = |settings: &ClusterSettings| -> Vec<String> {
             crate::terminal_env::secret_names(&settings.terminal_env)
@@ -607,6 +757,7 @@ impl AppCore {
 
     /// Changes one cluster's saved settings with none of `cluster_settings_set`'s side
     /// effects: no event, and the metrics caches and the keychain are left alone.
+    #[cfg(feature = "desktop")]
     pub(crate) fn cluster_settings_update(
         &self,
         id: &ClusterId,
@@ -669,6 +820,9 @@ impl AppCore {
     /// Idempotent, and concurrent calls join one attempt. A failed attempt is
     /// `Ok(Failed)`; the error case is an id the catalog does not list.
     pub async fn cluster_connect(&self, id: &ClusterId) -> CoreResult<ConnectionState> {
+        if let Some(source) = &self.inner.source {
+            return self.source_connect(source, id).await;
+        }
         let entry = self
             .inner
             .snapshots
@@ -689,8 +843,70 @@ impl AppCore {
         Ok(self
             .inner
             .connections
-            .connect(entry, settings, allowed, route)
+            .connect(entry, settings, allowed, route, None, None)
             .await)
+    }
+
+    /// `cluster_connect` for a list's cluster: no tunnel and no exec consent, and the list's
+    /// namespaces joined with the saved accessible ones (web spec §5.2 item 2).
+    async fn source_connect(
+        &self,
+        source: &SourceList,
+        id: &ClusterId,
+    ) -> CoreResult<ConnectionState> {
+        // A list that changes while the attempt begins is read again; a few rounds are
+        // enough, since each one needs another change of the list.
+        let mut state = ConnectionState::Disconnected;
+        for _ in 0..3 {
+            let cluster = source
+                .get(id)
+                .ok_or_else(|| IpcError::new(ErrorCode::NotFound, format!("no cluster {id}")))?;
+            let mut settings = self.cluster_settings_get(id);
+            for namespace in &cluster.namespaces {
+                if !settings.accessible_namespaces.contains(namespace) {
+                    settings.accessible_namespaces.push(namespace.clone());
+                }
+            }
+            let entry = cluster.entry();
+            let fresh = || {
+                if self.inner.closed.load(Ordering::SeqCst) {
+                    None
+                } else {
+                    source.get(id)
+                }
+            };
+            state = self
+                .inner
+                .connections
+                .connect(
+                    entry,
+                    settings,
+                    None,
+                    None,
+                    Some(cluster.clone()),
+                    Some(&fresh),
+                )
+                .await;
+            let stale = source
+                .get(id)
+                .is_some_and(|now| !now.same_connection(&cluster));
+            if !(stale && state == ConnectionState::Disconnected) {
+                break;
+            }
+        }
+        Ok(state)
+    }
+
+    /// What core lets anyone do on `id` (web spec §5.2 item 4): everything for a kubeconfig
+    /// cluster, the list's policy for a listed one, and nothing for an id the list does not
+    /// hold.
+    pub fn cluster_policy(&self, id: &ClusterId) -> ClusterPolicy {
+        match &self.inner.source {
+            None => ClusterPolicy::PERMISSIVE,
+            Some(source) => source
+                .get(id)
+                .map_or(ClusterPolicy::STRICT, |cluster| cluster.policy),
+        }
     }
 
     /// What the last blocked connect refused to run, for the consent dialog.
@@ -787,6 +1003,7 @@ impl AppCore {
     }
 
     /// The catalog's context entry for `id`, with its source file.
+    #[cfg(feature = "desktop")]
     pub(crate) fn context_entry(&self, id: &ClusterId) -> CoreResult<ContextEntry> {
         self.inner
             .snapshots
@@ -803,6 +1020,7 @@ impl AppCore {
     /// offline. A kubeconfig that runs a command for its credentials is kept only when the
     /// person allowed exactly that command, as a connect requires; otherwise the file is removed
     /// and the answer is `false`.
+    #[cfg(feature = "desktop")]
     pub(crate) fn cluster_chat_kubeconfig(&self, id: &ClusterId, dest: &Path) -> CoreResult<bool> {
         let entry = self
             .inner
@@ -850,6 +1068,7 @@ impl AppCore {
     /// The exec command of a cluster's kubeconfig as its consent sees it. `kubeconfig` is the
     /// cluster's context as its source file has it: the approval covers the tunnel's target,
     /// not this run's gateway URL (spec §5.7).
+    #[cfg(feature = "desktop")]
     pub(crate) fn consent_exec_command(
         &self,
         id: &ClusterId,
@@ -862,6 +1081,7 @@ impl AppCore {
     }
 
     /// Whether the person allowed exactly `command` for the cluster, as a connect requires.
+    #[cfg(feature = "desktop")]
     pub(crate) fn exec_allowed(&self, id: &ClusterId, command: &ExecCommand) -> bool {
         self.inner
             .exec_consents
@@ -920,10 +1140,12 @@ impl AppCore {
         &self.inner.portforwards
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn pasted(&self) -> &PastedConfigs {
         &self.inner.pasted
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn exec_consents(&self) -> &JsonStore<HashMap<ClusterId, ExecConsent>> {
         &self.inner.exec_consents
     }
@@ -932,19 +1154,23 @@ impl AppCore {
         &self.inner.home
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn cloud(&self) -> &crate::cloud::CloudState {
         &self.inner.cloud
     }
 
     /// The app's data folder.
+    #[cfg(feature = "desktop")]
     pub(crate) fn data_dir(&self) -> &Path {
         &self.inner.data
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn tools(&self) -> &Tools {
         &self.inner.tools
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn helm(&self) -> &Helm {
         &self.inner.helm
     }
@@ -1024,10 +1250,12 @@ impl AppCore {
         &self.inner.sessions
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn chats(&self) -> &crate::agents::chat::Chats {
         &self.inner.chats
     }
 
+    #[cfg(feature = "desktop")]
     pub(crate) fn agent_probes(&self) -> &AgentProbes {
         &self.inner.agent_probes
     }
@@ -1047,6 +1275,7 @@ impl AppCore {
 
     /// Changes the saved preferences in place; an error from `f` leaves them as they were.
     /// For the fields the kubeconfig sync does not read, such as the agent settings.
+    #[cfg(feature = "desktop")]
     pub(crate) fn prefs_try_update<R>(
         &self,
         f: impl FnOnce(&mut Prefs) -> CoreResult<R>,
@@ -1072,13 +1301,12 @@ impl AppCore {
             ));
         }
         let sync = lock(&self.inner.sync);
-        let sources = p.sync_sources.clone();
-        self.inner.prefs.update(|prefs| {
+        let saved = self.inner.prefs.update(|prefs| {
             let agents = std::mem::take(&mut prefs.agents);
             *prefs = Prefs { agents, ..p };
         })?;
         if let Some(sync) = sync.as_ref() {
-            sync.set_sources(all_sources(&self.inner.pasted, sources));
+            sync.set_sources(all_sources(&self.inner.pasted, saved.sync_sources));
         }
         Ok(())
     }
@@ -1088,6 +1316,12 @@ impl AppCore {
     /// snapshot stays readable.
     pub async fn shutdown(&self) {
         let quit = &self.inner.quit;
+        // The follower first, with the reconnects it runs, and the flag before any
+        // disconnect, so nothing connects a list's cluster again once the core is shut down.
+        self.inner.closed.store(true, Ordering::SeqCst);
+        if let Some(follower) = lock(&self.inner.source_follower).take() {
+            follower.abort();
+        }
         self.inner.updates.stop();
         self.sessions_stop_all();
         quit.step("updates and sessions asked to stop");
@@ -1101,6 +1335,10 @@ impl AppCore {
         quit.step("ssh tunnels stopped");
         let sync = lock(&self.inner.sync).take();
         let sync_events = lock(&self.inner.sync_events).take();
+        // A list's snapshots end only with the list, so its publisher is stopped here.
+        if let Some(task) = sync_events.as_ref().filter(|_| self.inner.source.is_some()) {
+            task.abort();
+        }
         let stopped = async {
             if let Some(sync) = sync {
                 // Stopping joins a thread, which must not block the runtime.

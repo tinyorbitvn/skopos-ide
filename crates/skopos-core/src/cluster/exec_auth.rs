@@ -43,7 +43,7 @@ use tokio::sync::{watch, Mutex};
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
-use super::sign_in::{read_stderr, SignInPrompt};
+use super::sign_in::{read_stderr, PromptSink, SignInPrompt};
 use crate::error::auth_error_text;
 use crate::process::configure_auth_plugin;
 use crate::secrets::Secret;
@@ -51,8 +51,6 @@ use crate::secrets::Secret;
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 type Runner = Box<dyn Fn() -> BoxFuture<Result<Credential, AuthError>> + Send + Sync>;
-/// Where a running plugin's sign-in prompt goes, and `None` once it is gone.
-pub(crate) type PromptSink = Arc<dyn Fn(Option<SignInPrompt>) + Send + Sync>;
 
 /// How long one run of the plugin may take.
 #[derive(Debug, Clone, Copy)]

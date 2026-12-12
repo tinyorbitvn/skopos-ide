@@ -1,6 +1,6 @@
 //! Helm against a fake `helm`, a shell script that records its arguments. Real helm runs in
 //! `kind_helm.rs`. The scripts need a Unix shell, so this file runs on Unix.
-#![cfg(unix)]
+#![cfg(all(unix, feature = "desktop"))]
 
 mod support;
 

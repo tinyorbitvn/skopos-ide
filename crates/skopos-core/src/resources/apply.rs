@@ -18,6 +18,7 @@ use crate::app_core::AppCore;
 use crate::cluster::ConnectionState;
 use crate::error::{sanitize_text, CoreResult};
 use crate::kubeconfig::{with_location, ClusterId};
+use crate::policy::is_secret_document;
 
 const FIELD_MANAGER: &str = "skopos";
 const CRD_GROUP: &str = "apiextensions.k8s.io";
@@ -344,6 +345,9 @@ impl AppCore {
         dry_run: bool,
     ) -> CoreResult<Vec<ApplyResult>> {
         let documents = parse_documents(yaml)?;
+        if documents.iter().any(is_secret_document) {
+            self.require_secret_writes(id)?;
+        }
         let mut run = ApplyRun {
             core: self,
             id,

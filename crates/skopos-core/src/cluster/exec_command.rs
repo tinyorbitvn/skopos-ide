@@ -228,6 +228,22 @@ pub(crate) fn exec_command(kubeconfig: &Kubeconfig) -> Option<ExecCommand> {
     })
 }
 
+/// Why this build refuses a kubeconfig before anything runs (web spec §5.2 item 1). A build
+/// without the `desktop` feature starts no process, so a context whose credentials come from a
+/// program (an exec plugin or the gcp auth provider's `cmd-path`) cannot connect, and `kube`
+/// must never see it. The desktop refuses nothing here.
+pub(crate) fn build_refusal(kubeconfig: &Kubeconfig) -> Option<String> {
+    if cfg!(feature = "desktop") {
+        return None;
+    }
+    exec_command(kubeconfig).map(|command| {
+        format!(
+            "Not available in this build: this context runs {} to get credentials.",
+            command.command
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -487,5 +503,29 @@ mod tests {
             serde_json::to_value(ExecCommandKind::GcpAuthProvider).unwrap(),
             "gcpAuthProvider"
         );
+    }
+
+    #[test]
+    fn a_build_without_desktop_refuses_a_credential_program() {
+        let exec = kubeconfig("https://a", EXEC);
+        let gcp = kubeconfig("https://a", GCP);
+        let token = kubeconfig("https://a", "{ token: t }");
+        if cfg!(feature = "desktop") {
+            assert_eq!(build_refusal(&exec), None);
+            assert_eq!(build_refusal(&gcp), None);
+        } else {
+            assert_eq!(
+                build_refusal(&exec).as_deref(),
+                Some("Not available in this build: this context runs aws to get credentials.")
+            );
+            assert_eq!(
+                build_refusal(&gcp).as_deref(),
+                Some(
+                    "Not available in this build: this context runs /usr/bin/gcloud to get \
+                     credentials."
+                )
+            );
+        }
+        assert_eq!(build_refusal(&token), None);
     }
 }

@@ -6,6 +6,7 @@ mod exec;
 mod flow;
 mod logs;
 mod node_shell;
+#[cfg(feature = "desktop")]
 mod pty;
 
 use std::hash::{BuildHasher, Hasher, RandomState};
@@ -29,10 +30,12 @@ use crate::error::{CoreResult, ErrorCode, IpcError};
 
 pub use exec::ExecOutput;
 pub(crate) use flow::FlowControl;
+#[cfg(feature = "desktop")]
 pub(crate) use pty::{pty_size, spawn_writer, Master};
 // Read by the terminal tool (Task 3).
 pub(crate) use logs::workload_selector;
 pub use logs::{LogDownload, LogEndReason, LogEvent, LogLine, LogMarker, LogOptions, LogTarget};
+#[cfg(feature = "desktop")]
 #[allow(unused_imports)]
 pub(crate) use pty::resolve_shell;
 

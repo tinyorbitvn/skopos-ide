@@ -7,8 +7,8 @@ use super::askpass::ssh_answers_prefix;
 use super::model::{invalid, tunnel_name, TunnelDef, TunnelInput, TunnelKind};
 use super::prompts::TunnelPrompt;
 use super::state::TunnelState;
-use crate::agents::endpoint::new_token;
 use crate::app_core::{AppCore, CoreEvent};
+use crate::endpoint::new_token;
 use crate::error::{CoreResult, ErrorCode, IpcError};
 use crate::kubeconfig::ClusterId;
 
@@ -156,7 +156,7 @@ impl AppCore {
             password_note,
             state: self.tunnel_state(&def.id),
             prompt: self.tunnel_runtime().prompts.first(&def.id),
-            log: self.tunnel_runtime().ssh.log_lines(&def.id),
+            log: self.tunnel_runtime().ssh_log_lines(&def.id),
         }
     }
 }

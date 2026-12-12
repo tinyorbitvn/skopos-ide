@@ -19,6 +19,7 @@ use crate::kubeconfig::{
 use crate::prefs::ClusterSettings;
 
 pub mod folders;
+pub mod source;
 
 const PASTED_DIR: &str = "kubeconfigs";
 const PASTED_EXTENSION: &str = "yaml";

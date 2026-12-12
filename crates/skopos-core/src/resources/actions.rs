@@ -493,6 +493,7 @@ impl AppCore {
         name: &str,
         key: &str,
     ) -> CoreResult<SecretValue> {
+        self.require_shown_secrets(id)?;
         let secrets = core_resource("Secret", "secrets", "", "v1", true);
         let secret = self
             .fetch_object(id, &secrets, Some(namespace), name)
@@ -530,6 +531,7 @@ impl AppCore {
         resource_version: &str,
         changes: Vec<SecretChange>,
     ) -> CoreResult<()> {
+        self.require_secret_writes(id)?;
         let secrets = core_resource("Secret", "secrets", "", "v1", true);
         let data = secret_data(&changes)?;
         self.update_data(id, &secrets, namespace, name, resource_version, data)

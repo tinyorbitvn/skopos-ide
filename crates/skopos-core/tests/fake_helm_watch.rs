@@ -1,5 +1,6 @@
 //! `helm_releases_subscribe` against the fake API server: a metadata watch on the Secrets
 //! labelled `owner=helm`, with a trailing debounce.
+#![cfg(feature = "desktop")]
 
 mod support;
 

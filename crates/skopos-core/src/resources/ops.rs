@@ -21,6 +21,7 @@ use super::types::ResourceRef;
 use crate::app_core::AppCore;
 use crate::error::{CoreResult, ErrorCode, IpcError};
 use crate::kubeconfig::ClusterId;
+use crate::policy::is_secret_resource;
 
 const MAX_EVENTS: usize = 100;
 
@@ -301,6 +302,11 @@ impl AppCore {
         name: &str,
     ) -> CoreResult<String> {
         let mut object = self.fetch_object(id, r, namespace, name).await?;
+        // Hidden values stay hidden in the editor too (web spec §5.2 item 4).
+        if is_secret_resource(r) && self.hides_secret_values(id) {
+            object = stamped(object, r);
+            strip_for_list(&mut object);
+        }
         if let Some(metadata) = object.get_mut("metadata").and_then(Value::as_object_mut) {
             metadata.remove("managedFields");
         }
@@ -325,6 +331,9 @@ impl AppCore {
         yaml: &str,
         force: bool,
     ) -> CoreResult<Value> {
+        if is_secret_resource(r) {
+            self.require_secret_writes(id)?;
+        }
         self.replace(id, r, namespace, name, yaml, force, false)
             .await
     }
@@ -340,6 +349,9 @@ impl AppCore {
         name: &str,
         yaml: &str,
     ) -> CoreResult<Value> {
+        if is_secret_resource(r) {
+            self.require_secret_writes(id)?;
+        }
         self.replace(id, r, namespace, name, yaml, true, true).await
     }
 
@@ -445,6 +457,7 @@ impl AppCore {
     /// Events newest first, at most `MAX_EVENTS`, read in each of `namespaces`, or in all
     /// namespaces when `None`. `kind` keeps the events about objects of that kind, and
     /// `name` those about objects of that name.
+    #[cfg(feature = "desktop")]
     pub(crate) async fn events_in(
         &self,
         id: &ClusterId,

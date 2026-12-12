@@ -3,7 +3,7 @@
 //! `e2e/.tmp/tools-helm3`. The test serves the fixture chart itself. The first run needs the
 //! network; later runs are offline. Run with `make test-kind`.
 //! Linux only: the stop case reads `/proc`, and helm 3.22.1 is pinned here for Linux alone.
-#![cfg(target_os = "linux")]
+#![cfg(all(target_os = "linux", feature = "desktop"))]
 
 mod support;
 

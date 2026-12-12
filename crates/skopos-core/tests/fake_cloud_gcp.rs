@@ -1,6 +1,6 @@
 //! The Google Cloud path of the cloud wizard against `skopos-fakecloud` (spec §12.3, phase 3).
 //! Every `gcloud` run gets `CLOUDSDK_CONFIG` inside the test's temp dir (`start_core`).
-#![cfg(unix)]
+#![cfg(all(unix, feature = "desktop"))]
 
 #[path = "support/cloud.rs"]
 mod cloud_support;

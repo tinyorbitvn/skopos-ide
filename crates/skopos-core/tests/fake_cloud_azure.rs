@@ -1,6 +1,6 @@
 //! The Azure path of the cloud wizard against `skopos-fakecloud` (spec §12.3, phase 2). Every
 //! `az` run gets `AZURE_CONFIG_DIR` inside the test's temp dir (`start_core`).
-#![cfg(unix)]
+#![cfg(all(unix, feature = "desktop"))]
 
 #[path = "support/cloud.rs"]
 mod cloud_support;

@@ -4,6 +4,7 @@
 //! The system `ssh` runs against the in-process `skopos-fakesshd`, the only one that resolves
 //! `skopos-e2e-control-plane:6443`, to the address kind publishes on 127.0.0.1. `ssh` reads
 //! only the test's own config (`-F`), never `~/.ssh/config`, `known_hosts` or ssh-agent.
+#![cfg(feature = "desktop")]
 
 mod support;
 
