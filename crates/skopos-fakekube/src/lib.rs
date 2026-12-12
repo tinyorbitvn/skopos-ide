@@ -5,6 +5,14 @@ pub mod discovery;
 pub mod objects;
 pub mod proxy;
 
+mod authz;
+mod endpoints;
+mod identity;
+mod rbac;
+mod request_log;
+mod token_request;
+mod tokens;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -27,11 +35,17 @@ use sha2::{Digest, Sha256};
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
+pub use authz::IdentityDenyRule;
+pub use endpoints::{endpoint_slice_resource, FakeEndpoint};
+pub use identity::ClientIdentity;
 use objects::{
     default_resources, field_selector_matches, label_selector_matches, merge_patch, parse_path,
     Target,
 };
 pub use objects::{DenyRule, FakeResource};
+pub use rbac::rbac_resources;
+pub use request_log::{RecordedRequest, UNKNOWN_TOKEN};
+pub use token_request::{rfc3339, service_account_jwt, IssuedToken, TOKEN_ISSUER};
 
 #[derive(Clone, Default)]
 pub struct FakeKubeConfig {
@@ -150,6 +164,14 @@ struct State_ {
     readyz_checks: Vec<(String, bool)>,
     /// Node name -> what the kubelet behind `/api/v1/nodes/{name}/proxy/...` answers.
     node_proxies: BTreeMap<String, ProxyHandler>,
+    /// The bearer tokens the fake accepts (`tokens.rs`).
+    tokens: tokens::TokenState,
+    /// Every request, oldest first (`request_log.rs`).
+    request_log: Vec<request_log::RecordedRequest>,
+    /// Identity deny rules and the groups the server may impersonate (`authz.rs`).
+    authz: authz::AuthzState,
+    /// TokenRequest issuing, failures and the issued tokens (`token_request.rs`).
+    token_requests: token_request::TokenRequestState,
 }
 
 /// A served OpenAPI v3 document and the hash its URL carries.
@@ -443,6 +465,10 @@ impl FakeKube {
                     .map(|name| (name.to_owned(), true))
                     .collect(),
                 node_proxies: BTreeMap::new(),
+                tokens: tokens::TokenState::default(),
+                request_log: Vec::new(),
+                authz: authz::AuthzState::default(),
+                token_requests: token_request::TokenRequestState::default(),
             }),
             events,
             stop_watches,
@@ -1011,6 +1037,10 @@ fn router(inner: Shared) -> Router {
             post(rules_review),
         )
         .route(
+            "/apis/authentication.k8s.io/v1/selfsubjectreviews",
+            post(identity::self_subject_review),
+        )
+        .route(
             "/api/v1/namespaces/{namespace}/services/{service}/proxy",
             any(service_proxy),
         )
@@ -1170,8 +1200,19 @@ async fn count_and_auth(State(s): State<Shared>, req: Request, next: Next) -> Re
         let mut st = s.lock();
         *st.counts.entry(req.uri().path().to_string()).or_insert(0) += 1;
     }
+    request_log::record(&s, &req);
     if s.cfg.unauthorized {
         return status(401, "Unauthorized", "Unauthorized");
+    }
+    if let Some(refused) = tokens::authenticate(&s, req.headers()) {
+        return refused;
+    }
+    let refused = {
+        let st = s.lock();
+        authz::refuse_impersonation(&st.authz, &st.tokens.user_of(req.headers()), req.headers())
+    };
+    if let Some(refused) = refused {
+        return refused;
     }
     next.run(req).await
 }
@@ -1200,6 +1241,19 @@ async fn service_proxy(
                 "services \"{service}\" is forbidden: cannot {verb} resource \"services/proxy\" in the namespace \"{namespace}\""
             ),
         );
+    }
+    let services = FakeResource::new("", "v1", "Service", "services", true);
+    let refused = authz::refuse(
+        &s.lock().authz,
+        &headers,
+        &services,
+        verb,
+        "services/proxy",
+        Some(namespace.as_str()),
+        Some(service.as_str()),
+    );
+    if let Some(refused) = refused {
+        return refused;
     }
     let request = ProxyRequest {
         method: method.to_string(),
@@ -1531,6 +1585,18 @@ async fn generic(
     if legacy_forbid || s.denied(verb, &denied_plural, ns) {
         return forbidden(&res, verb, ns);
     }
+    let refused = authz::refuse(
+        &s.lock().authz,
+        &headers,
+        &res,
+        verb,
+        &denied_plural,
+        ns,
+        t.name.as_deref(),
+    );
+    if let Some(refused) = refused {
+        return refused;
+    }
     if !matches!(verb, "get" | "list" | "watch") {
         if let Some(name) = t.name.as_deref() {
             let key = (res.plural.clone(), name.to_string());
@@ -1658,30 +1724,7 @@ fn subresource(
     let key = key_of(res, t);
     match (sub, method.as_str(), res.plural.as_str()) {
         ("log", "GET", "pods") => pod_log(s, res, &key, q),
-        ("token", "POST", "serviceaccounts") => {
-            let st = s.lock();
-            let exists = st
-                .objects
-                .get(&res.plural)
-                .is_some_and(|m| m.contains_key(&key));
-            if !exists {
-                return not_found_object(res, &key.1);
-            }
-            let spec = serde_json::from_slice::<Value>(body)
-                .ok()
-                .and_then(|doc| doc.get("spec").cloned())
-                .unwrap_or(Value::Null);
-            json_ok(json!({
-                "kind": "TokenRequest",
-                "apiVersion": "authentication.k8s.io/v1",
-                "metadata": { "name": key.1, "namespace": key.0 },
-                "spec": spec,
-                "status": {
-                    "token": format!("fake-token-{}", key.1),
-                    "expirationTimestamp": "2030-01-01T00:00:00Z",
-                },
-            }))
-        }
+        ("token", "POST", "serviceaccounts") => token_request::token_request(s, res, &key, body),
         ("approval", "PUT", "certificatesigningrequests") => {
             let doc = match parse_object(body) {
                 Ok(v) => v,
@@ -2134,6 +2177,17 @@ fn patch(
         if s.denied("create", &res.plural, t.namespace.as_deref()) {
             return forbidden(res, "create", t.namespace.as_deref());
         }
+        if let Some(refused) = authz::refuse(
+            &st.authz,
+            headers,
+            res,
+            "create",
+            &res.plural,
+            t.namespace.as_deref(),
+            Some(key.1.as_str()),
+        ) {
+            return refused;
+        }
         let mut obj = patch_doc;
         set_identity(&mut obj, res, t, &key.1);
         if dry_run {
@@ -2418,9 +2472,16 @@ fn pod_log(
     resp
 }
 
-async fn access_review(State(s): State<Shared>, Json(mut review): Json<Value>) -> Response {
+async fn access_review(
+    State(s): State<Shared>,
+    headers: HeaderMap,
+    Json(mut review): Json<Value>,
+) -> Response {
     if s.cfg.fail_access_reviews {
         return status(500, "InternalError", "access reviews are failing");
+    }
+    if !review.is_object() {
+        return status(400, "BadRequest", "the request body is not an object");
     }
     let attrs = review.pointer("/spec/resourceAttributes");
     let text = |k: &str| {
@@ -2431,11 +2492,30 @@ async fn access_review(State(s): State<Shared>, Json(mut review): Json<Value>) -
             .map(str::to_owned)
     };
     let (verb, resource, namespace) = (text("verb"), text("resource"), text("namespace"));
+    let (subresource, name) = (text("subresource"), text("name"));
     let denied = match (verb.as_deref(), resource.as_deref()) {
         // A review for `*` asks whether nothing limits the user.
         (Some("*"), _) | (_, Some("*")) => s.limited(),
         (Some(verb), Some(resource)) => s.denied(verb, resource, namespace.as_deref()),
         _ => false,
+    };
+    // The same question for the identity the request impersonates, if any.
+    let identity_denied = {
+        let st = s.lock();
+        match (verb.as_deref(), resource.as_deref()) {
+            (Some("impersonate"), Some("groups")) => {
+                !authz::may_impersonate_group(&st.authz, name.as_deref())
+            }
+            (Some("*"), _) | (_, Some("*")) => authz::limits(&st.authz, &headers),
+            (Some(verb), Some(resource)) => {
+                let requested = match subresource.as_deref() {
+                    Some(sub) => format!("{resource}/{sub}"),
+                    None => resource.to_owned(),
+                };
+                authz::denies(&st.authz, &headers, verb, &requested, namespace.as_deref())
+            }
+            _ => false,
+        }
     };
     if let (Some(verb), Some(resource)) = (verb, resource) {
         s.lock().access_reviews.push(AccessReview {
@@ -2444,7 +2524,9 @@ async fn access_review(State(s): State<Shared>, Json(mut review): Json<Value>) -
             namespace,
         });
     }
-    review["status"] = json!({ "allowed": !(s.cfg.deny_all_access_reviews || denied) });
+    review["status"] = json!({
+        "allowed": !(s.cfg.deny_all_access_reviews || denied || identity_denied)
+    });
     if review.get("apiVersion").is_none() {
         review["apiVersion"] = json!("authorization.k8s.io/v1");
     }
@@ -2454,10 +2536,15 @@ async fn access_review(State(s): State<Shared>, Json(mut review): Json<Value>) -
     json_code(StatusCode::CREATED, review)
 }
 
-/// The rules of one namespace: each served resource with the verbs no deny rule takes away.
+/// The rules of one namespace: each served resource with the verbs no deny rule takes away,
+/// for the identity the request impersonates when it impersonates one.
 /// The fake does not know which rules are cluster-wide, so cluster-scoped kinds are listed too,
 /// as a RoleBinding to a ClusterRole would list them.
-async fn rules_review(State(s): State<Shared>, Json(mut review): Json<Value>) -> Response {
+async fn rules_review(
+    State(s): State<Shared>,
+    headers: HeaderMap,
+    Json(mut review): Json<Value>,
+) -> Response {
     if s.cfg.fail_access_reviews {
         return status(500, "InternalError", "access reviews are failing");
     }
@@ -2469,10 +2556,12 @@ async fn rules_review(State(s): State<Shared>, Json(mut review): Json<Value>) ->
     else {
         return status(400, "BadRequest", "no namespace on request");
     };
+    let resources = served(&s);
+    let st = s.lock();
     let rules: Vec<Value> = if s.cfg.deny_all_access_reviews || s.cfg.incomplete_rules_reviews {
         Vec::new()
     } else {
-        served(&s)
+        resources
             .iter()
             .filter_map(|r| {
                 let verbs: Vec<&str> = r
@@ -2480,6 +2569,9 @@ async fn rules_review(State(s): State<Shared>, Json(mut review): Json<Value>) ->
                     .iter()
                     .copied()
                     .filter(|verb| !s.denied(verb, &r.plural, Some(&namespace)))
+                    .filter(|verb| {
+                        !authz::denies(&st.authz, &headers, verb, &r.plural, Some(&namespace))
+                    })
                     .collect();
                 (!verbs.is_empty()).then(
                     || json!({ "verbs": verbs, "apiGroups": [r.group], "resources": [r.plural] }),
@@ -2487,6 +2579,7 @@ async fn rules_review(State(s): State<Shared>, Json(mut review): Json<Value>) ->
             })
             .collect()
     };
+    drop(st);
     let mut status_body = json!({
         "resourceRules": rules,
         "nonResourceRules": [],
