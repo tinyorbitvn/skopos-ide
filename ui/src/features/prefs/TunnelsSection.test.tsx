@@ -5,6 +5,7 @@ import { toast } from "../../design";
 import type { ClusterInfo } from "../../ipc/generated/ClusterInfo";
 import type { SshHostSuggestions } from "../../ipc/generated/SshHostSuggestions";
 import type { TunnelKind } from "../../ipc/generated/TunnelKind";
+import { platform } from "../../platform";
 import { resetCatalogForTest, useCatalog } from "../../stores/catalog";
 import { resetTunnelsForTest, useTunnels } from "../../stores/tunnels";
 import { clusterEntry, flush, mockBackend } from "../../test/ipc";
@@ -551,4 +552,19 @@ test("Answer… opens the tunnel's prompt", async () => {
   });
   fireEvent.click(screen.getByTestId("prefs-tunnel-answer-t1"));
   expect(useTunnels.getState().asking).toBe("p1");
+});
+
+test("without a file picker, an SSH tunnel's identity file draws no Choose… button and keeps Clear", async () => {
+  vi.spyOn(platform, "canPickPaths").mockReturnValue(false);
+  await show({
+    tunnel_list: () => [
+      tunnel({ kind: { ...SSH_KIND, identityFile: "/home/me/.ssh/id" } }),
+    ],
+  });
+  fireEvent.click(screen.getByTestId("prefs-tunnel-edit-t1"));
+  expect(screen.getByTestId("tunnel-identity").textContent).toBe(
+    "/home/me/.ssh/id",
+  );
+  expect(screen.queryByTestId("tunnel-identity-choose")).toBeNull();
+  expect(screen.getByTestId("tunnel-identity-clear")).toBeTruthy();
 });

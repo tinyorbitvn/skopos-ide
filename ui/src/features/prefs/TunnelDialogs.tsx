@@ -1,4 +1,3 @@
-import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useId, useRef, useState } from "react";
 import {
   Button,
@@ -11,6 +10,7 @@ import {
 import { api } from "../../ipc/api";
 import { failureMessage } from "../../ipc/client";
 import type { TunnelView } from "../../ipc/generated/TunnelView";
+import { platform } from "../../platform";
 import { useCatalog } from "../../stores/catalog";
 import { type HostPick, HostPicker } from "./HostPicker";
 import styles from "./PreferencesScreen.module.css";
@@ -34,8 +34,8 @@ function IdentityField(props: {
 }) {
   async function choose(): Promise<void> {
     try {
-      const picked = await open({ directory: false, multiple: false });
-      if (typeof picked === "string") props.onChange(picked);
+      const picked = await platform.pickPath({ directory: false });
+      if (picked !== null) props.onChange(picked);
     } catch (error) {
       toast.error("Could not open the file picker", failureMessage(error));
     }
@@ -51,13 +51,15 @@ function IdentityField(props: {
         >
           {props.path === "" ? "No file picked" : props.path}
         </span>
-        <Button
-          size="sm"
-          onClick={() => void choose()}
-          data-testid="tunnel-identity-choose"
-        >
-          Choose…
-        </Button>
+        {platform.canPickPaths() ? (
+          <Button
+            size="sm"
+            onClick={() => void choose()}
+            data-testid="tunnel-identity-choose"
+          >
+            Choose…
+          </Button>
+        ) : null}
         {props.path !== "" ? (
           <Button
             size="sm"

@@ -2,6 +2,7 @@ target/
 node_modules/
 dist/
 ui/dist/
+ui/dist-web/
 e2e/.tmp/
 .worktrees/
 *.log

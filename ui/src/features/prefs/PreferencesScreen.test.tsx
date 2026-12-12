@@ -10,6 +10,7 @@ import { MemoryRouter } from "react-router";
 import { beforeEach, expect, test, vi } from "vitest";
 import { Toaster } from "../../design";
 import type { Prefs } from "../../ipc/generated/Prefs";
+import { platform } from "../../platform";
 import { resetHelmForTest } from "../../stores/helm";
 import { resetPrefsForTest, usePrefs } from "../../stores/prefs";
 import { toolStatus } from "../../test/helm";
@@ -401,4 +402,16 @@ test("shows no Agent sandbox section and says agents run as the person", async (
       /SkoposIDE runs them as you, over the Agent Client Protocol/,
     ),
   ).toBeTruthy();
+});
+
+test("without a file picker, the sources section draws no Browse buttons", async () => {
+  const canPick = vi.spyOn(platform, "canPickPaths").mockReturnValue(false);
+  try {
+    show(saved);
+    await screen.findAllByTestId("pref-source-row");
+    expect(screen.queryByRole("button", { name: "Browse file" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Browse folder" })).toBeNull();
+  } finally {
+    canPick.mockRestore();
+  }
 });

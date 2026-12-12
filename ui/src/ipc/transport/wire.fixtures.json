@@ -1,0 +1,91 @@
+{
+  "callOk": { "status": 200, "body": { "ok": { "items": [1, 2] } } },
+  "callOkNull": { "status": 200, "body": { "ok": null } },
+  "callError": {
+    "status": 200,
+    "body": {
+      "error": {
+        "code": "Forbidden",
+        "message": "pods is forbidden",
+        "details": null
+      }
+    }
+  },
+  "sessionEnded": {
+    "status": 401,
+    "body": {
+      "error": {
+        "code": "Unauthorized",
+        "message": "Session ended",
+        "details": null
+      }
+    }
+  },
+  "csrfRefused": {
+    "status": 403,
+    "body": {
+      "error": {
+        "code": "Forbidden",
+        "message": "Missing X-Skopos-Csrf header",
+        "details": null
+      }
+    }
+  },
+  "unknownCommand": {
+    "status": 404,
+    "body": {
+      "error": {
+        "code": "NotFound",
+        "message": "Unknown command: nope",
+        "details": null
+      }
+    }
+  },
+  "tabNotConnected": {
+    "status": 409,
+    "body": {
+      "error": {
+        "code": "Conflict",
+        "message": "Tab not connected",
+        "details": null
+      }
+    }
+  },
+  "limit": {
+    "status": 429,
+    "body": {
+      "error": {
+        "code": "Unsupported",
+        "message": "Limit reached: 200 subscriptions",
+        "details": null
+      }
+    }
+  },
+  "session": {
+    "status": 200,
+    "body": {
+      "ok": {
+        "user": { "name": "alice", "groups": ["platform-team", "team-a"] },
+        "admin": false,
+        "capabilities": ["nodeShell", "secretValues"],
+        "idleEndsAt": "2026-12-11T10:30:00Z",
+        "endsAt": "2026-12-11T19:00:00Z",
+        "serverTime": "2026-12-11T10:00:00Z",
+        "idleWarningSeconds": 120,
+        "version": "0.21.0",
+        "beta": true
+      }
+    }
+  },
+  "logout": {
+    "status": 200,
+    "body": {
+      "ok": { "endSessionUrl": "https://idp.example/logout?id_token_hint=x" }
+    }
+  },
+  "frameChannel": "{\"c\":7,\"d\":{\"kind\":\"added\",\"row\":\"{}\"}}",
+  "frameEvent": "{\"e\":\"catalog://changed\",\"d\":null}",
+  "frameHeartbeat": "{\"h\":1765447200000}",
+  "frameBinaryHex": "0000000768690a",
+  "channelArg": { "__channel": 7 }
+}

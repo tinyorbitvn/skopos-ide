@@ -1,4 +1,3 @@
-import { Channel } from "@tauri-apps/api/core";
 import { call } from "./client";
 import type { AgentChanges } from "./generated/AgentChanges";
 import type { AgentPrefs } from "./generated/AgentPrefs";
@@ -118,6 +117,7 @@ import type { UsageSnapshot } from "./generated/UsageSnapshot";
 import type { VolumeUsageSnapshot } from "./generated/VolumeUsageSnapshot";
 import type { WatchEvent } from "./generated/WatchEvent";
 import type { WindowLayout } from "./generated/WindowLayout";
+import { transport } from "./transport";
 
 export const api = {
   /** Version facts for About (spec C §8.2). */
@@ -158,7 +158,7 @@ export const api = {
   ) =>
     call<string>("cloud_sign_in", {
       target,
-      onEvent: new Channel<CloudRunEvent>(onEvent),
+      onEvent: transport.channel<CloudRunEvent>(onEvent),
     }),
   cloudRunCancel: (runId: string) => call<void>("cloud_run_cancel", { runId }),
   cloudAwsAccounts: (session: string) =>
@@ -185,7 +185,7 @@ export const api = {
   ) =>
     call<string>("cloud_install_plugin", {
       tool,
-      onEvent: new Channel<CloudRunEvent>(onEvent),
+      onEvent: transport.channel<CloudRunEvent>(onEvent),
     }),
   cloudDiscover: (request: DiscoverRequest) =>
     call<Discovery>("cloud_discover", { request }),
@@ -199,7 +199,7 @@ export const api = {
   clusterCloudSignIn: (id: string, onEvent: (event: CloudRunEvent) => void) =>
     call<string>("cluster_cloud_sign_in", {
       id,
-      onEvent: new Channel<CloudRunEvent>(onEvent),
+      onEvent: transport.channel<CloudRunEvent>(onEvent),
     }),
   clusterConnect: (id: string) =>
     call<ConnectionState>("cluster_connect", { id }),
@@ -259,7 +259,7 @@ export const api = {
       clusterId,
       resource,
       namespaces,
-      onEvent: new Channel<WatchEvent>(onEvent),
+      onEvent: transport.channel<WatchEvent>(onEvent),
     }),
   resourcesUnsubscribe: (subscriptionId: string) =>
     call<void>("resources_unsubscribe", { subscriptionId }),
@@ -280,7 +280,7 @@ export const api = {
       resource,
       namespace,
       name,
-      onEvent: new Channel<WatchEvent>(onEvent),
+      onEvent: transport.channel<WatchEvent>(onEvent),
     }),
   /**
    * Returns the subscription id of a watch of the Pods bound to the node `node`: the rows
@@ -295,7 +295,7 @@ export const api = {
     call<string>("resources_subscribe_node_pods", {
       clusterId,
       node,
-      onEvent: new Channel<WatchEvent>(onEvent),
+      onEvent: transport.channel<WatchEvent>(onEvent),
     }),
   /**
    * Returns the subscription id. Graph snapshots of `namespaces` (null: every
@@ -309,7 +309,7 @@ export const api = {
     call<string>("resource_graph_subscribe", {
       clusterId,
       namespaces,
-      onEvent: new Channel<GraphEvent>(onEvent),
+      onEvent: transport.channel<GraphEvent>(onEvent),
     }),
   resourceGraphUnsubscribe: (subscriptionId: string) =>
     call<void>("resource_graph_unsubscribe", { subscriptionId }),
@@ -323,7 +323,7 @@ export const api = {
   ) =>
     call<string>("node_topology_subscribe", {
       clusterId,
-      onEvent: new Channel<TopologyEvent>(onEvent),
+      onEvent: transport.channel<TopologyEvent>(onEvent),
     }),
   nodeTopologyUnsubscribe: (subscriptionId: string) =>
     call<void>("node_topology_unsubscribe", { subscriptionId }),
@@ -358,7 +358,7 @@ export const api = {
     call<string>("network_reachability_subscribe", {
       clusterId,
       namespace,
-      onEvent: new Channel<ReachEvent>(onEvent),
+      onEvent: transport.channel<ReachEvent>(onEvent),
     }),
   networkReachabilityUnsubscribe: (subscriptionId: string) =>
     call<void>("network_reachability_unsubscribe", { subscriptionId }),
@@ -552,7 +552,7 @@ export const api = {
       clusterId,
       name,
       options,
-      onEvent: new Channel<DrainEvent>(onEvent),
+      onEvent: transport.channel<DrainEvent>(onEvent),
     }),
   nodeDrainCancel: (drainId: string) =>
     call<void>("node_drain_cancel", { drainId }),
@@ -566,7 +566,7 @@ export const api = {
       clusterId,
       request,
       suggestedName,
-      onEvent: new Channel<CertUserEvent>(onEvent),
+      onEvent: transport.channel<CertUserEvent>(onEvent),
     }),
   certUserCreateCancel: (runId: string) =>
     call<void>("cert_user_create_cancel", { runId }),
@@ -638,7 +638,7 @@ export const api = {
       clusterId,
       target,
       options,
-      onEvent: new Channel<LogEvent>(onEvent),
+      onEvent: transport.channel<LogEvent>(onEvent),
     }),
   logsStop: (sessionId: string) => call<void>("logs_stop", { sessionId }),
   logsDownload: (
@@ -666,8 +666,8 @@ export const api = {
     call<string>("terminal_start", {
       clusterId,
       size,
-      onData: new Channel<ArrayBuffer>(onData),
-      onEvent: new Channel<SessionEvent>(onEvent),
+      onData: transport.channel<ArrayBuffer>(onData),
+      onEvent: transport.channel<SessionEvent>(onEvent),
     }),
   /** A shell in a Pod's container; null lets the backend pick the container. */
   podExecStart: (
@@ -685,8 +685,8 @@ export const api = {
       pod,
       container,
       size,
-      onData: new Channel<ArrayBuffer>(onData),
-      onEvent: new Channel<SessionEvent>(onEvent),
+      onData: transport.channel<ArrayBuffer>(onData),
+      onEvent: transport.channel<SessionEvent>(onEvent),
     }),
   /** Attaches to a container's PID 1. */
   podAttachStart: (
@@ -704,8 +704,8 @@ export const api = {
       pod,
       container,
       size,
-      onData: new Channel<ArrayBuffer>(onData),
-      onEvent: new Channel<SessionEvent>(onEvent),
+      onData: transport.channel<ArrayBuffer>(onData),
+      onEvent: transport.channel<SessionEvent>(onEvent),
     }),
   /** A root shell on a node, through a privileged Pod the backend deletes when the session stops. */
   nodeShellStart: (
@@ -719,8 +719,8 @@ export const api = {
       clusterId,
       node,
       size,
-      onData: new Channel<ArrayBuffer>(onData),
-      onEvent: new Channel<SessionEvent>(onEvent),
+      onData: transport.channel<ArrayBuffer>(onData),
+      onEvent: transport.channel<SessionEvent>(onEvent),
     }),
   /** Input for the process, as UTF-8 bytes. */
   sessionWrite: (sessionId: string, data: number[]) =>
@@ -811,7 +811,7 @@ export const api = {
   ) =>
     call<string>("helm_releases_subscribe", {
       clusterId,
-      onEvent: new Channel<HelmReleasesEvent>(onEvent),
+      onEvent: transport.channel<HelmReleasesEvent>(onEvent),
     }),
   helmReleasesUnsubscribe: (subscriptionId: string) =>
     call<void>("helm_releases_unsubscribe", { subscriptionId }),
@@ -830,8 +830,8 @@ export const api = {
     call<string>("helm_install_start", {
       clusterId,
       request,
-      onData: new Channel<ArrayBuffer>(onData),
-      onEvent: new Channel<SessionEvent>(onEvent),
+      onData: transport.channel<ArrayBuffer>(onData),
+      onEvent: transport.channel<SessionEvent>(onEvent),
     }),
   helmUpgradeStart: (
     clusterId: string,
@@ -842,8 +842,8 @@ export const api = {
     call<string>("helm_upgrade_start", {
       clusterId,
       request,
-      onData: new Channel<ArrayBuffer>(onData),
-      onEvent: new Channel<SessionEvent>(onEvent),
+      onData: transport.channel<ArrayBuffer>(onData),
+      onEvent: transport.channel<SessionEvent>(onEvent),
     }),
   helmRollbackStart: (
     clusterId: string,
@@ -860,8 +860,8 @@ export const api = {
       release,
       revision,
       wait,
-      onData: new Channel<ArrayBuffer>(onData),
-      onEvent: new Channel<SessionEvent>(onEvent),
+      onData: transport.channel<ArrayBuffer>(onData),
+      onEvent: transport.channel<SessionEvent>(onEvent),
     }),
   /** `keepHistory` passes --keep-history: the release stays listed as `uninstalled`. */
   helmUninstallStart: (
@@ -879,8 +879,8 @@ export const api = {
       release,
       wait,
       keepHistory,
-      onData: new Channel<ArrayBuffer>(onData),
-      onEvent: new Channel<SessionEvent>(onEvent),
+      onData: transport.channel<ArrayBuffer>(onData),
+      onEvent: transport.channel<SessionEvent>(onEvent),
     }),
   /** Where this cluster's metrics come from. `refresh` looks again instead of using the cache. */
   metricsProvider: (clusterId: string, refresh: boolean) =>
@@ -997,7 +997,7 @@ export const api = {
       scope,
       agent,
       continueChat,
-      onEvent: new Channel<ChatEvent>(onEvent),
+      onEvent: transport.channel<ChatEvent>(onEvent),
     }),
   /** Resolves when the turn ends; its items arrive on the chat's channel meanwhile. */
   chatPrompt: (
@@ -1028,8 +1028,8 @@ export const api = {
       chatId,
       clusterId,
       size,
-      onData: new Channel<ArrayBuffer>(onData),
-      onEvent: new Channel<SessionEvent>(onEvent),
+      onData: transport.channel<ArrayBuffer>(onData),
+      onEvent: transport.channel<SessionEvent>(onEvent),
     }),
   /** Stops the terminal command of the card `cardId`. NotFound when it no longer runs. */
   chatCommandStop: (chatId: string, cardId: string) =>

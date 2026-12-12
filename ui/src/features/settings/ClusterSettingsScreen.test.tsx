@@ -14,6 +14,7 @@ import type { ClusterAgentSettings } from "../../ipc/generated/ClusterAgentSetti
 import type { ClusterEntry } from "../../ipc/generated/ClusterEntry";
 import type { ClusterSettings } from "../../ipc/generated/ClusterSettings";
 import type { ConnectionState } from "../../ipc/generated/ConnectionState";
+import { platform } from "../../platform";
 import { resetAgentsForTest } from "../../stores/agents";
 import { resetCatalogForTest, useCatalog } from "../../stores/catalog";
 import {
@@ -1403,4 +1404,13 @@ test("A refused variable secret leaves the settings unsaved", async () => {
   await save();
   expect(backend.callsTo("terminal_env_secrets_set")).toHaveLength(1);
   expect(backend.callsTo("cluster_settings_set")).toEqual([]);
+});
+
+test("without a file picker, a file field keeps its text box and draws no Choose… button", async () => {
+  vi.spyOn(platform, "canPickPaths").mockReturnValue(false);
+  await show();
+  pickProvider("remote");
+  pickAuth("mtls");
+  expect(input("settings-remote-cert")).toBeTruthy();
+  expect(screen.queryByTestId("settings-remote-cert-choose")).toBeNull();
 });

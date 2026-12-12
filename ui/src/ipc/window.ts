@@ -1,16 +1,12 @@
-import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { transport } from "./transport";
 
 /** The first window; closing it quits the app (spec P32, P34). */
-export const MAIN_WINDOW = "main";
+export { MAIN_WINDOW } from "./transport";
 
 /**
  * This window's label: `main` or `window-<n>` (P32). Outside Tauri, as in tests that
- * mock no window, it is `main`.
+ * mock no window, it is `main`; a page of the web edition is always `main`.
  */
 export function windowLabel(): string {
-  try {
-    return getCurrentWebviewWindow().label;
-  } catch {
-    return MAIN_WINDOW;
-  }
+  return transport.windowLabel();
 }

@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { findSinks } from "./ui-sinks.mjs";
+import { ALLOWED, findSinks, unexpectedSinks } from "./ui-sinks.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SOURCES = path.join(ROOT, "ui", "src");
@@ -72,13 +72,67 @@ test("a finding names its line, and findings come in the order of the text", () 
   ]);
 });
 
+const OPENER = "ui/src/ipc/transport/web.ts";
+const REDIRECT = "ui/src/platform/web.ts";
+
+test("only the web edition's two page-leaving calls are named", () => {
+  assert.deepEqual(ALLOWED, [
+    { file: OPENER, name: "window.open" },
+    { file: REDIRECT, name: "location" },
+  ]);
+});
+
+test("a named file with its one call has nothing unexpected", () => {
+  assert.deepEqual(unexpectedSinks(OPENER, 'openTab();\nwindow.open(url, "_blank");\n'), []);
+  assert.deepEqual(unexpectedSinks(REDIRECT, "go: (url) => window.location.assign(url),\n"), []);
+});
+
+test("a second call of the named kind in that file is reported", () => {
+  assert.deepEqual(unexpectedSinks(OPENER, "window.open(a);\nwindow.open(b);\n"), [
+    `${OPENER} window.open is allowed once, found 2`,
+  ]);
+});
+
+test("a named file without its call is reported, so a stale entry cannot stay", () => {
+  assert.deepEqual(unexpectedSinks(OPENER, "const nothing = 1;\n"), [
+    `${OPENER} window.open is allowed once, found 0`,
+  ]);
+  assert.deepEqual(unexpectedSinks(REDIRECT, "page.assign(url);\n"), [
+    `${REDIRECT} location is allowed once, found 0`,
+  ]);
+});
+
+test("the same call in any other file is reported with its line", () => {
+  assert.deepEqual(unexpectedSinks("ui/src/app/Other.tsx", "const a = 1;\nwindow.open(url);\n"), [
+    "ui/src/app/Other.tsx:2 window.open",
+  ]);
+  assert.deepEqual(unexpectedSinks("ui/src/ipc/transport/web.test.ts", "location.assign(url);\n"), [
+    "ui/src/ipc/transport/web.test.ts:1 location",
+  ]);
+});
+
+test("another kind of sink in a named file is reported, and so is a name allowed elsewhere", () => {
+  assert.deepEqual(unexpectedSinks(OPENER, "window.open(url);\nel.innerHTML = text;\n"), [
+    `${OPENER}:2 innerHTML`,
+  ]);
+  assert.deepEqual(unexpectedSinks(OPENER, "window.open(url);\nlocation.assign(url);\n"), [
+    `${OPENER}:2 location`,
+  ]);
+});
+
+test("a file that names nothing and holds no sink has nothing unexpected", () => {
+  assert.deepEqual(unexpectedSinks("ui/src/app/Plain.tsx", "export const a = 1;\n"), []);
+});
+
 test("the interface has none outside its tests", () => {
   const files = sourceFiles(SOURCES);
   assert.ok(files.length > 100, `only ${files.length} source files were read`);
-  const found = files.flatMap((file) =>
-    findSinks(fs.readFileSync(file, "utf8")).map(
-      (sink) => `${path.relative(ROOT, file)}:${sink.line} ${sink.name}`,
-    ),
+  const relative = files.map((file) => path.relative(ROOT, file).split(path.sep).join("/"));
+  for (const { file } of ALLOWED) {
+    assert.ok(relative.includes(file), `${file} is named in ALLOWED but was not among the files read`);
+  }
+  const found = files.flatMap((file, at) =>
+    unexpectedSinks(relative[at], fs.readFileSync(file, "utf8")),
   );
   assert.deepEqual(
     found,

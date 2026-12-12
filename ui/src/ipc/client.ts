@@ -1,5 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
 import type { ErrorCode } from "./generated/ErrorCode";
+import { type HttpMethod, transport } from "./transport";
 
 export class IpcFailure extends Error {
   code: ErrorCode;
@@ -44,7 +44,19 @@ export async function call<T>(
   args?: Record<string, unknown>,
 ): Promise<T> {
   try {
-    return await invoke<T>(cmd, args);
+    return await transport.invoke<T>(cmd, args);
+  } catch (error) {
+    throw toFailure(error);
+  }
+}
+
+/**
+ * Sends a request outside `/api/call/`, such as `GET /api/session`. Only the web edition
+ * has these; the desktop rejects them as `Unsupported`. Every rejection is an `IpcFailure`.
+ */
+export async function request<T>(method: HttpMethod, path: string): Promise<T> {
+  try {
+    return await transport.request<T>(method, path);
   } catch (error) {
     throw toFailure(error);
   }
