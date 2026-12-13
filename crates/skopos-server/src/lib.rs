@@ -11,6 +11,7 @@ pub mod health;
 pub mod maintenance;
 pub mod oidc;
 pub mod options;
+pub mod registry;
 pub mod routes;
 pub mod secret;
 pub mod server;
