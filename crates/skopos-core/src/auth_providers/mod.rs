@@ -14,7 +14,7 @@ pub mod sigv4;
 pub mod transport;
 
 pub use aws::{aws_endpoint_lookup, aws_token_provider, AwsFields};
-pub use azure::{azure_token_provider, AzureFields};
+pub use azure::{azure_endpoint_lookup, azure_token_provider, AzureFields};
 pub use env::CloudEnv;
 pub use lookup::{ClusterEndpoint, EndpointLookup};
 

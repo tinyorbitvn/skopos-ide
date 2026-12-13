@@ -5,15 +5,20 @@
 
 use std::sync::Arc;
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
+use reqwest::header::{AUTHORIZATION, CONTENT_LENGTH};
 use serde::{Deserialize, Serialize};
 use url::{form_urlencoded, Url};
 use zeroize::Zeroizing;
 
 use crate::auth_providers::env::{CloudEnv, CloudIo};
+use crate::auth_providers::lookup::{checked_endpoint, ClusterEndpoint, EndpointLookup};
 use crate::auth_providers::refresh::{bearer_answer, Refreshing, Renewing};
 use crate::auth_providers::transport::{self, FORM};
 use crate::auth_providers::{ids, BoxFuture, Token, TokenProvider};
 use crate::error::{CoreResult, ErrorCode, IpcError};
+use crate::secrets::Secret;
 
 pub const CLIENT_ID: &str = "AZURE_CLIENT_ID";
 pub const TENANT_ID: &str = "AZURE_TENANT_ID";
@@ -196,6 +201,212 @@ impl TokenProvider for EntraToken {
             let renewing = self.cache.get(&*self.io.clock, self.exchange()).await?;
             Ok(renewing.token)
         })
+    }
+}
+
+/// The endpoint lookup of an `azure` cluster (contracts §8.3): listClusterUserCredential with
+/// an Azure Resource Manager token of the same identity as the cluster token.
+pub fn azure_endpoint_lookup(
+    fields: &AzureFields,
+    env: &CloudEnv,
+) -> CoreResult<Arc<dyn EndpointLookup>> {
+    fields.checked()?;
+    let management = entra_token(env, fields.tenant(), ARM_SCOPE)?;
+    Ok(Arc::new(AksEndpointLookup::new(
+        fields,
+        &env.endpoints().azure_management,
+        management,
+        env.io().clone(),
+    )?))
+}
+
+/// One AKS cluster's endpoint from listClusterUserCredential, kept until `forget`.
+pub struct AksEndpointLookup {
+    url: Url,
+    management: Arc<dyn TokenProvider>,
+    io: CloudIo,
+    cache: Refreshing<ClusterEndpoint>,
+}
+
+impl AksEndpointLookup {
+    /// `management_base` is the Azure Resource Manager address; `management` gives its tokens.
+    pub fn new(
+        fields: &AzureFields,
+        management_base: &Url,
+        management: Arc<dyn TokenProvider>,
+        io: CloudIo,
+    ) -> CoreResult<AksEndpointLookup> {
+        fields.checked()?;
+        let mut url = transport::join(
+            management_base,
+            &[
+                "subscriptions",
+                fields.subscription_id.as_str(),
+                "resourceGroups",
+                fields.resource_group.as_str(),
+                "providers",
+                "Microsoft.ContainerService",
+                "managedClusters",
+                fields.cluster_name.as_str(),
+                "listClusterUserCredential",
+            ],
+        )?;
+        url.query_pairs_mut()
+            .append_pair("api-version", AKS_API_VERSION);
+        Ok(AksEndpointLookup {
+            url,
+            management,
+            io,
+            cache: Refreshing::new(),
+        })
+    }
+
+    async fn list(&self) -> CoreResult<ClusterEndpoint> {
+        let token = self.management.token().await?;
+        let authorization = Secret::new(format!("Bearer {}", token.bearer.expose()));
+        let request = self
+            .io
+            .http
+            .post(self.url.clone())
+            .header(AUTHORIZATION, transport::sensitive_header(&authorization)?)
+            .header(CONTENT_LENGTH, "0");
+        let answer = transport::send(STEP_LIST_CREDENTIAL, request).await?;
+        if !answer.status.is_success() {
+            return Err(transport::json_error(
+                STEP_LIST_CREDENTIAL,
+                &answer,
+                &[&["error", "code"]],
+                &[&["error", "message"]],
+            ));
+        }
+        endpoint_from_credentials(&answer.body)
+    }
+}
+
+impl EndpointLookup for AksEndpointLookup {
+    fn endpoint(&self) -> BoxFuture<'_, CoreResult<ClusterEndpoint>> {
+        Box::pin(self.cache.get(&*self.io.clock, self.list()))
+    }
+
+    fn forget(&self) {
+        self.cache.forget();
+    }
+}
+
+#[derive(Deserialize)]
+struct CredentialResults {
+    #[serde(default)]
+    kubeconfigs: Vec<CredentialResult>,
+}
+
+#[derive(Deserialize)]
+struct CredentialResult {
+    #[serde(default)]
+    value: Option<Secret>,
+}
+
+/// The part of a kubeconfig read here; `users` is skipped.
+#[derive(Deserialize)]
+struct Kubeconfig {
+    #[serde(default)]
+    clusters: Vec<NamedCluster>,
+    #[serde(default)]
+    contexts: Vec<NamedContext>,
+    #[serde(default, rename = "current-context")]
+    current_context: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct NamedCluster {
+    name: String,
+    cluster: KubeconfigCluster,
+}
+
+#[derive(Deserialize)]
+struct KubeconfigCluster {
+    #[serde(default)]
+    server: Option<String>,
+    #[serde(default, rename = "certificate-authority-data")]
+    certificate_authority_data: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct NamedContext {
+    name: String,
+    context: KubeconfigContext,
+}
+
+#[derive(Deserialize)]
+struct KubeconfigContext {
+    cluster: String,
+}
+
+/// The endpoint in the first kubeconfig of a listClusterUserCredential answer.
+fn endpoint_from_credentials(body: &[u8]) -> CoreResult<ClusterEndpoint> {
+    let gave = |what: &str| {
+        IpcError::new(
+            ErrorCode::Internal,
+            format!("{STEP_LIST_CREDENTIAL} gave {what}."),
+        )
+    };
+    let results: CredentialResults =
+        serde_json::from_slice(body).map_err(|_| transport::unreadable(STEP_LIST_CREDENTIAL))?;
+    let Some(encoded) = results
+        .kubeconfigs
+        .into_iter()
+        .find_map(|result| result.value)
+    else {
+        return Err(gave("no kubeconfig"));
+    };
+    let compact: Zeroizing<String> = Zeroizing::new(
+        encoded
+            .expose()
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace())
+            .collect(),
+    );
+    let decoded = Zeroizing::new(
+        STANDARD
+            .decode(compact.as_bytes())
+            .map_err(|_| transport::unreadable(STEP_LIST_CREDENTIAL))?,
+    );
+    let text =
+        std::str::from_utf8(&decoded).map_err(|_| transport::unreadable(STEP_LIST_CREDENTIAL))?;
+    let kubeconfig: Kubeconfig =
+        serde_yaml_ng::from_str(text).map_err(|_| transport::unreadable(STEP_LIST_CREDENTIAL))?;
+    let current = kubeconfig
+        .current_context
+        .as_deref()
+        .and_then(|name| {
+            kubeconfig
+                .contexts
+                .iter()
+                .find(|context| context.name == name)
+        })
+        .and_then(|context| {
+            kubeconfig
+                .clusters
+                .iter()
+                .find(|cluster| cluster.name == context.context.cluster)
+        });
+    let cluster = match (current, kubeconfig.clusters.as_slice()) {
+        (Some(cluster), _) => cluster,
+        (None, [only]) => only,
+        (None, _) => return Err(gave("a kubeconfig without one cluster")),
+    };
+    let server = cluster
+        .cluster
+        .server
+        .as_deref()
+        .filter(|value| !value.trim().is_empty());
+    let ca = cluster
+        .cluster
+        .certificate_authority_data
+        .as_deref()
+        .filter(|value| !value.trim().is_empty());
+    match (server, ca) {
+        (Some(server), Some(ca)) => checked_endpoint(STEP_LIST_CREDENTIAL, server, ca),
+        _ => Err(gave("a kubeconfig without an address and CA")),
     }
 }
 
@@ -492,6 +703,152 @@ mod tests {
             format!(
                 r#"{{"subscriptionId":"{SUBSCRIPTION}","resourceGroup":"rg-prod","clusterName":"prod-aks"}}"#
             )
+        );
+    }
+
+    const ARM_PATH: &str = "/subscriptions/a1b2c3d4-0000-1111-2222-333344445555/resourceGroups/rg-prod/providers/Microsoft.ContainerService/managedClusters/prod-aks/listClusterUserCredential";
+    const AKS_SERVER: &str = "https://prod-aks-dns-a1b2c3d4.hcp.westeurope.azmk8s.io:443";
+
+    /// A kubeconfig as listClusterUserCredential gives one, with a user credential that must
+    /// never show.
+    fn kubeconfig(server: &str, ca: &str) -> String {
+        format!(
+            "apiVersion: v1\nkind: Config\nclusters:\n- cluster:\n    certificate-authority-data: {ca}\n    server: {server}\n  name: prod-aks\ncontexts:\n- context:\n    cluster: prod-aks\n    user: clusterUser_rg-prod_prod-aks\n  name: prod-aks\ncurrent-context: prod-aks\nusers:\n- name: clusterUser_rg-prod_prod-aks\n  user:\n    token: users-secret-value\n"
+        )
+    }
+
+    fn credentials_answer(kubeconfig: &str) -> String {
+        format!(
+            r#"{{"kubeconfigs":[{{"name":"clusterUser","value":"{}"}}]}}"#,
+            STANDARD.encode(kubeconfig)
+        )
+    }
+
+    #[tokio::test]
+    async fn the_lookup_lists_the_user_credential_with_an_arm_token() {
+        let (fake, _, _, env) = workload(&[]).await;
+        let pem = crate::auth_providers::fake::test_ca_pem();
+        let config = kubeconfig(AKS_SERVER, &STANDARD.encode(&pem));
+        fake.answer(200, JSON, entra_answer("arm-access-7Yu2", 3599));
+        fake.answer(200, JSON, credentials_answer(&config));
+        fake.answer(200, JSON, credentials_answer(&config));
+        let lookup = azure_endpoint_lookup(&fields(), &env).unwrap();
+
+        let endpoint = lookup.endpoint().await.unwrap();
+        assert_eq!(
+            endpoint.server,
+            "https://prod-aks-dns-a1b2c3d4.hcp.westeurope.azmk8s.io"
+        );
+        assert_eq!(endpoint.ca_pem, pem.as_bytes());
+        assert_eq!(lookup.endpoint().await.unwrap(), endpoint);
+        let seen = fake.seen();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[0].form().contains(&(
+            "scope".to_owned(),
+            "https://management.azure.com/.default".to_owned()
+        )));
+        assert_eq!(seen[1].method, "POST");
+        assert_eq!(seen[1].path, ARM_PATH);
+        assert_eq!(seen[1].query.as_deref(), Some("api-version=2026-09-01"));
+        assert_eq!(
+            seen[1].header("authorization"),
+            Some("Bearer arm-access-7Yu2")
+        );
+        assert_eq!(seen[1].header("content-length"), Some("0"));
+        assert!(seen[1].body.is_empty());
+
+        // After a connection failure the endpoint is asked again; the ARM token is still kept.
+        lookup.forget();
+        lookup.endpoint().await.unwrap();
+        let seen = fake.seen();
+        assert_eq!(seen.len(), 3);
+        assert_eq!(seen[2].path, ARM_PATH);
+    }
+
+    #[tokio::test]
+    async fn an_arm_error_names_the_code_and_the_message() {
+        let (fake, _, _, env) = workload(&[]).await;
+        fake.answer(200, JSON, entra_answer("arm-access-7Yu2", 3599));
+        fake.answer(
+            403,
+            JSON,
+            r#"{"error":{"code":"AuthorizationFailed","message":"The client 'aaaabbbb-0000-cccc-1111-dddd2222eeee' with object id 'aaaabbbb-0000-cccc-1111-dddd2222eeee' does not have authorization to perform action 'Microsoft.ContainerService/managedClusters/listClusterUserCredential/action'."}}"#,
+        );
+
+        let error = azure_endpoint_lookup(&fields(), &env)
+            .unwrap()
+            .endpoint()
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.code, ErrorCode::Forbidden);
+        assert_eq!(
+            error.message,
+            "Azure Resource Manager listClusterUserCredential answered HTTP 403 \
+             (AuthorizationFailed). The client 'aaaabbbb-0000-cccc-1111-dddd2222eeee' with object \
+             id 'aaaabbbb-0000-cccc-1111-dddd2222eeee' does not have authorization to perform \
+             action 'Microsoft.ContainerService/managedClusters/listClusterUserCredential/action'."
+        );
+        assert!(!format!("{error:?}").contains("arm-access"));
+    }
+
+    #[tokio::test]
+    async fn a_kubeconfig_without_one_cluster_is_refused_and_quotes_nothing() {
+        let (fake, _, _, env) = workload(&[]).await;
+        let ca = STANDARD.encode(crate::auth_providers::fake::test_ca_pem());
+        fake.answer(200, JSON, entra_answer("arm-access-7Yu2", 3599));
+        fake.answer(200, JSON, r#"{"kubeconfigs":[]}"#);
+        fake.answer(
+            200,
+            JSON,
+            r#"{"kubeconfigs":[{"name":"clusterUser","value":"not base64 users-secret-value!"}]}"#,
+        );
+        let two = format!(
+            "apiVersion: v1\nkind: Config\nclusters:\n- name: a\n  cluster:\n    server: https://a.example\n    certificate-authority-data: {ca}\n- name: b\n  cluster:\n    server: https://b.example\n    certificate-authority-data: {ca}\nusers:\n- name: u\n  user:\n    token: users-secret-value\n"
+        );
+        fake.answer(200, JSON, credentials_answer(&two));
+        let no_ca = "apiVersion: v1\nkind: Config\nclusters:\n- name: prod-aks\n  cluster:\n    server: https://prod-aks.example\nusers:\n- name: u\n  user:\n    token: users-secret-value\n";
+        fake.answer(200, JSON, credentials_answer(no_ca));
+        let lookup = azure_endpoint_lookup(&fields(), &env).unwrap();
+
+        for expected in [
+            "Azure Resource Manager listClusterUserCredential gave no kubeconfig.",
+            "Azure Resource Manager listClusterUserCredential sent an answer that could not be read.",
+            "Azure Resource Manager listClusterUserCredential gave a kubeconfig without one cluster.",
+            "Azure Resource Manager listClusterUserCredential gave a kubeconfig without an address and CA.",
+        ] {
+            let error = lookup.endpoint().await.unwrap_err();
+            assert_eq!(error.code, ErrorCode::Internal, "{expected}");
+            assert_eq!(error.message, expected);
+            assert!(!format!("{error:?}").contains("users-secret-value"));
+        }
+        assert_eq!(fake.seen().len(), 5);
+    }
+
+    #[tokio::test]
+    async fn path_segments_are_percent_encoded() {
+        let fake = FakeCloud::start().await;
+        let env = cloud_env(&fake, &[], FakeFiles::new(), FixedClock::at(NOW));
+        let mut fields = fields();
+        fields.resource_group = "grupo-ñ(prod)".to_owned();
+        let lookup = AksEndpointLookup::new(
+            &fields,
+            &fake.base,
+            Arc::new(crate::auth_providers::StaticToken::new("arm-access-7Yu2")),
+            env.io().clone(),
+        )
+        .unwrap();
+        fake.answer(
+            403,
+            JSON,
+            r#"{"error":{"code":"AuthorizationFailed","message":"denied"}}"#,
+        );
+
+        lookup.endpoint().await.unwrap_err();
+
+        assert_eq!(
+            fake.seen()[0].path,
+            "/subscriptions/a1b2c3d4-0000-1111-2222-333344445555/resourceGroups/grupo-%C3%B1(prod)/providers/Microsoft.ContainerService/managedClusters/prod-aks/listClusterUserCredential"
         );
     }
 }
