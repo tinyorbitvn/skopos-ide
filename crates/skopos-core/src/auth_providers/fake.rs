@@ -167,3 +167,11 @@ impl FileReader for FakeFiles {
         })
     }
 }
+
+/// A self-signed certificate, PEM, as `catalog/source.rs` tests make one.
+pub(crate) fn test_ca_pem() -> String {
+    rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
+        .unwrap()
+        .cert
+        .pem()
+}

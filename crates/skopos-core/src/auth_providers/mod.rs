@@ -6,11 +6,14 @@ pub mod aws;
 pub mod env;
 #[cfg(test)]
 pub(crate) mod fake;
+pub mod ids;
+pub mod lookup;
 pub mod refresh;
 pub mod sigv4;
 pub mod transport;
 
 pub use env::CloudEnv;
+pub use lookup::{ClusterEndpoint, EndpointLookup};
 
 use std::future::Future;
 use std::pin::Pin;
