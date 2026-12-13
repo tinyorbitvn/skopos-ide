@@ -1,5 +1,6 @@
 //! People (spec 5.6): one per provider issuer and user name, each with a folder of its own.
 
+pub mod clusters;
 pub mod production;
 pub mod settings;
 
