@@ -1,14 +1,19 @@
 //! Test doubles for the cloud providers: an HTTP server that records each request and plays
 //! scripted answers, as the tests of `cloud/aws/portal.rs` and `cluster/connect.rs` do.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::Request;
 use axum::response::Response;
+use k8s_openapi::jiff::SignedDuration;
 use url::Url;
+
+use crate::auth_providers::env::{Clock, FileReader};
+use crate::auth_providers::{BoxFuture, Timestamp};
 
 /// One request the fake received.
 #[derive(Clone, Debug)]
@@ -114,5 +119,51 @@ impl FakeCloud {
 
     pub fn seen(&self) -> Vec<Seen> {
         self.seen.lock().unwrap().clone()
+    }
+}
+
+/// A clock that moves only when a test moves it.
+pub(crate) struct FixedClock(Mutex<Timestamp>);
+
+impl FixedClock {
+    pub fn at(time: &str) -> Arc<FixedClock> {
+        Arc::new(FixedClock(Mutex::new(time.parse().unwrap())))
+    }
+
+    pub fn advance(&self, by: SignedDuration) {
+        let mut now = self.0.lock().unwrap();
+        *now = now.checked_add(by).unwrap();
+    }
+}
+
+impl Clock for FixedClock {
+    fn now(&self) -> Timestamp {
+        *self.0.lock().unwrap()
+    }
+}
+
+/// Files in memory; a path never set reads as `NotFound`.
+pub(crate) struct FakeFiles(Mutex<HashMap<PathBuf, Vec<u8>>>);
+
+impl FakeFiles {
+    pub fn new() -> Arc<FakeFiles> {
+        Arc::new(FakeFiles(Mutex::new(HashMap::new())))
+    }
+
+    pub fn set(&self, path: &str, text: &str) {
+        self.set_bytes(path, text.as_bytes().to_vec());
+    }
+
+    pub fn set_bytes(&self, path: &str, bytes: Vec<u8>) {
+        self.0.lock().unwrap().insert(PathBuf::from(path), bytes);
+    }
+}
+
+impl FileReader for FakeFiles {
+    fn read<'a>(&'a self, path: &'a Path) -> BoxFuture<'a, std::io::Result<Vec<u8>>> {
+        let found = self.0.lock().unwrap().get(path).cloned();
+        Box::pin(async move {
+            found.ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no such file"))
+        })
     }
 }
