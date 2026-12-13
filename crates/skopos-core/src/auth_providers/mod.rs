@@ -12,6 +12,7 @@ pub mod refresh;
 pub mod sigv4;
 pub mod transport;
 
+pub use aws::{aws_endpoint_lookup, aws_token_provider, AwsFields};
 pub use env::CloudEnv;
 pub use lookup::{ClusterEndpoint, EndpointLookup};
 
