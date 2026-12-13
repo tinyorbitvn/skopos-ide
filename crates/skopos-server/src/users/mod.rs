@@ -1,15 +1,48 @@
-//! People (spec 5.6): one per provider issuer and user name, each with a folder of its own.
+//! People (spec 5.6): one per provider issuer and user name, each with a folder of its own
+//! and, while they use the server, a core of their own (decision 10 of the F0 brief). A
+//! handler reaches a cluster only through its caller's core (decision 4).
 
 pub mod clusters;
+pub mod person;
 pub mod production;
 pub mod settings;
 
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+
+use chrono::TimeDelta;
+use futures::future::BoxFuture;
+use skopos_core::app_core::AppCore;
+use skopos_core::blocking::blocking;
+use skopos_core::catalog::source::{ClusterSource, SourceCluster, SourceList};
+use skopos_core::error::{ErrorCode, IpcError};
+use skopos_core::paths::AppPaths;
+use skopos_core::policy::SettingsPolicy;
+use skopos_core::secrets::{MemorySecretStore, SecretStore};
+
+use crate::clock::Clock;
+use crate::commands::CommandFailure;
+use crate::config::{FeaturesConfig, LimitsConfig};
+use crate::credentials::cache::ProviderCache;
+use crate::credentials::CredentialSource;
+use crate::registry::{ClusterStore, EntryRules, Registry};
 use crate::secret::sha256_hex;
+use crate::sessions::{SessionHash, SessionRecord};
+use crate::transport::events;
+use crate::transport::tabs::{TabCloseHook, TabClosed, TabRegistry};
+use clusters::{person_clusters, Prefixes};
+use person::{Person, PersonHandle, RunningCore};
+use settings::{read_files, write_files, SettingsStore};
 
 /// Where every person's folder `<root>/<person hash>/` is kept by default.
 pub const DEFAULT_USERS_ROOT: &str = "/var/lib/skopos/users";
 /// Hex characters of a person hash: the first 16 bytes of SHA-256.
 const HASH_LENGTH: usize = 32;
+/// Minutes a core keeps running with no connected tab (decision 10).
+pub const IDLE_CORE_MINUTES: i64 = 5;
+/// Why a person's core did not start: their saved settings could not be put in place.
+pub const SETTINGS_UNAVAILABLE_MESSAGE: &str = "Your saved settings cannot be read right now";
 
 /// The lowercase hex of the first 16 bytes of SHA-256 over `<issuer>\n<user name>`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -34,6 +67,264 @@ impl PersonHash {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// What every person's core is made from, besides the stores.
+pub struct UsersConfig {
+    pub root: PathBuf,
+    pub prefixes: Prefixes,
+    pub features: FeaturesConfig,
+    pub limits: LimitsConfig,
+}
+
+pub struct UsersParts {
+    pub config: UsersConfig,
+    pub clock: Arc<dyn Clock>,
+    pub cluster_store: Arc<dyn ClusterStore>,
+    pub entry_rules: EntryRules,
+    pub credentials: Arc<dyn CredentialSource>,
+    pub settings: Arc<dyn SettingsStore>,
+    pub tabs: TabRegistry,
+}
+
+/// Every person the server knows, with the registry and the providers they share.
+pub struct Users {
+    config: UsersConfig,
+    clock: Arc<dyn Clock>,
+    registry: Arc<Registry>,
+    providers: ProviderCache,
+    settings: Arc<dyn SettingsStore>,
+    tabs: TabRegistry,
+    people: Mutex<HashMap<PersonHash, Arc<Person>>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn settings_unavailable() -> CommandFailure {
+    CommandFailure::Error(IpcError::new(
+        ErrorCode::Unreachable,
+        SETTINGS_UNAVAILABLE_MESSAGE,
+    ))
+}
+
+/// Stops what the window `label` started in `core`, in the desktop's order for a window whose
+/// page loads again or closes (`crates/skopos-app/src/lib.rs`).
+pub fn stop_owned(core: &AppCore, label: &str) {
+    core.node_drain_cancel_owned(label);
+    core.cert_user_create_cancel_owned(label);
+    core.sessions_stop_owned(label);
+    core.subscriptions_stop_owned(label);
+}
+
+impl Users {
+    pub fn new(parts: UsersParts) -> Users {
+        Users {
+            registry: Registry::new(parts.cluster_store, parts.entry_rules),
+            providers: ProviderCache::new(parts.credentials),
+            config: parts.config,
+            clock: parts.clock,
+            settings: parts.settings,
+            tabs: parts.tabs,
+            people: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn registry(&self) -> &Arc<Registry> {
+        &self.registry
+    }
+
+    /// The connections of the registry's entries; package F1's renewal reads it.
+    pub fn providers(&self) -> &ProviderCache {
+        &self.providers
+    }
+
+    pub fn person(&self, hash: &PersonHash) -> Option<Arc<Person>> {
+        lock(&self.people).get(hash).cloned()
+    }
+
+    pub fn running_core(&self, hash: &PersonHash) -> Option<AppCore> {
+        self.person(hash)?.running_core()
+    }
+
+    /// The person of `record`, known from now on with that session and, when given, the tab
+    /// `label`. Starts no core.
+    pub fn note_session(&self, record: &SessionRecord, label: Option<&str>) -> Arc<Person> {
+        let hash = PersonHash::of(&record.issuer, &record.user_name);
+        let person = Arc::clone(lock(&self.people).entry(hash.clone()).or_insert_with(|| {
+            Arc::new(Person::new(
+                hash,
+                record.user_name.clone(),
+                record.groups.clone(),
+            ))
+        }));
+        person.note(&record.hash, label);
+        person
+    }
+
+    /// The caller's person with their running core, which starts now if it does not run.
+    pub async fn ensure_core(
+        &self,
+        record: &SessionRecord,
+        label: &str,
+    ) -> Result<PersonHandle, CommandFailure> {
+        loop {
+            let person = self.note_session(record, Some(label));
+            let _lifecycle = person.lock_lifecycle().await;
+            if person.is_retired() {
+                continue;
+            }
+            person.mark_active();
+            let core = match person.running_core() {
+                Some(core) => core,
+                None => self.start_core(&person).await?,
+            };
+            return Ok(PersonHandle::new(
+                Arc::clone(&person),
+                core,
+                self.config.limits.clone(),
+            ));
+        }
+    }
+
+    /// A tab's socket closed: what that tab started stops; the core keeps running.
+    pub fn tab_closed(&self, closed: &TabClosed) {
+        let Some(person) = self.person_of_session(&closed.session) else {
+            return;
+        };
+        if let Some(core) = person.running_core() {
+            stop_owned(&core, &closed.label);
+        }
+        person.forget_label(&closed.session, &closed.label);
+    }
+
+    /// Shuts down every core that has had no connected tab for [`IDLE_CORE_MINUTES`].
+    pub async fn sweep_idle(&self) {
+        let now = self.clock.now();
+        let limit = TimeDelta::minutes(IDLE_CORE_MINUTES);
+        let people: Vec<Arc<Person>> = lock(&self.people).values().cloned().collect();
+        for person in people {
+            if person.running_core().is_none() {
+                continue;
+            }
+            let connected = !self.tabs.senders_of(&person.sessions()).is_empty();
+            let Some(since) = person.note_idle(connected, now) else {
+                continue;
+            };
+            if now.signed_duration_since(since) < limit {
+                continue;
+            }
+            let _lifecycle = person.lock_lifecycle().await;
+            if person.idle_since().is_none() {
+                continue;
+            }
+            self.stop_core(&person).await;
+        }
+    }
+
+    async fn start_core(&self, person: &Arc<Person>) -> Result<AppCore, CommandFailure> {
+        let list =
+            SourceList::new(self.clusters_of(person).await).map_err(CommandFailure::Error)?;
+        let paths = self.paths_of(person.hash());
+        let files = self
+            .settings
+            .restore(person.hash())
+            .await
+            .map_err(|error| {
+                tracing::warn!("a person's settings were not restored: {error}");
+                settings_unavailable()
+            })?;
+        let config_dir = paths.config.clone();
+        blocking(move || write_files(&config_dir, &files).map_err(IpcError::from))
+            .await
+            .map_err(|error| {
+                tracing::warn!("a person's settings were not written: {}", error.message);
+                settings_unavailable()
+            })?;
+        let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::default());
+        let core = AppCore::start_with_source(
+            paths,
+            secrets,
+            ClusterSource::List(list),
+            SettingsPolicy::Web,
+        )
+        .await
+        .map_err(CommandFailure::Error)?;
+        let forwarder =
+            events::spawn_forwarder(core.clone(), person.subscribe_sessions(), self.tabs.clone());
+        person.set_running(RunningCore {
+            core: core.clone(),
+            forwarder,
+        });
+        Ok(core)
+    }
+
+    /// Stops the person's core, if it runs, and saves their settings. Called with the person's
+    /// lifecycle lock held.
+    async fn stop_core(&self, person: &Person) {
+        let Some(running) = person.take_running() else {
+            return;
+        };
+        running.forwarder.abort();
+        for label in person.labels() {
+            stop_owned(&running.core, &label);
+        }
+        running.core.shutdown().await;
+        let config_dir = self.paths_of(person.hash()).config;
+        match blocking(move || read_files(&config_dir).map_err(IpcError::from)).await {
+            Ok(files) => {
+                if let Err(error) = self.settings.save(person.hash(), files).await {
+                    tracing::warn!("a person's settings were not saved: {error}");
+                }
+            }
+            Err(error) => tracing::warn!("a person's settings were not read: {}", error.message),
+        }
+    }
+
+    async fn clusters_of(&self, person: &Person) -> Vec<SourceCluster> {
+        let entries = self.registry.entries();
+        let connections = self.providers.connections(&entries).await;
+        person_clusters(
+            person.user_name(),
+            &person.groups(),
+            &entries,
+            &connections,
+            &self.config.prefixes,
+            &self.config.features,
+        )
+    }
+
+    fn person_of_session(&self, session: &SessionHash) -> Option<Arc<Person>> {
+        lock(&self.people)
+            .values()
+            .find(|person| person.has_session(session))
+            .cloned()
+    }
+
+    fn paths_of(&self, hash: &PersonHash) -> AppPaths {
+        let folder = self.config.root.join(hash.as_str());
+        AppPaths::under(&folder, &folder.join("home"))
+    }
+}
+
+/// Where the tab close hook finds `Users`, which is made after the tab registry.
+pub type UsersSlot = Arc<OnceLock<Weak<Users>>>;
+
+/// The tab registry's close hook: stops what the tab started, then runs `then`.
+pub fn tab_close_hook(slot: UsersSlot, then: Option<TabCloseHook>) -> TabCloseHook {
+    Arc::new(move |closed: TabClosed| -> BoxFuture<'static, ()> {
+        let users = slot.get().and_then(Weak::upgrade);
+        let then = then.clone();
+        Box::pin(async move {
+            if let Some(users) = users {
+                users.tab_closed(&closed);
+            }
+            if let Some(then) = then {
+                then(closed).await;
+            }
+        })
+    })
 }
 
 #[cfg(test)]

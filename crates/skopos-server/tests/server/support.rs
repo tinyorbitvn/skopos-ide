@@ -1,21 +1,27 @@
 //! A server on a free port with a manual clock, audit lines in memory and a memory store.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use futures::{SinkExt, StreamExt};
+use skopos_core::app_core::AppCore;
 use skopos_fakeoidc::{FakeOidc, FakePerson};
 use skopos_server::audit::MemorySink;
 use skopos_server::clock::ManualClock;
 use skopos_server::commands::CommandTable;
 use skopos_server::config;
 use skopos_server::options::{ServerOptions, Timings};
+use skopos_server::registry::memory::MemoryClusterStore;
+use skopos_server::registry::{EntryFiles, EntryRules};
 use skopos_server::secret::SecretString;
 use skopos_server::server::{self, RunningServer};
 use skopos_server::sessions::memory::MemorySessionStore;
 use skopos_server::sessions::NewSession;
 use skopos_server::transport::tabs::TabCloseHook;
+use skopos_server::users::settings::MemorySettingsStore;
+use skopos_server::users::PersonHash;
 use tokio_tungstenite::tungstenite;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -55,6 +61,13 @@ pub struct Setup {
     pub sign_in_groups: Vec<String>,
     pub admin_groups: Vec<String>,
     pub sessions_per_user: u32,
+    /// The registry's entries, by name.
+    pub clusters: Vec<(String, EntryFiles)>,
+    pub clusters_per_user: u32,
+    pub username_prefix: String,
+    pub groups_prefix: String,
+    /// Lines appended to the configuration file, such as a `features:` block.
+    pub extra_config: Vec<String>,
     pub version: String,
     pub timings: Timings,
     pub tab_close_hook: Option<TabCloseHook>,
@@ -76,6 +89,11 @@ impl Setup {
             sign_in_groups: Vec::new(),
             admin_groups: Vec::new(),
             sessions_per_user: 10,
+            clusters: Vec::new(),
+            clusters_per_user: 10,
+            username_prefix: "oidc:".to_string(),
+            groups_prefix: "oidc:".to_string(),
+            extra_config: Vec::new(),
             version: "0.21.0".to_string(),
             timings: Timings {
                 maintenance: Duration::from_millis(50),
@@ -137,6 +155,8 @@ pub struct TestServer {
     pub clock: Arc<ManualClock>,
     pub audit: Arc<MemorySink>,
     pub store: Arc<MemorySessionStore>,
+    pub settings: Arc<MemorySettingsStore>,
+    pub users_root: PathBuf,
     pub client: reqwest::Client,
     base: String,
     _dir: tempfile::TempDir,
@@ -166,6 +186,8 @@ impl TestServer {
             "  clientId: skopos-web".to_string(),
             format!("  clientSecretFile: '{}'", secret.display()),
             format!("  usernameClaim: {}", setup.username_claim),
+            format!("  usernamePrefix: '{}'", setup.username_prefix),
+            format!("  groupsPrefix: '{}'", setup.groups_prefix),
             "access:".to_string(),
             format!("  signInGroups: {}", yaml_list(&setup.sign_in_groups)),
             format!("  adminGroups: {}", yaml_list(&setup.admin_groups)),
@@ -175,14 +197,22 @@ impl TestServer {
             format!("  maxHours: {}", setup.max_hours),
             "limits:".to_string(),
             format!("  sessionsPerUser: {}", setup.sessions_per_user),
+            format!("  clustersPerUser: {}", setup.clusters_per_user),
         ];
         let config_path = dir.path().join("config.yaml");
-        std::fs::write(&config_path, lines.join("\n") + "\n").expect("config");
+        let mut text = lines.join("\n") + "\n";
+        for line in &setup.extra_config {
+            text.push_str(line);
+            text.push('\n');
+        }
+        std::fs::write(&config_path, text).expect("config");
         let loaded = config::load(&config_path).expect("configuration");
 
         let clock = Arc::new(ManualClock::new(start_time()));
         let audit = Arc::new(MemorySink::new());
         let store = Arc::new(MemorySessionStore::new());
+        let settings = Arc::new(MemorySettingsStore::new());
+        let users_root = dir.path().join("users");
         let mut options = ServerOptions::new();
         options.clock = clock.clone();
         options.audit_sink = audit.clone();
@@ -191,6 +221,14 @@ impl TestServer {
         options.version = setup.version;
         options.tab_close_hook = setup.tab_close_hook;
         options.commands = setup.commands;
+        options.cluster_store = Arc::new(MemoryClusterStore::new(
+            setup.clusters.into_iter().collect(),
+        ));
+        options.entry_rules = EntryRules {
+            loopback_http: true,
+        };
+        options.settings_store = settings.clone();
+        options.users_root = users_root.clone();
         if let Some(adjust) = setup.adjust {
             adjust(&mut options);
         }
@@ -209,6 +247,8 @@ impl TestServer {
             clock,
             audit,
             store,
+            settings,
+            users_root,
             client,
             base,
             _dir: dir,
@@ -260,6 +300,18 @@ impl TestServer {
             .await
             .expect("request");
         Answer::read(response).await
+    }
+
+    /// The person hash of `user`'s sessions made by `create_session`.
+    pub fn person_hash(&self, user: &str) -> PersonHash {
+        PersonHash::of(UNREACHABLE_ISSUER, user)
+    }
+
+    pub fn running_core(&self, user: &str) -> Option<AppCore> {
+        self.server
+            .state()
+            .users
+            .running_core(&self.person_hash(user))
     }
 }
 

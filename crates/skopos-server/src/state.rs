@@ -1,7 +1,7 @@
 //! What every handler shares.
 
 use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use axum_extra::extract::cookie::Key;
 use chrono::TimeDelta;
@@ -19,6 +19,8 @@ use crate::readiness::Readiness;
 use crate::secret::SecretString;
 use crate::sessions::{SessionLimits, Sessions};
 use crate::transport::tabs::TabRegistry;
+use crate::users::clusters::Prefixes;
+use crate::users::{tab_close_hook, Users, UsersConfig, UsersParts, UsersSlot};
 
 #[derive(Clone)]
 pub struct AppState(Arc<ServerInner>);
@@ -33,6 +35,7 @@ pub struct ServerInner {
     pub audit: Audit,
     pub sessions: Arc<Sessions>,
     pub tabs: TabRegistry,
+    pub users: Arc<Users>,
     pub commands: CommandTable,
     pub http: OidcHttp,
     pub provider: ProviderSlot,
@@ -76,7 +79,29 @@ impl AppState {
             audit.clone(),
             limits,
         ));
-        let tabs = TabRegistry::new(options.tab_close_hook, options.timings.hook_timeout);
+        let slot: UsersSlot = Arc::new(OnceLock::new());
+        let tabs = TabRegistry::new(
+            Some(tab_close_hook(Arc::clone(&slot), options.tab_close_hook)),
+            options.timings.hook_timeout,
+        );
+        let users = Arc::new(Users::new(UsersParts {
+            config: UsersConfig {
+                root: options.users_root,
+                prefixes: Prefixes {
+                    user: config.oidc.username_prefix.clone(),
+                    group: config.oidc.groups_prefix.clone(),
+                },
+                features: config.features.clone(),
+                limits: config.limits.clone(),
+            },
+            clock: Arc::clone(&options.clock),
+            cluster_store: options.cluster_store,
+            entry_rules: options.entry_rules,
+            credentials: options.credentials,
+            settings: options.settings_store,
+            tabs: tabs.clone(),
+        }));
+        let _ = slot.set(Arc::downgrade(&users));
         let http = OidcHttp::new(options.timings.provider_timeout)?;
         Ok(Self(Arc::new(ServerInner {
             cookie_key: Key::derive_from(&secrets.cookie_key),
@@ -87,6 +112,7 @@ impl AppState {
             audit,
             sessions,
             tabs,
+            users,
             commands: options.commands,
             http,
             provider: ProviderSlot::new(),

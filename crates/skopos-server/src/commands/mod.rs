@@ -33,6 +33,7 @@ use crate::sessions::SessionRecord;
 use crate::state::AppState;
 use crate::transport::frames::{self, Outbound};
 use crate::transport::tabs::TabSender;
+use crate::users::person::PersonHandle;
 use crate::wire;
 
 /// How a command failed.
@@ -151,6 +152,15 @@ pub struct CallContext {
 }
 
 impl CallContext {
+    /// The caller's person with their core, which starts on the person's first request. A
+    /// handler reaches a cluster only through it (decision 4 of the F0 brief).
+    pub async fn person(&self) -> Result<PersonHandle, CommandFailure> {
+        self.state
+            .users
+            .ensure_core(&self.session, &self.window_label)
+            .await
+    }
+
     /// The channel the argument `key` names (`{"__channel": n}`), as a sender to this tab's
     /// socket. `None` when the argument is not a channel or the tab is not connected.
     pub fn channel(&self, args: &Value, key: &str) -> Option<ChannelSender> {
