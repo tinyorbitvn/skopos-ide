@@ -12,7 +12,7 @@ use axum::response::Response;
 use k8s_openapi::jiff::SignedDuration;
 use url::Url;
 
-use crate::auth_providers::env::{Clock, FileReader};
+use crate::auth_providers::env::{AwsBase, Clock, CloudEndpoints, CloudEnv, CloudIo, FileReader};
 use crate::auth_providers::{BoxFuture, Timestamp};
 
 /// One request the fake received.
@@ -174,4 +174,74 @@ pub(crate) fn test_ca_pem() -> String {
         .unwrap()
         .cert
         .pem()
+}
+
+/// The fixed time of the cloud tests.
+pub(crate) const NOW: &str = "2026-12-12T10:00:00Z";
+/// The pod's AWS credentials in the tests: the keys of the EKS token test of Task 3.
+pub(crate) const ACCESS_KEY_ID: &str = "ASIAIOSFODNN7EXAMPLE";
+pub(crate) const SECRET_ACCESS_KEY: &str = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYzEXAMPLEKEY";
+pub(crate) const SESSION_TOKEN: &str =
+    "IQoJb3JpZ2luX2VjEJr//////////wEaCWV1LXdlc3QtMSJHMEUCIQ+EXAMPLE=";
+pub(crate) const POD_KEYS: [&str; 3] = [ACCESS_KEY_ID, SECRET_ACCESS_KEY, SESSION_TOKEN];
+
+/// A pod environment whose every cloud address is `fake`.
+pub(crate) fn cloud_env(
+    fake: &FakeCloud,
+    variables: &[(&str, &str)],
+    files: Arc<FakeFiles>,
+    clock: Arc<FixedClock>,
+) -> CloudEnv {
+    let io = CloudIo {
+        http: crate::auth_providers::transport::cloud_http_client().unwrap(),
+        files,
+        clock,
+    };
+    let endpoints = CloudEndpoints {
+        aws_sts: AwsBase::Fixed(fake.base.clone()),
+        aws_eks: AwsBase::Fixed(fake.base.clone()),
+        azure_authority: fake.base.clone(),
+        azure_management: fake.base.clone(),
+        gcp_metadata: fake.base.clone(),
+        gcp_container: fake.base.clone(),
+    };
+    CloudEnv::new(
+        variables
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect(),
+        io,
+        endpoints,
+    )
+}
+
+/// A successful STS answer for `action` (`AssumeRoleWithWebIdentity` or `AssumeRole`), as the
+/// STS API reference shows one, with `keys` as access key ID, secret key and session token.
+pub(crate) fn sts_answer(action: &str, keys: [&str; 3], expiration: &str) -> String {
+    let [access_key_id, secret_access_key, session_token] = keys;
+    format!(
+        r#"<{action}Response xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+  <{action}Result>
+    <AssumedRoleUser>
+      <Arn>arn:aws:sts::111122223333:assumed-role/skopos-web/skopos-web</Arn>
+      <AssumedRoleId>AROA3XFRBF535PLBIFPI4:skopos-web</AssumedRoleId>
+    </AssumedRoleUser>
+    <Credentials>
+      <AccessKeyId>{access_key_id}</AccessKeyId>
+      <SecretAccessKey>{secret_access_key}</SecretAccessKey>
+      <SessionToken>{session_token}</SessionToken>
+      <Expiration>{expiration}</Expiration>
+    </Credentials>
+  </{action}Result>
+  <ResponseMetadata>
+    <RequestId>c6104cbe-af31-11e0-8154-cbc7ccf896c7</RequestId>
+  </ResponseMetadata>
+</{action}Response>"#
+    )
+}
+
+pub(crate) fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    list.iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect()
 }

@@ -2,10 +2,11 @@
 //! projected token files, the clock, the HTTP client and the cloud base addresses. They all come
 //! in through one `CloudEnv`; `CloudEnv::from_process` is the only code that reads the process.
 
-use std::collections::BTreeMap;
+use std::any::Any;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use url::Url;
 use zeroize::Zeroizing;
@@ -178,11 +179,15 @@ impl CloudEndpoints {
     }
 }
 
-/// Everything the cloud providers take from the pod.
+type Shared = Arc<dyn Any + Send + Sync>;
+
+/// Everything the cloud providers take from the pod, and the identities made from it, shared
+/// by every cluster that uses them.
 pub struct CloudEnv {
     variables: BTreeMap<String, String>,
     io: CloudIo,
     endpoints: CloudEndpoints,
+    identities: Mutex<HashMap<String, Shared>>,
 }
 
 impl CloudEnv {
@@ -195,7 +200,29 @@ impl CloudEnv {
             variables,
             io,
             endpoints,
+            identities: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The value kept under `key`, or `make`'s, kept for the next caller. A failure is not
+    /// kept. `make` runs under the lock and must not call `shared`.
+    pub(crate) fn shared<T>(&self, key: &str, make: impl FnOnce() -> CoreResult<T>) -> CoreResult<T>
+    where
+        T: Clone + Send + Sync + 'static,
+    {
+        let mut identities = self
+            .identities
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(found) = identities
+            .get(key)
+            .and_then(|shared| (**shared).downcast_ref::<T>())
+        {
+            return Ok(found.clone());
+        }
+        let made = make()?;
+        identities.insert(key.to_owned(), Arc::new(made.clone()));
+        Ok(made)
     }
 
     /// The pod's own: the variables of `CLOUD_VARIABLES`, its files, the system clock, the
