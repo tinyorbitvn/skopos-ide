@@ -14,6 +14,8 @@ use crate::oidc::http::{OidcHttp, OidcHttpError};
 use crate::oidc::provider::ProviderSlot;
 use crate::oidc::refresh::Refresher;
 use crate::options::{ServerOptions, Timings};
+use crate::production::BackgroundTasks;
+use crate::readiness::Readiness;
 use crate::secret::SecretString;
 use crate::sessions::{SessionLimits, Sessions};
 use crate::transport::tabs::TabRegistry;
@@ -39,6 +41,8 @@ pub struct ServerInner {
     pub version: String,
     pub replica: Option<String>,
     pub namespace: Option<String>,
+    pub readiness: Readiness,
+    pub background: BackgroundTasks,
 }
 
 impl Deref for AppState {
@@ -91,12 +95,14 @@ impl AppState {
             version: options.version,
             replica: options.replica,
             namespace: options.namespace,
+            readiness: options.readiness,
+            background: options.background,
         })))
     }
 
-    /// The provider's discovery document has been read.
+    /// The provider's discovery document has been read and every store is in sync.
     pub fn is_ready(&self) -> bool {
-        self.provider.get().is_some()
+        self.provider.get().is_some() && self.readiness.all_ready()
     }
 
     /// `publicUrl` without a trailing slash (it has no path).

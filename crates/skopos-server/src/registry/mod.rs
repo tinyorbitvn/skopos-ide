@@ -4,6 +4,7 @@
 pub mod dev_folder;
 pub mod entry;
 pub mod memory;
+pub mod production;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

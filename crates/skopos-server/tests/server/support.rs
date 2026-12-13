@@ -59,7 +59,12 @@ pub struct Setup {
     pub timings: Timings,
     pub tab_close_hook: Option<TabCloseHook>,
     pub commands: CommandTable,
+    /// Runs last on the server's options.
+    pub adjust: Option<OptionsAdjust>,
 }
+
+/// Runs last on the server's options.
+pub type OptionsAdjust = Box<dyn FnOnce(&mut ServerOptions) + Send>;
 
 impl Setup {
     pub fn new() -> Self {
@@ -81,6 +86,7 @@ impl Setup {
             },
             tab_close_hook: None,
             commands: CommandTable::wave_one(),
+            adjust: None,
         }
     }
 }
@@ -185,6 +191,9 @@ impl TestServer {
         options.version = setup.version;
         options.tab_close_hook = setup.tab_close_hook;
         options.commands = setup.commands;
+        if let Some(adjust) = setup.adjust {
+            adjust(&mut options);
+        }
         let server = server::start(loaded, options)
             .await
             .expect("the server starts");

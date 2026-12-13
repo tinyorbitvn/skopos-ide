@@ -1,14 +1,23 @@
 //! Run-time options that are not in the configuration file.
 
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::audit::{AuditSink, StdoutSink};
 use crate::clock::{Clock, SystemClock};
 use crate::commands::CommandTable;
+use crate::credentials::{BuiltinCredentials, CredentialSource};
+use crate::production::BackgroundTasks;
+use crate::readiness::Readiness;
+use crate::registry::memory::MemoryClusterStore;
+use crate::registry::{ClusterStore, EntryRules};
 use crate::sessions::memory::MemorySessionStore;
 use crate::sessions::SessionStore;
 use crate::transport::tabs::TabCloseHook;
+use crate::users::settings::{MemorySettingsStore, SettingsStore};
+use crate::users::DEFAULT_USERS_ROOT;
 
 /// Intervals and timeouts. The defaults are the contract's; tests shorten them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,10 +60,24 @@ pub struct ServerOptions {
     pub replica: Option<String>,
     /// `POD_NAMESPACE`; wave 2 keeps its records there.
     pub namespace: Option<String>,
-    /// Runs when a tab's socket closes; wave 2 stops what the tab owned there.
+    /// Runs when a tab's socket closes, after the server stopped what the tab owned.
     pub tab_close_hook: Option<TabCloseHook>,
-    /// The commands of `POST /api/call/{command}`; wave 2 registers its own here.
+    /// The commands of `POST /api/call/{command}`.
     pub commands: CommandTable,
+    /// Where the registry's entries come from (`registry::production::cluster_store`).
+    pub cluster_store: Arc<dyn ClusterStore>,
+    /// What an entry may name besides the contract's rules; tests allow loopback `http`.
+    pub entry_rules: EntryRules,
+    /// Makes each entry's connection (`credentials::production::credentials`).
+    pub credentials: Arc<dyn CredentialSource>,
+    /// Keeps each person's settings between cores (`users::production::settings_store`).
+    pub settings_store: Arc<dyn SettingsStore>,
+    /// The folder of every person's files: `<users_root>/<person hash>/`.
+    pub users_root: PathBuf,
+    /// The gates `/readyz` waits for besides the provider.
+    pub readiness: Readiness,
+    /// Tasks the production parts started; aborted when the server shuts down.
+    pub background: BackgroundTasks,
 }
 
 impl ServerOptions {
@@ -69,6 +92,13 @@ impl ServerOptions {
             namespace: None,
             tab_close_hook: None,
             commands: CommandTable::wave_one(),
+            cluster_store: Arc::new(MemoryClusterStore::new(BTreeMap::new())),
+            entry_rules: EntryRules::STRICT,
+            credentials: Arc::new(BuiltinCredentials::new(None)),
+            settings_store: Arc::new(MemorySettingsStore::new()),
+            users_root: PathBuf::from(DEFAULT_USERS_ROOT),
+            readiness: Readiness::new(),
+            background: BackgroundTasks::new(),
         }
     }
 }

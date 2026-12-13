@@ -104,6 +104,7 @@ impl RunningServer {
         for task in self.background.drain(..) {
             task.abort();
         }
+        self.state.background.abort_all();
     }
 }
 

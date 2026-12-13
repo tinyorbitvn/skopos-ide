@@ -2,6 +2,7 @@
 //! `sessionsPerUser`, every ending cause, and the broadcast that tells the WebSocket side.
 
 pub mod memory;
+pub mod production;
 pub mod store;
 #[cfg(test)]
 mod tests;
