@@ -30,6 +30,7 @@ use serde::Serialize;
 use serde_json::Value;
 use skopos_core::error::IpcError;
 
+use crate::audit::{AuditFields, AuditMark, AuditTarget, CallAudit};
 use crate::sessions::SessionRecord;
 use crate::state::AppState;
 use crate::transport::frames::{self, Outbound};
@@ -62,6 +63,8 @@ pub struct CommandSpec {
     pub stream: bool,
     /// Counts as activity (moves `idleEndsAt`).
     pub activity: bool,
+    /// The command's audit lines (spec 5.16); `None` for a command that changes nothing.
+    pub audit: Option<AuditMark>,
 }
 
 impl CommandSpec {
@@ -74,6 +77,7 @@ impl CommandSpec {
             handler: Arc::new(move |context, args| handler(context, args).boxed()),
             stream: false,
             activity: true,
+            audit: None,
         }
     }
 
@@ -84,6 +88,22 @@ impl CommandSpec {
 
     pub fn without_activity(mut self) -> Self {
         self.activity = false;
+        self
+    }
+
+    /// The command changes something: the call path writes one `command` line after the
+    /// handler returns, with `fields(args)` and the result (`ok` or a code).
+    pub fn audited(mut self, fields: AuditFields) -> Self {
+        self.audit = Some(AuditMark::Command(fields));
+        self
+    }
+
+    /// The command starts a session stream (exec, attach, node shell): `OpenStream::confirm`
+    /// writes `stream_start` with `fields(args)`, and `stream_end` follows when the stream
+    /// ends for any reason. Marks the command `.streaming()` too.
+    pub fn audited_stream(mut self, fields: AuditFields) -> Self {
+        self.stream = true;
+        self.audit = Some(AuditMark::SessionStream(fields));
         self
     }
 }
@@ -153,6 +173,10 @@ pub struct CallContext {
     pub window_label: String,
     /// The command takes a channel (`CommandSpec::stream`); only then may it open a stream.
     pub streaming: bool,
+    /// Writes this call's audit lines (`crate::audit`).
+    pub(crate) audit: CallAudit,
+    /// The declared fields of a session stream (`CommandSpec::audited_stream`).
+    pub(crate) session_stream: Option<AuditTarget>,
 }
 
 impl CallContext {
@@ -163,6 +187,21 @@ impl CallContext {
             .users
             .ensure_core(&self.session, &self.window_label)
             .await
+    }
+
+    /// Writes one more `command` line now, for one object this call changed (one document of
+    /// `resource_apply`): the call's person, session, client and command, `target`, and
+    /// `result` (`ok`, `Failed` or another code; a text that is not a code is written as
+    /// `InvalidResult`, so a message never reaches the line). The call's own line still follows
+    /// when the handler returns.
+    pub fn audit_change(&self, target: AuditTarget, result: &str) {
+        self.audit.command(target, result);
+    }
+
+    /// The result the call's own `command` line carries when the handler returns `Ok`, in
+    /// place of `ok`: `cluster_connect` sets `Failed` when the state it returns is `Failed`.
+    pub fn audit_result(&self, result: &str) {
+        self.audit.set_ok_result(result);
     }
 }
 

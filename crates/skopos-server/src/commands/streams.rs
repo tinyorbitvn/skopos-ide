@@ -1,11 +1,15 @@
 //! Channels (decision 11 of the F0 brief): the only way a handler gets one. A stream is
 //! counted under `limits.subscriptionsPerUser` while it lives and is confirmed against the
-//! tab's socket once core registered it.
+//! tab's socket once core registered it. A session stream (`CommandSpec::audited_stream`)
+//! writes `stream_start` when confirmed and `stream_end` when it ends.
+
+use std::sync::OnceLock;
 
 use serde_json::Value;
 use skopos_core::error::{ErrorCode, IpcError};
 
 use super::{CallContext, ChannelSender, CommandFailure};
+use crate::audit::StreamAudit;
 use crate::users::person::{PersonHandle, StreamPermit};
 use crate::wire;
 
@@ -24,10 +28,13 @@ pub fn channel_arg(args: &Value, key: &str) -> Result<u32, CommandFailure> {
 }
 
 /// A channel to the calling tab, holding one stream's room under `subscriptionsPerUser`. Keep
-/// it for as long as the stream sends; dropping it frees the room.
+/// it for as long as the stream sends; dropping it frees the room and, for a confirmed session
+/// stream, writes its `stream_end` line.
 pub struct OpenStream {
     channel: ChannelSender,
     _permit: StreamPermit,
+    /// Set by `confirm` for a session stream.
+    session: OnceLock<StreamAudit>,
 }
 
 impl OpenStream {
@@ -45,7 +52,8 @@ impl OpenStream {
     }
 
     /// Call once core registered the stream: when the tab's socket closed or was replaced
-    /// meanwhile, runs `stop` and answers 409 `Tab not connected`.
+    /// meanwhile, runs `stop` and answers 409 `Tab not connected`. A confirmed session stream
+    /// writes its `stream_start` line here.
     pub fn confirm(
         &self,
         context: &CallContext,
@@ -56,6 +64,11 @@ impl OpenStream {
             .tabs
             .is_open(&context.window_label, &self.channel.tab)
         {
+            if let Some(target) = &context.session_stream {
+                let _ = self
+                    .session
+                    .get_or_init(|| context.audit.stream_start(target.clone()));
+            }
             return Ok(());
         }
         stop();
@@ -88,6 +101,7 @@ impl CallContext {
         Ok(OpenStream {
             channel: ChannelSender { id, tab },
             _permit: permit,
+            session: OnceLock::new(),
         })
     }
 }

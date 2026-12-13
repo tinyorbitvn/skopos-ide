@@ -1,5 +1,6 @@
 //! Integration tests of the server. One binary, so every shared helper is used.
 
+mod audit_lines;
 mod call;
 mod clusters;
 mod commands;

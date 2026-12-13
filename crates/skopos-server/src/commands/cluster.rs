@@ -6,8 +6,11 @@ use serde::Deserialize;
 use serde_json::Value;
 use skopos_core::kubeconfig::ClusterId;
 
+use skopos_core::cluster::ConnectionState;
+
 use super::args::{answer, parse_args};
 use super::{CallContext, CommandResult, CommandSpec, CommandTable};
+use crate::audit::{AuditTarget, RESULT_FAILED};
 
 /// Commands of this file that the desktop does not have.
 pub const WEB_ONLY: &[&str] = &[];
@@ -23,8 +26,24 @@ pub const LEFT_OUT: &[&str] = &[
 
 /// Adds this file's commands to `table`.
 pub fn register(table: &mut CommandTable) {
-    table.register("cluster_connect", CommandSpec::new(cluster_connect));
-    table.register("cluster_disconnect", CommandSpec::new(cluster_disconnect));
+    table.register(
+        "cluster_connect",
+        CommandSpec::new(cluster_connect).audited(connect_audit),
+    );
+    table.register(
+        "cluster_disconnect",
+        CommandSpec::new(cluster_disconnect).audited(disconnect_audit),
+    );
+}
+
+/// The audit line of `cluster_connect`: the verb and the cluster `id`.
+fn connect_audit(args: &Value) -> AuditTarget {
+    AuditTarget::verb("connect").cluster_at(args, "/id")
+}
+
+/// The audit line of `cluster_disconnect`: the verb and the cluster `id`.
+fn disconnect_audit(args: &Value) -> AuditTarget {
+    AuditTarget::verb("disconnect").cluster_at(args, "/id")
 }
 
 #[derive(Deserialize)]
@@ -33,12 +52,18 @@ struct IdArgs {
     id: ClusterId,
 }
 
-/// Connects one of the caller's clusters, within `limits.clustersPerUser`.
+/// Connects one of the caller's clusters, within `limits.clustersPerUser`. A connection the API
+/// server refuses answers `Ok` with a `Failed` state, as on the desktop; its audit line says
+/// `Failed`.
 async fn cluster_connect(context: CallContext, args: Value) -> CommandResult {
     let IdArgs { id } = parse_args(&args)?;
     let person = context.person().await?;
     let _permit = person.connect_permit(&id)?;
-    answer(person.core().cluster_connect(&id).await)
+    let state = person.core().cluster_connect(&id).await;
+    if matches!(state, Ok(ConnectionState::Failed { .. })) {
+        context.audit_result(RESULT_FAILED);
+    }
+    answer(state)
 }
 
 async fn cluster_disconnect(context: CallContext, args: Value) -> CommandResult {
