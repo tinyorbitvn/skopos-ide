@@ -80,11 +80,13 @@ pub async fn call(State(state): State<AppState>, request: Request) -> Response {
         session: record,
         tab,
         window_label: label,
+        streaming: spec.stream,
     };
     match (spec.handler)(context, args).await {
         Ok(value) => wire::ok(value),
         Err(CommandFailure::Error(error)) => wire::command_error(&error),
         Err(CommandFailure::Forbidden(message)) => wire::forbidden(&message),
         Err(CommandFailure::Limit(limit)) => wire::limit_reached(&limit),
+        Err(CommandFailure::TabNotConnected) => wire::tab_not_connected(),
     }
 }

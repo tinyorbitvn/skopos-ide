@@ -58,6 +58,7 @@ pub async fn ws_handler(
         .tabs
         .connect(window_label(&record.hash, &tab), record.hash.clone())
         .await;
+    state.users.note_session(&record, Some(lease.label()));
     let heartbeat = state.timings.heartbeat;
     let clock = Arc::clone(&state.clock);
     upgrade.on_upgrade(move |socket| run_socket(socket, lease, heartbeat, clock))

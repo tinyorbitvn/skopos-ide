@@ -17,6 +17,7 @@ pub mod resources;
 pub mod session;
 pub mod sessions;
 pub mod settings;
+pub mod streams;
 pub mod topology;
 
 use std::collections::HashMap;
@@ -34,7 +35,6 @@ use crate::state::AppState;
 use crate::transport::frames::{self, Outbound};
 use crate::transport::tabs::TabSender;
 use crate::users::person::PersonHandle;
-use crate::wire;
 
 /// How a command failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +45,8 @@ pub enum CommandFailure {
     Forbidden(String),
     /// A limit was reached: 429 `Limit reached: <limit>`.
     Limit(String),
+    /// The tab's socket went away while a stream registered: 409 `Tab not connected`.
+    TabNotConnected,
 }
 
 pub type CommandResult = Result<Value, CommandFailure>;
@@ -149,6 +151,8 @@ pub struct CallContext {
     pub tab: String,
     /// `w-<session hash>-<tab id>`, the window label core uses for this tab.
     pub window_label: String,
+    /// The command takes a channel (`CommandSpec::stream`); only then may it open a stream.
+    pub streaming: bool,
 }
 
 impl CallContext {
@@ -159,14 +163,6 @@ impl CallContext {
             .users
             .ensure_core(&self.session, &self.window_label)
             .await
-    }
-
-    /// The channel the argument `key` names (`{"__channel": n}`), as a sender to this tab's
-    /// socket. `None` when the argument is not a channel or the tab is not connected.
-    pub fn channel(&self, args: &Value, key: &str) -> Option<ChannelSender> {
-        let id = wire::channel_id(args.get(key)?)?;
-        let tab = self.state.tabs.sender(&self.window_label)?;
-        Some(ChannelSender { id, tab })
     }
 }
 

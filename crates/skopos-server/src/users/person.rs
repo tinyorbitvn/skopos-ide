@@ -34,6 +34,8 @@ struct PersonState {
     idle_since: Option<DateTime<Utc>>,
     /// Clusters a `cluster_connect` is connecting now.
     connecting: BTreeSet<String>,
+    /// Streams the person holds now (`StreamPermit`s alive).
+    streams: usize,
 }
 
 pub struct Person {
@@ -62,6 +64,7 @@ impl Person {
                 retired: false,
                 idle_since: None,
                 connecting: BTreeSet::new(),
+                streams: 0,
             }),
             sessions: watch::Sender::new(Vec::new()),
             lifecycle: tokio::sync::Mutex::new(()),
@@ -108,6 +111,11 @@ impl Person {
 
     pub fn is_retired(&self) -> bool {
         lock(&self.state).retired
+    }
+
+    /// How many streams the person holds now.
+    pub fn stream_count(&self) -> usize {
+        lock(&self.state).streams
     }
 
     /// Records `session` and, when given, the tab `label` it used.
@@ -234,6 +242,21 @@ impl PersonHandle {
             id: Some(id.clone()),
         })
     }
+
+    /// One stream's room under `limits.subscriptionsPerUser`: refused with
+    /// `CommandFailure::Limit("<n> subscriptions")` when every room is taken.
+    pub fn stream_permit(&self) -> Result<StreamPermit, CommandFailure> {
+        let limit = usize::try_from(self.limits.subscriptions_per_user).unwrap_or(usize::MAX);
+        let mut state = lock(&self.person.state);
+        if state.streams >= limit {
+            return Err(CommandFailure::Limit(format!("{limit} subscriptions")));
+        }
+        state.streams += 1;
+        drop(state);
+        Ok(StreamPermit {
+            person: Arc::clone(&self.person),
+        })
+    }
 }
 
 /// Holds one cluster's room under `clustersPerUser` while it connects.
@@ -247,5 +270,17 @@ impl Drop for ConnectPermit {
         if let Some(id) = self.id.take() {
             self.person.end_connecting(&id);
         }
+    }
+}
+
+/// Holds one stream's room under `subscriptionsPerUser` until dropped.
+pub struct StreamPermit {
+    person: Arc<Person>,
+}
+
+impl Drop for StreamPermit {
+    fn drop(&mut self) {
+        let mut state = lock(&self.person.state);
+        state.streams = state.streams.saturating_sub(1);
     }
 }

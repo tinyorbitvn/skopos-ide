@@ -148,6 +148,11 @@ impl Users {
         self.person(hash)?.running_core()
     }
 
+    /// How many streams the person holds now; 0 for a person the server does not know.
+    pub fn stream_count(&self, hash: &PersonHash) -> usize {
+        self.person(hash).map_or(0, |person| person.stream_count())
+    }
+
     /// The person of `record`, known from now on with that session and, when given, the tab
     /// `label`. Starts no core.
     pub fn note_session(&self, record: &SessionRecord, label: Option<&str>) -> Arc<Person> {

@@ -42,13 +42,12 @@ async fn echo(_context: CallContext, args: Value) -> CommandResult {
 }
 
 async fn stream(context: CallContext, args: Value) -> CommandResult {
-    let Some(channel) = context.channel(&args, "onEvent") else {
-        return Err(CommandFailure::Error(IpcError::new(
-            ErrorCode::InvalidInput,
-            "onEvent is not a channel",
-        )));
-    };
-    if !channel.send(&json!({ "kind": "added", "row": "{}" })) {
+    let person = context.person().await?;
+    let stream = context.open_stream(&person, &args, "onEvent")?;
+    if !stream
+        .channel()
+        .send(&json!({ "kind": "added", "row": "{}" }))
+    {
         return Err(CommandFailure::Error(IpcError::new(
             ErrorCode::Internal,
             "the frame was not queued",

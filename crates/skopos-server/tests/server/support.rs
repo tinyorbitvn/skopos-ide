@@ -64,6 +64,7 @@ pub struct Setup {
     /// The registry's entries, by name.
     pub clusters: Vec<(String, EntryFiles)>,
     pub clusters_per_user: u32,
+    pub subscriptions_per_user: u32,
     pub username_prefix: String,
     pub groups_prefix: String,
     /// Lines appended to the configuration file, such as a `features:` block.
@@ -91,6 +92,7 @@ impl Setup {
             sessions_per_user: 10,
             clusters: Vec::new(),
             clusters_per_user: 10,
+            subscriptions_per_user: 200,
             username_prefix: "oidc:".to_string(),
             groups_prefix: "oidc:".to_string(),
             extra_config: Vec::new(),
@@ -198,6 +200,7 @@ impl TestServer {
             "limits:".to_string(),
             format!("  sessionsPerUser: {}", setup.sessions_per_user),
             format!("  clustersPerUser: {}", setup.clusters_per_user),
+            format!("  subscriptionsPerUser: {}", setup.subscriptions_per_user),
         ];
         let config_path = dir.path().join("config.yaml");
         let mut text = lines.join("\n") + "\n";
@@ -312,6 +315,14 @@ impl TestServer {
             .state()
             .users
             .running_core(&self.person_hash(user))
+    }
+
+    /// How many streams `user`'s person holds now.
+    pub fn stream_count(&self, user: &str) -> usize {
+        self.server
+            .state()
+            .users
+            .stream_count(&self.person_hash(user))
     }
 }
 
