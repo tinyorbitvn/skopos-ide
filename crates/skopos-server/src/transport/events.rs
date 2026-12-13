@@ -204,6 +204,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use serde_json::json;
     use skopos_core::auth_providers::StaticToken;
     use skopos_core::catalog::source::{ClusterSource, SourceCluster, SourceList};
     use skopos_core::cluster::ConnectionState;
@@ -246,46 +247,46 @@ mod tests {
         assert!(EVENT_ROUTES.iter().any(|route| route.tag == ONE_WINDOW_TAG));
     }
 
+    /// The frame of an event for every tab, parsed: the order of a payload's keys depends on
+    /// which crates are built together.
+    fn to_every_tab(event: CoreEvent) -> Value {
+        match route_event(&event) {
+            Some(Delivery::AllTabs(frame)) => serde_json::from_str(&frame).expect("JSON"),
+            other => panic!("expected a frame for every tab, got {other:?}"),
+        }
+    }
+
     #[test]
     fn events_become_the_desktops_frames() {
         assert_eq!(
-            route_event(&CoreEvent::CatalogChanged),
-            Some(Delivery::AllTabs(CATALOG_FRAME.to_string()))
+            to_every_tab(CoreEvent::CatalogChanged),
+            json!({"e": "catalog://changed", "d": null})
         );
         assert_eq!(
-            route_event(&CoreEvent::ClusterState {
+            to_every_tab(CoreEvent::ClusterState {
                 id: "alpha".to_string(),
                 state: ConnectionState::Disconnected,
             }),
-            Some(Delivery::AllTabs(
-                r#"{"e":"cluster://state","d":{"id":"alpha","state":{"status":"disconnected"}}}"#
-                    .to_string()
-            ))
+            json!({"e": "cluster://state", "d": {"id": "alpha", "state": {"status": "disconnected"}}})
         );
         assert_eq!(
-            route_event(&CoreEvent::ClusterSignIn {
+            to_every_tab(CoreEvent::ClusterSignIn {
                 id: "alpha".to_string(),
                 prompt: None,
             }),
-            Some(Delivery::AllTabs(
-                r#"{"e":"cluster://sign-in","d":{"id":"alpha","prompt":null}}"#.to_string()
-            ))
+            json!({"e": "cluster://sign-in", "d": {"id": "alpha", "prompt": null}})
         );
         assert_eq!(
-            route_event(&CoreEvent::KubeconfigWarnings {
+            to_every_tab(CoreEvent::KubeconfigWarnings {
                 warnings: Vec::new()
             }),
-            Some(Delivery::AllTabs(
-                r#"{"e":"kubeconfig://warnings","d":[]}"#.to_string()
-            ))
+            json!({"e": "kubeconfig://warnings", "d": []})
         );
         assert_eq!(
-            route_event(&CoreEvent::PortForwardsChanged {
+            to_every_tab(CoreEvent::PortForwardsChanged {
                 forwards: Vec::new()
             }),
-            Some(Delivery::AllTabs(
-                r#"{"e":"portforward://changed","d":[]}"#.to_string()
-            ))
+            json!({"e": "portforward://changed", "d": []})
         );
         let mut layout = start_layout();
         layout.label = "w-abc-tab-0001".to_string();
