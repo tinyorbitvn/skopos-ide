@@ -1,0 +1,118 @@
+//! Test doubles for the cloud providers: an HTTP server that records each request and plays
+//! scripted answers, as the tests of `cloud/aws/portal.rs` and `cluster/connect.rs` do.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::extract::Request;
+use axum::response::Response;
+use url::Url;
+
+/// One request the fake received.
+#[derive(Clone, Debug)]
+pub(crate) struct Seen {
+    pub method: String,
+    pub path: String,
+    pub query: Option<String>,
+    pub headers: http::HeaderMap,
+    pub body: Vec<u8>,
+}
+
+impl Seen {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).and_then(|value| value.to_str().ok())
+    }
+
+    /// The body read as a form.
+    pub fn form(&self) -> Vec<(String, String)> {
+        url::form_urlencoded::parse(&self.body)
+            .into_owned()
+            .collect()
+    }
+}
+
+struct Scripted {
+    status: u16,
+    content_type: &'static str,
+    body: Vec<u8>,
+    delay: Duration,
+}
+
+/// A cloud on `127.0.0.1` that answers requests in order with the scripted answers, and a 500
+/// once they run out.
+pub(crate) struct FakeCloud {
+    /// `http://127.0.0.1:<port>/`.
+    pub base: Url,
+    seen: Arc<Mutex<Vec<Seen>>>,
+    answers: Arc<Mutex<VecDeque<Scripted>>>,
+}
+
+impl FakeCloud {
+    pub async fn start() -> FakeCloud {
+        let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
+        let answers: Arc<Mutex<VecDeque<Scripted>>> = Arc::default();
+        let (recorded, scripted) = (seen.clone(), answers.clone());
+        let router = axum::Router::new().fallback(move |request: Request| {
+            let (recorded, scripted) = (recorded.clone(), scripted.clone());
+            async move {
+                let (parts, body) = request.into_parts();
+                let body = axum::body::to_bytes(body, usize::MAX)
+                    .await
+                    .unwrap_or_default();
+                recorded.lock().unwrap().push(Seen {
+                    method: parts.method.to_string(),
+                    path: parts.uri.path().to_owned(),
+                    query: parts.uri.query().map(str::to_owned),
+                    headers: parts.headers.clone(),
+                    body: body.to_vec(),
+                });
+                let next = scripted.lock().unwrap().pop_front();
+                let Some(next) = next else {
+                    return Response::builder()
+                        .status(500)
+                        .body(Body::from("no scripted answer"))
+                        .unwrap();
+                };
+                tokio::time::sleep(next.delay).await;
+                Response::builder()
+                    .status(next.status)
+                    .header("content-type", next.content_type)
+                    .body(Body::from(next.body))
+                    .unwrap()
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        FakeCloud {
+            base: Url::parse(&format!("http://{address}/")).unwrap(),
+            seen,
+            answers,
+        }
+    }
+
+    pub fn answer(&self, status: u16, content_type: &'static str, body: impl Into<Vec<u8>>) {
+        self.answer_after(Duration::ZERO, status, content_type, body);
+    }
+
+    pub fn answer_after(
+        &self,
+        delay: Duration,
+        status: u16,
+        content_type: &'static str,
+        body: impl Into<Vec<u8>>,
+    ) {
+        self.answers.lock().unwrap().push_back(Scripted {
+            status,
+            content_type,
+            body: body.into(),
+            delay,
+        });
+    }
+
+    pub fn seen(&self) -> Vec<Seen> {
+        self.seen.lock().unwrap().clone()
+    }
+}

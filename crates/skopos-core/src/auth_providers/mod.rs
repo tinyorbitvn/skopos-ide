@@ -3,7 +3,10 @@
 //! implement `TokenProvider`; `TokenLayer` puts the token on every request of the client.
 
 pub mod aws;
+#[cfg(test)]
+pub(crate) mod fake;
 pub mod sigv4;
+pub mod transport;
 
 use std::future::Future;
 use std::pin::Pin;
