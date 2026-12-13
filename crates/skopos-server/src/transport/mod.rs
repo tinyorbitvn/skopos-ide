@@ -1,5 +1,6 @@
 //! The WebSocket transport (contracts 2.5, spec 5.4).
 
+pub mod events;
 pub mod frames;
 pub mod tabs;
 pub mod ws;

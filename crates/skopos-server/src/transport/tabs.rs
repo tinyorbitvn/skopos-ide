@@ -168,6 +168,16 @@ pub struct TabRegistry {
 pub struct TabSender {
     outbound: mpsc::Sender<Outbound>,
     close: Arc<watch::Sender<Option<u16>>>,
+    /// The socket this sender writes to; a newer socket of the same label has another.
+    generation: u64,
+}
+
+fn sender_of(entry: &TabEntry) -> TabSender {
+    TabSender {
+        outbound: entry.outbound.clone(),
+        close: Arc::clone(&entry.close),
+        generation: entry.generation,
+    }
 }
 
 impl TabSender {
@@ -330,10 +340,26 @@ impl TabRegistry {
         lock(&self.shared.entries)
             .get(label)
             .filter(|entry| entry.is_live())
-            .map(|entry| TabSender {
-                outbound: entry.outbound.clone(),
-                close: Arc::clone(&entry.close),
-            })
+            .map(sender_of)
+    }
+
+    /// Whether `sender` still writes to the label's open socket: the tab is connected and has
+    /// not opened a newer socket since the sender was taken.
+    pub fn is_open(&self, label: &str, sender: &TabSender) -> bool {
+        lock(&self.shared.entries)
+            .get(label)
+            .is_some_and(|entry| entry.is_live() && entry.generation == sender.generation)
+    }
+
+    /// The connected tabs of `sessions`, by label, in label order.
+    pub fn senders_of(&self, sessions: &[SessionHash]) -> Vec<(String, TabSender)> {
+        let mut senders: Vec<(String, TabSender)> = lock(&self.shared.entries)
+            .iter()
+            .filter(|(_, entry)| entry.is_live() && sessions.contains(&entry.session))
+            .map(|(label, entry)| (label.clone(), sender_of(entry)))
+            .collect();
+        senders.sort_by(|left, right| left.0.cmp(&right.0));
+        senders
     }
 
     /// Asks every socket of `session` to close with `code`; returns how many.
@@ -649,5 +675,47 @@ mod tests {
         assert_eq!(registry.close_session(&test_hash(), CLOSE_SESSION_ENDED), 1);
         assert_eq!(*close.borrow(), Some(CLOSE_SESSION_ENDED));
         assert_eq!(registry.connected_sessions(), vec![test_hash()]);
+    }
+
+    fn other_hash() -> SessionHash {
+        SessionId::parse(&"b".repeat(43))
+            .expect("id")
+            .session_hash()
+    }
+
+    #[tokio::test]
+    async fn senders_of_lists_the_live_tabs_of_the_sessions() {
+        let registry = TabRegistry::new(None, Duration::from_secs(1));
+        let _first = registry.connect("w-a-one".to_string(), test_hash()).await;
+        let second = registry.connect("w-a-two".to_string(), test_hash()).await;
+        let _stranger = registry.connect("w-b-one".to_string(), other_hash()).await;
+        let labels = |registry: &TabRegistry| -> Vec<String> {
+            registry
+                .senders_of(&[test_hash()])
+                .into_iter()
+                .map(|(label, _)| label)
+                .collect()
+        };
+        assert_eq!(labels(&registry), ["w-a-one", "w-a-two"]);
+        second.mark_closing();
+        assert_eq!(labels(&registry), ["w-a-one"]);
+        assert!(registry.senders_of(&[]).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_sender_of_an_older_socket_is_not_open() {
+        let registry = TabRegistry::new(None, Duration::from_secs(1));
+        let first = registry.connect("w-a-tab".to_string(), test_hash()).await;
+        let sender = registry.sender("w-a-tab").expect("connected");
+        assert!(registry.is_open("w-a-tab", &sender));
+        drop(first);
+        let _second = registry.connect("w-a-tab".to_string(), test_hash()).await;
+        assert!(registry.is_connected("w-a-tab"));
+        assert!(
+            !registry.is_open("w-a-tab", &sender),
+            "the sender writes to the old socket"
+        );
+        let current = registry.sender("w-a-tab").expect("connected");
+        assert!(registry.is_open("w-a-tab", &current));
     }
 }
