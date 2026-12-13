@@ -231,12 +231,21 @@ impl Users {
 
     /// A session was created or refreshed: its groups are the person's now (decision 2), and
     /// the person's clusters follow.
-    pub async fn session_changed(&self, changed: &SessionChanged) {
+    ///
+    /// Changes and ends come on two channels, so a change can arrive after its session's end.
+    /// The session is noted first and the store asked after: an end is announced only once
+    /// the record is gone, so a session the store still holds will have its end handled
+    /// later, and one it no longer holds ends here again.
+    pub async fn session_changed(&self, changed: &SessionChanged, sessions: &Sessions) {
         let hash = PersonHash::of(&changed.issuer, &changed.user_name);
         let Some(person) = self.person(&hash) else {
             return;
         };
         person.note(&changed.hash, None);
+        if let Ok(None) = sessions.get(&changed.hash).await {
+            self.session_ended(&changed.hash).await;
+            return;
+        }
         if person.set_groups(changed.groups.clone()) {
             self.refresh_person(&person).await;
         }

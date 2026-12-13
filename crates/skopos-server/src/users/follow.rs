@@ -20,7 +20,7 @@ pub fn spawn(users: Arc<Users>, sessions: Arc<Sessions>) -> Vec<JoinHandle<()>> 
         tokio::spawn(async move {
             loop {
                 match changes.recv().await {
-                    Ok(changed) => users.session_changed(&changed).await,
+                    Ok(changed) => users.session_changed(&changed, &sessions).await,
                     Err(RecvError::Lagged(missed)) => {
                         tracing::warn!("missed {missed} session changes");
                         users.resync_groups(&sessions).await;

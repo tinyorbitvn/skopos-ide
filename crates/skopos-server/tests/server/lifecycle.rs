@@ -1,7 +1,7 @@
 use chrono::TimeDelta;
 use serde_json::json;
 use skopos_server::maintenance::run_maintenance_once;
-use skopos_server::sessions::EndCause;
+use skopos_server::sessions::{EndCause, SessionChanged};
 use skopos_server::transport::tabs::window_label;
 use skopos_server::users::settings::SettingsFiles;
 
@@ -201,6 +201,48 @@ async fn a_session_that_ends_leaves_the_persons_other_sessions_running() {
         server.running_core("alice").is_some(),
         "the other session keeps the core"
     );
+}
+
+#[tokio::test]
+async fn a_change_that_arrives_after_its_sessions_end_does_not_bring_it_back() {
+    let server = TestServer::start(Setup::new()).await;
+    let (first, record) = server.create_session("alice", &["team-a"]).await;
+    let (second, last) = server.create_session("alice", &["team-a"]).await;
+    for cookie in [&first, &second] {
+        assert_eq!(
+            server.call(cookie, TAB, "catalog_list", "").await.status,
+            200
+        );
+    }
+    let person = server.person("alice").expect("a person");
+    assert_eq!(person.sessions().len(), 2);
+    let state = server.server.state().clone();
+    assert!(state
+        .sessions
+        .end(&record.hash, EndCause::BackchannelLogout, None)
+        .await
+        .expect("the store answers"));
+    wait_until(|| !person.sessions().contains(&record.hash)).await;
+    assert!(!person.is_retired(), "the second session keeps the person");
+    let late = SessionChanged {
+        hash: record.hash.clone(),
+        issuer: record.issuer.clone(),
+        user_name: record.user_name.clone(),
+        groups: record.groups.clone(),
+    };
+    state.users.session_changed(&late, &state.sessions).await;
+    assert!(
+        !person.sessions().contains(&record.hash),
+        "an ended session stays ended"
+    );
+    assert!(state
+        .sessions
+        .end(&last.hash, EndCause::SignOut, None)
+        .await
+        .expect("the store answers"));
+    wait_until(|| person.is_retired()).await;
+    assert!(server.running_core("alice").is_none());
+    assert!(server.person("alice").is_none(), "the person is forgotten");
 }
 
 #[tokio::test]
