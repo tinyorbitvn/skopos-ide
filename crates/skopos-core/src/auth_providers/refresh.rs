@@ -9,7 +9,7 @@ use k8s_openapi::jiff::SignedDuration;
 
 use crate::auth_providers::env::Clock;
 use crate::auth_providers::{Timestamp, Token};
-use crate::error::CoreResult;
+use crate::error::{CoreResult, IpcError};
 use crate::secrets::Secret;
 
 /// A cached value that knows until when it may be handed out.
@@ -20,7 +20,15 @@ pub trait Renewable: Clone + Send {
 /// One cached value and the turn to make a new one.
 pub struct Refreshing<T> {
     value: Mutex<Option<T>>,
+    attempt: Mutex<Attempt>,
     turn: tokio::sync::Mutex<()>,
+}
+
+/// The refreshes that have run and how the last one ended, so callers that waited for a
+/// failed refresh take its error instead of making their own request.
+struct Attempt {
+    ran: u64,
+    error: Option<IpcError>,
 }
 
 impl<T: Renewable> Default for Refreshing<T> {
@@ -33,17 +41,23 @@ impl<T: Renewable> Refreshing<T> {
     pub fn new() -> Refreshing<T> {
         Refreshing {
             value: Mutex::new(None),
+            attempt: Mutex::new(Attempt {
+                ran: 0,
+                error: None,
+            }),
             turn: tokio::sync::Mutex::new(()),
         }
     }
 
     /// The cached value while it is usable; otherwise `make`'s, made by one caller at a time.
-    /// Callers that waited for the turn take the value the caller before them made. A failure
-    /// goes to its caller only, and the next caller tries again.
+    /// Callers that waited for the turn take the result of the refresh they waited for: its
+    /// value, or its failure. A failure is not kept, so a caller that arrives after it tries
+    /// again.
     pub async fn get<F>(&self, clock: &dyn Clock, make: F) -> CoreResult<T>
     where
         F: Future<Output = CoreResult<T>>,
     {
+        let arrived = self.attempts();
         if let Some(value) = self.usable(clock.now()) {
             return Ok(value);
         }
@@ -51,7 +65,12 @@ impl<T: Renewable> Refreshing<T> {
         if let Some(value) = self.usable(clock.now()) {
             return Ok(value);
         }
-        let value = make.await?;
+        if let Some(error) = self.failed_after(arrived) {
+            return Err(error);
+        }
+        let result = make.await;
+        self.record(&result);
+        let value = result?;
         *self.value.lock().unwrap_or_else(PoisonError::into_inner) = Some(value.clone());
         Ok(value)
     }
@@ -59,6 +78,31 @@ impl<T: Renewable> Refreshing<T> {
     /// Drops the cached value, so the next `get` makes a new one.
     pub fn forget(&self) {
         *self.value.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// How many refreshes had run when called.
+    fn attempts(&self) -> u64 {
+        self.attempt
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .ran
+    }
+
+    /// The failure of the last refresh when one ran after `arrived`: the caller waited for it.
+    fn failed_after(&self, arrived: u64) -> Option<IpcError> {
+        let attempt = self.attempt.lock().unwrap_or_else(PoisonError::into_inner);
+        if attempt.ran > arrived {
+            attempt.error.clone()
+        } else {
+            None
+        }
+    }
+
+    /// Notes that a refresh ran and how it ended.
+    fn record(&self, result: &CoreResult<T>) {
+        let mut attempt = self.attempt.lock().unwrap_or_else(PoisonError::into_inner);
+        attempt.ran += 1;
+        attempt.error = result.as_ref().err().cloned();
     }
 
     fn usable(&self, now: Timestamp) -> Option<T> {
@@ -156,6 +200,46 @@ mod tests {
         assert_eq!(first.unwrap().n, 1);
         assert_eq!(second.unwrap().n, 1);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_refresh_goes_to_the_callers_that_waited_for_it() {
+        let clock = FixedClock::at("2026-12-12T10:00:00Z");
+        let cache = Refreshing::<Value>::new();
+        let calls = AtomicUsize::new(0);
+        let counter = &calls;
+        let make = move || async move {
+            counter.fetch_add(1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            Err::<Value, IpcError>(IpcError::new(
+                ErrorCode::Unreachable,
+                "STS AssumeRole answered HTTP 503.",
+            ))
+        };
+
+        let (first, second) = tokio::join!(cache.get(&*clock, make()), cache.get(&*clock, make()));
+
+        assert_eq!(
+            first.unwrap_err().message,
+            "STS AssumeRole answered HTTP 503."
+        );
+        assert_eq!(
+            second.unwrap_err().message,
+            "STS AssumeRole answered HTTP 503."
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // A caller that arrives after the failure makes its own request.
+        let value = cache
+            .get(&*clock, async {
+                Ok::<Value, IpcError>(Value {
+                    n: 2,
+                    until: at("2026-12-12T11:00:00Z"),
+                })
+            })
+            .await
+            .unwrap();
+        assert_eq!(value.n, 2);
     }
 
     #[tokio::test]
