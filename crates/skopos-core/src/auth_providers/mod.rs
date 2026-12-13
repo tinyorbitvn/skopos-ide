@@ -2,6 +2,8 @@
 //! kubeconfig (web spec §5.2 item 3, §5.9). The web server's AWS, Azure and GCP providers
 //! implement `TokenProvider`; `TokenLayer` puts the token on every request of the client.
 
+pub mod sigv4;
+
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
