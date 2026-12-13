@@ -37,12 +37,14 @@ fn spawn_maintenance(state: AppState) -> JoinHandle<()> {
 }
 
 /// One maintenance tick (spec 5.5): sessions past a limit end, sockets of sessions that are gone
-/// close, due refreshes start, and cores with no connected tab for five minutes shut down.
+/// close, due refreshes start, failed cluster connections are tried again, and cores with no
+/// connected tab for five minutes shut down. It waits for none of the shutdowns.
 pub async fn run_maintenance_once(state: &AppState) {
     if let Err(error) = state.sessions.sweep().await {
         tracing::warn!("ending sessions past their limits failed: {error}");
     }
     transport::close_tabs_without_session(&state.sessions, &state.tabs).await;
     refresh::refresh_due_sessions(state).await;
-    state.users.sweep_idle().await;
+    state.users.retry_failed_connections();
+    state.users.sweep_idle();
 }

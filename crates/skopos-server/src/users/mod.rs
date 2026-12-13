@@ -9,8 +9,10 @@ pub mod production;
 pub mod settings;
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::time::Duration;
 
 use chrono::TimeDelta;
 use futures::future::BoxFuture;
@@ -42,6 +44,9 @@ pub const DEFAULT_USERS_ROOT: &str = "/var/lib/skopos/users";
 const HASH_LENGTH: usize = 32;
 /// Minutes a core keeps running with no connected tab (decision 10).
 pub const IDLE_CORE_MINUTES: i64 = 5;
+/// Longest wait for a person's settings to be saved. The person's next core waits for the
+/// save, so a store that hangs must not hold it for ever.
+const SETTINGS_SAVE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Why a person's core did not start: their saved settings could not be put in place.
 pub const SETTINGS_UNAVAILABLE_MESSAGE: &str = "Your saved settings cannot be read right now";
 
@@ -96,8 +101,10 @@ pub struct Users {
     providers: ProviderCache,
     settings: Arc<dyn SettingsStore>,
     tabs: TabRegistry,
-    people: Mutex<HashMap<PersonHash, Arc<Person>>>,
+    people: People,
 }
+
+type People = Arc<Mutex<HashMap<PersonHash, Arc<Person>>>>;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -123,12 +130,12 @@ impl Users {
     pub fn new(parts: UsersParts) -> Users {
         Users {
             registry: Registry::new(parts.cluster_store, parts.entry_rules),
-            providers: ProviderCache::new(parts.credentials),
+            providers: ProviderCache::new(parts.credentials, Arc::clone(&parts.clock)),
             config: parts.config,
             clock: parts.clock,
             settings: parts.settings,
             tabs: parts.tabs,
-            people: Mutex::new(HashMap::new()),
+            people: People::default(),
         }
     }
 
@@ -205,8 +212,9 @@ impl Users {
         person.forget_label(&closed.session, &closed.label);
     }
 
-    /// Shuts down every core that has had no connected tab for [`IDLE_CORE_MINUTES`].
-    pub async fn sweep_idle(&self) {
+    /// Shuts down every core that has had no connected tab for [`IDLE_CORE_MINUTES`]. Each
+    /// stop runs as its own task, so a slow one delays neither the tick nor the next person.
+    pub fn sweep_idle(&self) {
         let now = self.clock.now();
         let limit = TimeDelta::minutes(IDLE_CORE_MINUTES);
         let people: Vec<Arc<Person>> = lock(&self.people).values().cloned().collect();
@@ -221,11 +229,19 @@ impl Users {
             if now.signed_duration_since(since) < limit {
                 continue;
             }
-            let _lifecycle = person.lock_lifecycle().await;
+            // Held: the core is starting or stopping, so the next tick looks again.
+            let Some(lifecycle) = person.try_lock_lifecycle() else {
+                continue;
+            };
             if person.idle_since().is_none() {
                 continue;
             }
-            self.stop_core(&person).await;
+            if let Some(stopping) = self.stop_core(&person) {
+                tokio::spawn(async move {
+                    stopping.await;
+                    drop(lifecycle);
+                });
+            }
         }
     }
 
@@ -243,7 +259,7 @@ impl Users {
         };
         person.note(&changed.hash, None);
         if let Ok(None) = sessions.get(&changed.hash).await {
-            self.session_ended(&changed.hash).await;
+            self.session_ended(&changed.hash);
             return;
         }
         if person.set_groups(changed.groups.clone()) {
@@ -252,8 +268,9 @@ impl Users {
     }
 
     /// A session ended: what its tabs started stops; when it was the person's last session,
-    /// their core shuts down and the person is forgotten.
-    pub async fn session_ended(&self, session: &SessionHash) {
+    /// their core shuts down and the person is forgotten. The shutdown runs as its own task,
+    /// so the next session's end does not wait for it.
+    pub fn session_ended(&self, session: &SessionHash) {
         let Some(person) = self.person_of_session(session) else {
             return;
         };
@@ -266,19 +283,26 @@ impl Users {
         if person.has_sessions() {
             return;
         }
-        let _lifecycle = person.lock_lifecycle().await;
-        if person.has_sessions() {
-            return;
-        }
-        self.stop_core(&person).await;
-        person.retire();
-        let mut people = lock(&self.people);
-        if people
-            .get(person.hash())
-            .is_some_and(|known| Arc::ptr_eq(known, &person))
-        {
-            people.remove(person.hash());
-        }
+        let people = Arc::clone(&self.people);
+        let settings = Arc::clone(&self.settings);
+        let config_dir = self.paths_of(person.hash()).config;
+        tokio::spawn(async move {
+            let _lifecycle = person.lock_lifecycle().await;
+            if person.has_sessions() {
+                return;
+            }
+            if let Some(stopping) = stop_core(&person, config_dir, settings) {
+                stopping.await;
+            }
+            person.retire();
+            let mut people = lock(&people);
+            if people
+                .get(person.hash())
+                .is_some_and(|known| Arc::ptr_eq(known, &person))
+            {
+                people.remove(person.hash());
+            }
+        });
     }
 
     /// After a registry change: every running core gets its person's list again.
@@ -286,6 +310,15 @@ impl Users {
         let people: Vec<Arc<Person>> = lock(&self.people).values().cloned().collect();
         for person in people {
             self.refresh_person(&person).await;
+        }
+    }
+
+    /// When an entry's failed connection is due again, every running core gets its person's
+    /// list again, which asks for it. Runs as its own task: a credential source may be slow.
+    pub fn retry_failed_connections(self: &Arc<Self>) {
+        if self.providers.retry_due() {
+            let users = Arc::clone(self);
+            tokio::spawn(async move { users.refresh_all().await });
         }
     }
 
@@ -320,7 +353,7 @@ impl Users {
         for person in people {
             for session in person.sessions() {
                 if !live.contains(&session) {
-                    self.session_ended(&session).await;
+                    self.session_ended(&session);
                 }
             }
         }
@@ -331,7 +364,9 @@ impl Users {
         let people: Vec<Arc<Person>> = lock(&self.people).values().cloned().collect();
         for person in people {
             let _lifecycle = person.lock_lifecycle().await;
-            self.stop_core(&person).await;
+            if let Some(stopping) = self.stop_core(&person) {
+                stopping.await;
+            }
         }
     }
 
@@ -385,26 +420,9 @@ impl Users {
         Ok(core)
     }
 
-    /// Stops the person's core, if it runs, and saves their settings. Called with the person's
-    /// lifecycle lock held.
-    async fn stop_core(&self, person: &Person) {
-        let Some(running) = person.take_running() else {
-            return;
-        };
-        running.forwarder.abort();
-        for label in person.labels() {
-            stop_owned(&running.core, &label);
-        }
-        running.core.shutdown().await;
+    fn stop_core(&self, person: &Arc<Person>) -> Option<impl Future<Output = ()> + Send> {
         let config_dir = self.paths_of(person.hash()).config;
-        match blocking(move || read_files(&config_dir).map_err(IpcError::from)).await {
-            Ok(files) => {
-                if let Err(error) = self.settings.save(person.hash(), files).await {
-                    tracing::warn!("a person's settings were not saved: {error}");
-                }
-            }
-            Err(error) => tracing::warn!("a person's settings were not read: {}", error.message),
-        }
+        stop_core(person, config_dir, Arc::clone(&self.settings))
     }
 
     async fn clusters_of(&self, person: &Person) -> Vec<SourceCluster> {
@@ -431,6 +449,40 @@ impl Users {
         let folder = self.config.root.join(hash.as_str());
         AppPaths::under(&folder, &folder.join("home"))
     }
+}
+
+/// Stops the person's core, if it runs, and saves their settings. The core is taken before
+/// this returns; the future does the rest. Called with the person's lifecycle lock held, which
+/// the caller keeps until the future is done.
+fn stop_core(
+    person: &Arc<Person>,
+    config_dir: PathBuf,
+    settings: Arc<dyn SettingsStore>,
+) -> Option<impl Future<Output = ()> + Send> {
+    let running = person.take_running()?;
+    running.forwarder.abort();
+    for label in person.labels() {
+        stop_owned(&running.core, &label);
+    }
+    let person = Arc::clone(person);
+    Some(async move {
+        running.core.shutdown().await;
+        match blocking(move || read_files(&config_dir).map_err(IpcError::from)).await {
+            Ok(files) => {
+                let save = settings.save(person.hash(), files);
+                match tokio::time::timeout(SETTINGS_SAVE_TIMEOUT, save).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => {
+                        tracing::warn!("a person's settings were not saved: {error}")
+                    }
+                    Err(_) => tracing::warn!(
+                        "a person's settings were not saved within {SETTINGS_SAVE_TIMEOUT:?}"
+                    ),
+                }
+            }
+            Err(error) => tracing::warn!("a person's settings were not read: {}", error.message),
+        }
+    })
 }
 
 /// Where the tab close hook finds `Users`, which is made after the tab registry.

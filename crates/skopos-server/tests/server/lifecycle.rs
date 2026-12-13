@@ -1,9 +1,15 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
 use chrono::TimeDelta;
+use futures::future::BoxFuture;
 use serde_json::json;
 use skopos_server::maintenance::run_maintenance_once;
 use skopos_server::sessions::{EndCause, SessionChanged};
 use skopos_server::transport::tabs::window_label;
-use skopos_server::users::settings::SettingsFiles;
+use skopos_server::users::settings::{SettingsError, SettingsFiles, SettingsStore};
+use skopos_server::users::PersonHash;
 
 use crate::clusters::{entry_files, fake, next_channel_event, pods_subscribe_body};
 use crate::support::{wait_until, Setup, TestServer};
@@ -99,11 +105,87 @@ async fn settings_are_restored_before_the_core_starts_and_saved_after_it_stops()
     server.clock.advance(TimeDelta::minutes(5));
     run_maintenance_once(&state).await;
     assert!(server.running_core("alice").is_none());
-    let stored = server.settings.get(&hash).expect("saved");
-    assert_eq!(
-        stored.0.get("probe.json").map(Vec::as_slice),
-        Some(&b"{\"probe\":2}"[..])
-    );
+    wait_until(|| {
+        let stored = server.settings.get(&hash).expect("saved");
+        stored.0.get("probe.json").map(Vec::as_slice) == Some(&b"{\"probe\":2}"[..])
+    })
+    .await;
+}
+
+/// A settings store whose saves never end; it counts them.
+#[derive(Default)]
+struct HangingStore {
+    saves: AtomicUsize,
+}
+
+impl SettingsStore for HangingStore {
+    fn restore<'a>(
+        &'a self,
+        _person: &'a PersonHash,
+    ) -> BoxFuture<'a, Result<SettingsFiles, SettingsError>> {
+        Box::pin(async { Ok(SettingsFiles::default()) })
+    }
+
+    fn save<'a>(
+        &'a self,
+        _person: &'a PersonHash,
+        _files: SettingsFiles,
+    ) -> BoxFuture<'a, Result<(), SettingsError>> {
+        self.saves.fetch_add(1, Ordering::SeqCst);
+        Box::pin(std::future::pending())
+    }
+}
+
+async fn with_hanging_store() -> (TestServer, Arc<HangingStore>) {
+    let store = Arc::new(HangingStore::default());
+    let mut setup = Setup::new();
+    let adjusted = store.clone();
+    setup.adjust = Some(Box::new(move |options| options.settings_store = adjusted));
+    (TestServer::start(setup).await, store)
+}
+
+#[tokio::test]
+async fn a_save_that_hangs_delays_neither_the_tick_nor_another_persons_stop() {
+    let (server, store) = with_hanging_store().await;
+    let mut cookies = Vec::new();
+    for user in ["alice", "bob"] {
+        let (cookie, _) = server.create_session(user, &["team-a"]).await;
+        assert_eq!(
+            server.call(&cookie, TAB, "catalog_list", "").await.status,
+            200
+        );
+        cookies.push(cookie);
+    }
+    let state = server.server.state().clone();
+    let tick = || tokio::time::timeout(Duration::from_secs(2), run_maintenance_once(&state));
+    tick().await.expect("the first tick");
+    server.clock.advance(TimeDelta::minutes(5));
+    tick().await.expect("the tick waits for no save");
+    wait_until(|| store.saves.load(Ordering::SeqCst) == 2).await;
+    tick().await.expect("the next tick runs too");
+}
+
+#[tokio::test]
+async fn a_save_that_hangs_does_not_hold_up_the_next_session_end() {
+    let (server, store) = with_hanging_store().await;
+    let mut records = Vec::new();
+    for user in ["alice", "bob"] {
+        let (cookie, record) = server.create_session(user, &["team-a"]).await;
+        assert_eq!(
+            server.call(&cookie, TAB, "catalog_list", "").await.status,
+            200
+        );
+        records.push(record);
+    }
+    let state = server.server.state().clone();
+    for record in &records {
+        assert!(state
+            .sessions
+            .end(&record.hash, EndCause::SignOut, None)
+            .await
+            .expect("the store answers"));
+    }
+    wait_until(|| store.saves.load(Ordering::SeqCst) == 2).await;
 }
 
 fn alpha_setup(kube: &skopos_fakekube::FakeKube) -> Setup {

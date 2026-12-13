@@ -47,7 +47,8 @@ pub struct Person {
     /// The person's sessions this server knows, sorted; the event forwarder reads it.
     sessions: watch::Sender<Vec<SessionHash>>,
     /// Held while the core starts or stops, so one person's starts and stops run in turn.
-    lifecycle: tokio::sync::Mutex<()>,
+    /// A stop that runs as its own task holds it until the settings are saved.
+    lifecycle: Arc<tokio::sync::Mutex<()>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -69,7 +70,7 @@ impl Person {
                 streams: 0,
             }),
             sessions: watch::Sender::new(Vec::new()),
-            lifecycle: tokio::sync::Mutex::new(()),
+            lifecycle: Arc::default(),
         }
     }
 
@@ -176,8 +177,13 @@ impl Person {
         lock(&self.state).running.take()
     }
 
-    pub(crate) async fn lock_lifecycle(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.lifecycle.lock().await
+    pub(crate) async fn lock_lifecycle(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        Arc::clone(&self.lifecycle).lock_owned().await
+    }
+
+    /// The lifecycle lock if nothing holds it now.
+    pub(crate) fn try_lock_lifecycle(&self) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        Arc::clone(&self.lifecycle).try_lock_owned().ok()
     }
 
     fn end_connecting(&self, id: &str) {

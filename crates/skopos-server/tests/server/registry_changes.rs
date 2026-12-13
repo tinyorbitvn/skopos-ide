@@ -1,9 +1,18 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use chrono::TimeDelta;
+use futures::future::BoxFuture;
 use serde_json::json;
 use skopos_core::app_core::AppCore;
 use skopos_core::cluster::ConnectionState;
 use skopos_fakekube::FakeKube;
+use skopos_server::credentials::cache::RETRY_AFTER_SECONDS;
+use skopos_server::credentials::{
+    BuiltinCredentials, ClusterConnection, CredentialError, CredentialSource,
+};
+use skopos_server::maintenance::run_maintenance_once;
+use skopos_server::registry::RegistryEntry;
 
 use crate::clusters::{entry_files, fake};
 use crate::support::{wait_until, Setup, TestServer};
@@ -160,4 +169,55 @@ async fn a_new_sign_in_brings_its_groups() {
     assert_eq!(ids(&core), ["alpha"]);
     server.create_session("alice", &["team-a", "team-b"]).await;
     wait_until(|| ids(&core) == ["alpha", "beta"]).await;
+}
+
+/// Finds every connection unavailable until told to work.
+struct Flaky {
+    works: AtomicBool,
+    inner: BuiltinCredentials,
+}
+
+impl CredentialSource for Flaky {
+    fn connection<'a>(
+        &'a self,
+        entry: &'a RegistryEntry,
+    ) -> BoxFuture<'a, Result<ClusterConnection, CredentialError>> {
+        Box::pin(async move {
+            if !self.works.load(Ordering::SeqCst) {
+                return Err(CredentialError::Unavailable("throttled".to_string()));
+            }
+            self.inner.connect(entry).await
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_failed_connection_reaches_a_running_core_once_it_works() {
+    let kube = fake().await;
+    let source = Arc::new(Flaky {
+        works: AtomicBool::new(false),
+        inner: BuiltinCredentials::new(None),
+    });
+    let mut setup = Setup::new();
+    setup.clusters = vec![(
+        "alpha".to_string(),
+        entry_files("Alpha", &kube.url(), "alpha-token", "[{name: team-a}]"),
+    )];
+    let adjusted = source.clone();
+    setup.adjust = Some(Box::new(move |options| options.credentials = adjusted));
+    let server = TestServer::start(setup).await;
+    let (alice, _) = server.create_session("alice", &["team-a"]).await;
+    assert_eq!(
+        server.call(&alice, TAB, "catalog_list", "").await.status,
+        200
+    );
+    let core = server.running_core("alice").expect("a core");
+    assert!(ids(&core).is_empty());
+
+    source.works.store(true, Ordering::SeqCst);
+    server
+        .clock
+        .advance(TimeDelta::seconds(RETRY_AFTER_SECONDS));
+    run_maintenance_once(server.server.state()).await;
+    wait_until(|| ids(&core) == ["alpha"]).await;
 }
