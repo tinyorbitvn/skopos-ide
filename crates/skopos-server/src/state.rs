@@ -18,6 +18,7 @@ use crate::production::BackgroundTasks;
 use crate::readiness::Readiness;
 use crate::secret::SecretString;
 use crate::sessions::{SessionLimits, Sessions};
+use crate::transport::origin_log::OriginLog;
 use crate::transport::tabs::TabRegistry;
 use crate::users::clusters::Prefixes;
 use crate::users::{tab_close_hook, Users, UsersConfig, UsersParts, UsersSlot};
@@ -36,6 +37,7 @@ pub struct ServerInner {
     pub sessions: Arc<Sessions>,
     pub tabs: TabRegistry,
     pub users: Arc<Users>,
+    pub origin_log: OriginLog,
     pub commands: CommandTable,
     pub http: OidcHttp,
     pub provider: ProviderSlot,
@@ -113,6 +115,7 @@ impl AppState {
             sessions,
             tabs,
             users,
+            origin_log: OriginLog::new(),
             commands: options.commands,
             http,
             provider: ProviderSlot::new(),
