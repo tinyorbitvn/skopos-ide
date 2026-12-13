@@ -6,10 +6,12 @@ use std::future::Future;
 use std::sync::{Mutex, PoisonError};
 
 use k8s_openapi::jiff::SignedDuration;
+use serde::Deserialize;
 
 use crate::auth_providers::env::Clock;
+use crate::auth_providers::transport::{unreadable, Answer};
 use crate::auth_providers::{Timestamp, Token};
-use crate::error::{CoreResult, IpcError};
+use crate::error::{CoreResult, ErrorCode, IpcError};
 use crate::secrets::Secret;
 
 /// A cached value that knows until when it may be handed out.
@@ -121,7 +123,7 @@ impl<T: Renewable> Refreshing<T> {
 pub const TOKEN_RENEW_AHEAD: SignedDuration = SignedDuration::from_secs(5 * 60);
 
 /// A bearer token and when it is replaced.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Renewing {
     pub token: Token,
     pub renew_at: Timestamp,
@@ -153,6 +155,45 @@ pub fn renewing(bearer: Secret, now: Timestamp, expires_in: i64) -> Option<Renew
         },
         renew_at,
     })
+}
+
+#[derive(Deserialize)]
+struct TokenAnswer {
+    access_token: Secret,
+    #[serde(default)]
+    token_type: Option<String>,
+    expires_in: serde_json::Value,
+}
+
+/// The bearer token of a successful OAuth token answer (Microsoft Entra, the GKE metadata
+/// server): `access_token`, `expires_in` in seconds as a number or a numeric string, and
+/// `token_type` `Bearer` when present. Nothing of the answer is quoted in an error.
+pub fn bearer_answer(step: &str, answer: &Answer, now: Timestamp) -> CoreResult<Renewing> {
+    let parsed: TokenAnswer = serde_json::from_slice(&answer.body).map_err(|_| unreadable(step))?;
+    if parsed
+        .token_type
+        .as_deref()
+        .is_some_and(|kind| !kind.eq_ignore_ascii_case("bearer"))
+    {
+        return Err(unreadable(step));
+    }
+    let bearer = parsed.access_token.expose().trim();
+    if bearer.is_empty() {
+        return Err(unreadable(step));
+    }
+    let expires_in = match &parsed.expires_in {
+        serde_json::Value::Number(number) => number.as_i64(),
+        serde_json::Value::String(text) => text.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+    .ok_or_else(|| unreadable(step))?;
+    if expires_in <= 0 {
+        return Err(IpcError::new(
+            ErrorCode::Unauthorized,
+            format!("{step} sent a token that has already expired."),
+        ));
+    }
+    renewing(Secret::new(bearer), now, expires_in).ok_or_else(|| unreadable(step))
 }
 
 #[cfg(test)]
@@ -308,5 +349,65 @@ mod tests {
         assert!(renewing(Secret::new("t"), now, 0).is_none());
         assert!(renewing(Secret::new("t"), now, -5).is_none());
         assert!(renewing(Secret::new("t"), now, i64::MAX).is_none());
+    }
+
+    #[test]
+    fn an_oauth_answer_gives_a_renewing_token() {
+        let now = at("2026-12-12T10:00:00Z");
+        let answer = |status: u16, body: &str| crate::auth_providers::transport::Answer {
+            status: reqwest::StatusCode::from_u16(status).unwrap(),
+            headers: reqwest::header::HeaderMap::new(),
+            body: zeroize::Zeroizing::new(body.as_bytes().to_vec()),
+        };
+
+        let number = bearer_answer(
+            "Test step",
+            &answer(
+                200,
+                r#"{"token_type":"Bearer","expires_in":3599,"access_token":"entra-access-4Lm8"}"#,
+            ),
+            now,
+        )
+        .unwrap();
+        assert_eq!(number.token.bearer.expose(), "entra-access-4Lm8");
+        assert_eq!(number.token.expires_at, Some(at("2026-12-12T10:59:59Z")));
+        let text = bearer_answer(
+            "Test step",
+            &answer(
+                200,
+                r#"{"expires_in":"3599","access_token":"ya29.metadata-5Rt7"}"#,
+            ),
+            now,
+        )
+        .unwrap();
+        assert_eq!(text.renew_at, at("2026-12-12T10:54:59Z"));
+
+        let expired = bearer_answer(
+            "Test step",
+            &answer(
+                200,
+                r#"{"token_type":"Bearer","expires_in":0,"access_token":"x"}"#,
+            ),
+            now,
+        )
+        .unwrap_err();
+        assert_eq!(expired.code, ErrorCode::Unauthorized);
+        assert_eq!(
+            expired.message,
+            "Test step sent a token that has already expired."
+        );
+        for body in [
+            r#"{"token_type":"pop","expires_in":3599,"access_token":"x"}"#,
+            r#"{"token_type":"Bearer","expires_in":3599,"access_token":"  "}"#,
+            r#"{"token_type":"Bearer","access_token":"x"}"#,
+            "not json LEAKED-ACCESS-VALUE",
+        ] {
+            let error = bearer_answer("Test step", &answer(200, body), now).unwrap_err();
+            assert_eq!(
+                error.message, "Test step sent an answer that could not be read.",
+                "{body}"
+            );
+            assert!(!format!("{error:?}").contains("LEAKED-ACCESS-VALUE"));
+        }
     }
 }

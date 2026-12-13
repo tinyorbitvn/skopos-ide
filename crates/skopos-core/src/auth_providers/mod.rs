@@ -3,6 +3,7 @@
 //! implement `TokenProvider`; `TokenLayer` puts the token on every request of the client.
 
 pub mod aws;
+pub mod azure;
 pub mod env;
 #[cfg(test)]
 pub(crate) mod fake;
@@ -13,6 +14,7 @@ pub mod sigv4;
 pub mod transport;
 
 pub use aws::{aws_endpoint_lookup, aws_token_provider, AwsFields};
+pub use azure::{azure_token_provider, AzureFields};
 pub use env::CloudEnv;
 pub use lookup::{ClusterEndpoint, EndpointLookup};
 
