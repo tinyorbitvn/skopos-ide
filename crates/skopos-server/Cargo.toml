@@ -10,6 +10,8 @@ axum-extra.workspace = true
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 futures.workspace = true
+k8s-openapi.workspace = true
+kube.workspace = true
 openidconnect.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2"] }
 ring = "0.17"
@@ -18,7 +20,7 @@ serde.workspace = true
 serde_json.workspace = true
 serde_yaml_ng.workspace = true
 sha2.workspace = true
-skopos-core = { path = "../skopos-core" }
+skopos-core = { path = "../skopos-core", default-features = false }
 thiserror.workspace = true
 time = "0.3"
 tokio.workspace = true
@@ -29,6 +31,8 @@ tracing-subscriber.workspace = true
 url = "2"
 
 [dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem", "zeroize"] }
+skopos-fakekube = { path = "../skopos-fakekube" }
 skopos-fakeoidc = { path = "../skopos-fakeoidc" }
 tempfile.workspace = true
 tokio-tungstenite = "0.29"
