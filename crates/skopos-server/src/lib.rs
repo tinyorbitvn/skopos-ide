@@ -6,6 +6,7 @@ pub mod clock;
 pub mod commands;
 pub mod config;
 pub mod cookies;
+pub mod credentials;
 pub mod guards;
 pub mod health;
 pub mod maintenance;
