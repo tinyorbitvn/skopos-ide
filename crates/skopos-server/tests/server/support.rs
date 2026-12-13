@@ -85,7 +85,7 @@ impl Setup {
                 ..Timings::default()
             },
             tab_close_hook: None,
-            commands: CommandTable::wave_one(),
+            commands: CommandTable::web(),
             adjust: None,
         }
     }

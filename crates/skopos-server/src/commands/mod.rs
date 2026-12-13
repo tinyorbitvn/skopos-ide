@@ -1,8 +1,23 @@
-//! The command table of `POST /api/call/{command}` (contracts 2.2). Wave 1 has `session_info`
-//! and `session_touch`; wave 2 registers its commands in `ServerOptions::commands`.
+//! The command table of `POST /api/call/{command}` (contracts 2.2): wave one's `session_info`
+//! and `session_touch`, and one file per desktop command file
+//! (`crates/skopos-app/src/commands/<file>.rs`), each registering its own commands.
 
+pub mod access;
+pub mod actions;
+pub mod argocd;
+pub mod args;
 pub mod call;
+pub mod catalog;
+pub mod cluster;
+pub mod graph;
+pub mod logs;
+pub mod metrics;
+pub mod network;
+pub mod resources;
 pub mod session;
+pub mod sessions;
+pub mod settings;
+pub mod topology;
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -88,6 +103,32 @@ impl CommandTable {
         table
     }
 
+    /// Every web command: wave one's and each command file's.
+    pub fn web() -> Self {
+        let mut table = Self::wave_one();
+        access::register(&mut table);
+        actions::register(&mut table);
+        argocd::register(&mut table);
+        catalog::register(&mut table);
+        cluster::register(&mut table);
+        graph::register(&mut table);
+        logs::register(&mut table);
+        metrics::register(&mut table);
+        network::register(&mut table);
+        resources::register(&mut table);
+        sessions::register(&mut table);
+        settings::register(&mut table);
+        topology::register(&mut table);
+        table
+    }
+
+    /// Every command name, sorted.
+    pub fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.commands.keys().cloned().collect();
+        names.sort();
+        names
+    }
+
     /// Adds `name`, replacing a command of that name.
     pub fn register(&mut self, name: &str, spec: CommandSpec) {
         self.commands.insert(name.to_string(), spec);
@@ -146,5 +187,210 @@ impl ChannelSender {
     pub fn send_bytes(&self, bytes: &[u8]) -> bool {
         self.tab
             .send(Outbound::Binary(frames::binary_frame(self.id, bytes)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    struct CommandFile {
+        name: &'static str,
+        register: fn(&mut CommandTable),
+        web_only: &'static [&'static str],
+        left_out: &'static [&'static str],
+        desktop: &'static str,
+    }
+
+    const FILES: [CommandFile; 13] = [
+        CommandFile {
+            name: "access",
+            register: access::register,
+            web_only: access::WEB_ONLY,
+            left_out: access::LEFT_OUT,
+            desktop: include_str!("../../../skopos-app/src/commands/access.rs"),
+        },
+        CommandFile {
+            name: "actions",
+            register: actions::register,
+            web_only: actions::WEB_ONLY,
+            left_out: actions::LEFT_OUT,
+            desktop: include_str!("../../../skopos-app/src/commands/actions.rs"),
+        },
+        CommandFile {
+            name: "argocd",
+            register: argocd::register,
+            web_only: argocd::WEB_ONLY,
+            left_out: argocd::LEFT_OUT,
+            desktop: include_str!("../../../skopos-app/src/commands/argocd.rs"),
+        },
+        CommandFile {
+            name: "catalog",
+            register: catalog::register,
+            web_only: catalog::WEB_ONLY,
+            left_out: catalog::LEFT_OUT,
+            desktop: include_str!("../../../skopos-app/src/commands/catalog.rs"),
+        },
+        CommandFile {
+            name: "cluster",
+            register: cluster::register,
+            web_only: cluster::WEB_ONLY,
+            left_out: cluster::LEFT_OUT,
+            desktop: include_str!("../../../skopos-app/src/commands/cluster.rs"),
+        },
+        CommandFile {
+            name: "graph",
+            register: graph::register,
+            web_only: graph::WEB_ONLY,
+            left_out: graph::LEFT_OUT,
+            desktop: include_str!("../../../skopos-app/src/commands/graph.rs"),
+        },
+        CommandFile {
+            name: "logs",
+            register: logs::register,
+            web_only: logs::WEB_ONLY,
+            left_out: logs::LEFT_OUT,
+            desktop: include_str!("../../../skopos-app/src/commands/logs.rs"),
+        },
+        CommandFile {
+            name: "metrics",
+            register: metrics::register,
+            web_only: metrics::WEB_ONLY,
+            left_out: metrics::LEFT_OUT,
+            desktop: include_str!("../../../skopos-app/src/commands/metrics.rs"),
+        },
+        CommandFile {
+            name: "network",
+            register: network::register,
+            web_only: network::WEB_ONLY,
+            left_out: network::LEFT_OUT,
+            desktop: include_str!("../../../skopos-app/src/commands/network.rs"),
+        },
+        CommandFile {
+            name: "resources",
+            register: resources::register,
+            web_only: resources::WEB_ONLY,
+            left_out: resources::LEFT_OUT,
+            desktop: include_str!("../../../skopos-app/src/commands/resources.rs"),
+        },
+        CommandFile {
+            name: "sessions",
+            register: sessions::register,
+            web_only: sessions::WEB_ONLY,
+            left_out: sessions::LEFT_OUT,
+            desktop: include_str!("../../../skopos-app/src/commands/sessions.rs"),
+        },
+        CommandFile {
+            name: "settings",
+            register: settings::register,
+            web_only: settings::WEB_ONLY,
+            left_out: settings::LEFT_OUT,
+            desktop: include_str!("../../../skopos-app/src/commands/settings.rs"),
+        },
+        CommandFile {
+            name: "topology",
+            register: topology::register,
+            web_only: topology::WEB_ONLY,
+            left_out: topology::LEFT_OUT,
+            desktop: include_str!("../../../skopos-app/src/commands/topology.rs"),
+        },
+    ];
+
+    /// The desktop files with no web file: their commands stay on the desktop.
+    const DESKTOP_ONLY_FILES: [&str; 10] = [
+        include_str!("../../../skopos-app/src/commands/agents.rs"),
+        include_str!("../../../skopos-app/src/commands/app.rs"),
+        include_str!("../../../skopos-app/src/commands/cloud.rs"),
+        include_str!("../../../skopos-app/src/commands/helm.rs"),
+        include_str!("../../../skopos-app/src/commands/map.rs"),
+        include_str!("../../../skopos-app/src/commands/portforward.rs"),
+        include_str!("../../../skopos-app/src/commands/tools.rs"),
+        include_str!("../../../skopos-app/src/commands/tunnels.rs"),
+        include_str!("../../../skopos-app/src/commands/updates.rs"),
+        include_str!("../../../skopos-app/src/commands/windows.rs"),
+    ];
+
+    /// Each `#[tauri::command]` of a desktop file: its name, and whether its signature takes a
+    /// `Channel`.
+    fn desktop_commands(source: &str) -> Vec<(String, bool)> {
+        source
+            .split("#[tauri::command]")
+            .skip(1)
+            .filter_map(|chunk| {
+                let after = &chunk[chunk.find("fn ")? + 3..];
+                let name = &after[..after.find('(')?];
+                let signature = &after[..after.find('{')?];
+                Some((name.trim().to_string(), signature.contains("Channel<")))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn web_commands_mirror_the_desktop_commands() {
+        let web = CommandTable::web();
+        let mut seen = BTreeSet::new();
+        for file in &FILES {
+            let desktop = desktop_commands(file.desktop);
+            assert!(!desktop.is_empty(), "{}.rs has desktop commands", file.name);
+            let mut table = CommandTable::new();
+            (file.register)(&mut table);
+            for name in table.names() {
+                assert!(
+                    seen.insert(name.clone()),
+                    "{name} is registered by one file only"
+                );
+                assert!(web.get(&name).is_some(), "{name} is in the web table");
+                let Some(spec) = table.get(&name) else {
+                    continue;
+                };
+                let on_desktop = desktop
+                    .iter()
+                    .find(|(desktop_name, _)| *desktop_name == name);
+                if file.web_only.contains(&name.as_str()) {
+                    assert!(
+                        on_desktop.is_none(),
+                        "{name} is web-only, yet the desktop has it"
+                    );
+                    continue;
+                }
+                let Some((_, stream)) = on_desktop else {
+                    panic!("{name} is not a command of the desktop's {}.rs", file.name);
+                };
+                assert_eq!(
+                    spec.stream, *stream,
+                    "{name} takes a channel exactly when the desktop's does"
+                );
+            }
+            for name in file.left_out {
+                assert!(
+                    desktop.iter().any(|(desktop_name, _)| desktop_name == name),
+                    "{name} is a desktop command of {}.rs",
+                    file.name
+                );
+                assert!(table.get(name).is_none(), "{name} is left out");
+            }
+        }
+    }
+
+    #[test]
+    fn desktop_only_commands_are_never_registered() {
+        let web = CommandTable::web();
+        for source in DESKTOP_ONLY_FILES {
+            for (name, _) in desktop_commands(source) {
+                assert!(web.get(&name).is_none(), "{name} stays on the desktop");
+            }
+        }
+        for file in &FILES {
+            for name in file.left_out {
+                assert!(web.get(name).is_none(), "{name} is left out");
+            }
+        }
+        assert!(
+            web.get("session_info").is_some(),
+            "wave one's commands stay"
+        );
+        assert!(web.get("session_touch").is_some());
     }
 }

@@ -91,7 +91,7 @@ impl ServerOptions {
             replica: None,
             namespace: None,
             tab_close_hook: None,
-            commands: CommandTable::wave_one(),
+            commands: CommandTable::web(),
             cluster_store: Arc::new(MemoryClusterStore::new(BTreeMap::new())),
             entry_rules: EntryRules::STRICT,
             credentials: Arc::new(BuiltinCredentials::new(None)),
