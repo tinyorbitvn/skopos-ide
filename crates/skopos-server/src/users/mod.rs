@@ -44,9 +44,6 @@ pub const DEFAULT_USERS_ROOT: &str = "/var/lib/skopos/users";
 const HASH_LENGTH: usize = 32;
 /// Minutes a core keeps running with no connected tab (decision 10).
 pub const IDLE_CORE_MINUTES: i64 = 5;
-/// Longest wait for a person's settings to be saved. The person's next core waits for the
-/// save, so a store that hangs must not hold it for ever.
-const SETTINGS_SAVE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Why a person's core did not start: their saved settings could not be put in place.
 pub const SETTINGS_UNAVAILABLE_MESSAGE: &str = "Your saved settings cannot be read right now";
 
@@ -81,6 +78,7 @@ pub struct UsersConfig {
     pub prefixes: Prefixes,
     pub features: FeaturesConfig,
     pub limits: LimitsConfig,
+    pub settings_save_timeout: Duration,
 }
 
 pub struct UsersParts {
@@ -286,12 +284,13 @@ impl Users {
         let people = Arc::clone(&self.people);
         let settings = Arc::clone(&self.settings);
         let config_dir = self.paths_of(person.hash()).config;
+        let save_timeout = self.config.settings_save_timeout;
         tokio::spawn(async move {
             let _lifecycle = person.lock_lifecycle().await;
             if person.has_sessions() {
                 return;
             }
-            if let Some(stopping) = stop_core(&person, config_dir, settings) {
+            if let Some(stopping) = stop_core(&person, config_dir, settings, save_timeout) {
                 stopping.await;
             }
             person.retire();
@@ -313,13 +312,24 @@ impl Users {
         }
     }
 
-    /// When an entry's failed connection is due again, every running core gets its person's
-    /// list again, which asks for it. Runs as its own task: a credential source may be slow.
+    /// Asks again for the connections that failed and are due. When one that failed has been
+    /// made since the last call, by this or by any person's list, every running core gets its
+    /// person's list again. Runs as its own task: a credential source may be slow.
     pub fn retry_failed_connections(self: &Arc<Self>) {
-        if self.providers.retry_due() {
-            let users = Arc::clone(self);
-            tokio::spawn(async move { users.refresh_all().await });
+        let due = self.providers.retry_due();
+        if !due && !self.providers.has_recovered() {
+            return;
         }
+        let users = Arc::clone(self);
+        tokio::spawn(async move {
+            if due {
+                let entries = users.registry.entries();
+                users.providers.connections(&entries).await;
+            }
+            if users.providers.take_recovered() {
+                users.refresh_all().await;
+            }
+        });
     }
 
     /// After missed session changes: each person's groups from their newest session.
@@ -422,7 +432,13 @@ impl Users {
 
     fn stop_core(&self, person: &Arc<Person>) -> Option<impl Future<Output = ()> + Send> {
         let config_dir = self.paths_of(person.hash()).config;
-        stop_core(person, config_dir, Arc::clone(&self.settings))
+        let settings = Arc::clone(&self.settings);
+        stop_core(
+            person,
+            config_dir,
+            settings,
+            self.config.settings_save_timeout,
+        )
     }
 
     async fn clusters_of(&self, person: &Person) -> Vec<SourceCluster> {
@@ -458,6 +474,7 @@ fn stop_core(
     person: &Arc<Person>,
     config_dir: PathBuf,
     settings: Arc<dyn SettingsStore>,
+    save_timeout: Duration,
 ) -> Option<impl Future<Output = ()> + Send> {
     let running = person.take_running()?;
     running.forwarder.abort();
@@ -470,14 +487,14 @@ fn stop_core(
         match blocking(move || read_files(&config_dir).map_err(IpcError::from)).await {
             Ok(files) => {
                 let save = settings.save(person.hash(), files);
-                match tokio::time::timeout(SETTINGS_SAVE_TIMEOUT, save).await {
+                match tokio::time::timeout(save_timeout, save).await {
                     Ok(Ok(())) => {}
                     Ok(Err(error)) => {
                         tracing::warn!("a person's settings were not saved: {error}")
                     }
-                    Err(_) => tracing::warn!(
-                        "a person's settings were not saved within {SETTINGS_SAVE_TIMEOUT:?}"
-                    ),
+                    Err(_) => {
+                        tracing::warn!("a person's settings were not saved within {save_timeout:?}")
+                    }
                 }
             }
             Err(error) => tracing::warn!("a person's settings were not read: {}", error.message),

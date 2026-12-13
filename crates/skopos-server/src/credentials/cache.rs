@@ -4,6 +4,7 @@
 //! [`RETRY_AFTER_SECONDS`].
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -56,6 +57,8 @@ pub struct ProviderCache {
     source: Arc<dyn CredentialSource>,
     clock: Arc<dyn Clock>,
     cached: tokio::sync::Mutex<BTreeMap<String, Cached>>,
+    /// A connection that had failed was made with the same inputs: lists made before lack it.
+    recovered: AtomicBool,
 }
 
 impl ProviderCache {
@@ -64,6 +67,7 @@ impl ProviderCache {
             source,
             clock,
             cached: tokio::sync::Mutex::new(BTreeMap::new()),
+            recovered: AtomicBool::new(false),
         }
     }
 
@@ -94,6 +98,9 @@ impl ProviderCache {
                         tracing::warn!("{refusal}");
                     }
                 }
+                if before.is_some() && outcome.is_ok() {
+                    self.recovered.store(true, Ordering::SeqCst);
+                }
                 let made = Cached {
                     inputs,
                     outcome,
@@ -112,18 +119,22 @@ impl ProviderCache {
         connections
     }
 
-    /// Forgets the connection of `name`, for one that stopped working (spec 5.11): the next
-    /// list asks for it again.
-    pub async fn invalidate(&self, name: &str) {
-        self.cached.lock().await.remove(name);
-    }
-
     /// Whether a failed connection is to be asked for again. `false` while one is being made.
     pub fn retry_due(&self) -> bool {
         let now = self.clock.now();
         self.cached
             .try_lock()
             .is_ok_and(|cached| cached.values().any(|known| known.is_due(now)))
+    }
+
+    /// Whether a connection that had failed has been made since `take_recovered`.
+    pub fn has_recovered(&self) -> bool {
+        self.recovered.load(Ordering::SeqCst)
+    }
+
+    /// [`Self::has_recovered`], and forgets it.
+    pub fn take_recovered(&self) -> bool {
+        self.recovered.swap(false, Ordering::SeqCst)
     }
 
     /// The connection last made for `name`, if it worked.
@@ -264,6 +275,7 @@ mod tests {
         let entries = [entry("prod", "Production", "t1"), cloud];
         assert!(cache.connections(&entries).await.is_empty());
         assert!(!cache.retry_due());
+        assert!(!cache.has_recovered(), "a first failure");
 
         clock.advance(TimeDelta::seconds(RETRY_AFTER_SECONDS - 1));
         assert!(cache.connections(&entries).await.is_empty());
@@ -274,18 +286,7 @@ mod tests {
         assert_eq!(cache.connections(&entries).await.len(), 1);
         assert_eq!(source.calls.load(Ordering::SeqCst), 3, "only prod again");
         assert!(!cache.retry_due());
-    }
-
-    #[tokio::test]
-    async fn an_invalidated_connection_is_made_again() {
-        let source = Arc::new(Counting::default());
-        let cache = ProviderCache::new(source.clone(), clock());
-        let entries = [entry("prod", "Production", "t1")];
-        let first = cache.connections(&entries).await;
-        cache.invalidate("prod").await;
-        assert!(cache.cached("prod").await.is_none());
-        let second = cache.connections(&entries).await;
-        assert!(!Arc::ptr_eq(&first["prod"].token, &second["prod"].token));
-        assert_eq!(source.calls.load(Ordering::SeqCst), 2);
+        assert!(cache.take_recovered());
+        assert!(!cache.has_recovered());
     }
 }

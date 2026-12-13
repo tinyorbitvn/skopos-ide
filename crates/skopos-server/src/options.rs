@@ -34,6 +34,9 @@ pub struct Timings {
     pub rediscover: Duration,
     /// Longest wait for a tab's close hook.
     pub hook_timeout: Duration,
+    /// Longest wait for a person's settings to be saved. The person's next core waits for
+    /// the save, so a store that hangs must not hold it for ever.
+    pub settings_save_timeout: Duration,
 }
 
 impl Default for Timings {
@@ -45,6 +48,7 @@ impl Default for Timings {
             discovery_retry: Duration::from_secs(5),
             rediscover: Duration::from_secs(3600),
             hook_timeout: Duration::from_secs(10),
+            settings_save_timeout: Duration::from_secs(10),
         }
     }
 }

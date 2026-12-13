@@ -136,9 +136,9 @@ impl SettingsStore for HangingStore {
     }
 }
 
-async fn with_hanging_store() -> (TestServer, Arc<HangingStore>) {
+async fn with_hanging_store(setup: Setup) -> (TestServer, Arc<HangingStore>) {
     let store = Arc::new(HangingStore::default());
-    let mut setup = Setup::new();
+    let mut setup = setup;
     let adjusted = store.clone();
     setup.adjust = Some(Box::new(move |options| options.settings_store = adjusted));
     (TestServer::start(setup).await, store)
@@ -146,7 +146,7 @@ async fn with_hanging_store() -> (TestServer, Arc<HangingStore>) {
 
 #[tokio::test]
 async fn a_save_that_hangs_delays_neither_the_tick_nor_another_persons_stop() {
-    let (server, store) = with_hanging_store().await;
+    let (server, store) = with_hanging_store(Setup::new()).await;
     let mut cookies = Vec::new();
     for user in ["alice", "bob"] {
         let (cookie, _) = server.create_session(user, &["team-a"]).await;
@@ -166,8 +166,31 @@ async fn a_save_that_hangs_delays_neither_the_tick_nor_another_persons_stop() {
 }
 
 #[tokio::test]
+async fn a_save_that_hangs_is_given_up_so_the_person_gets_a_core_again() {
+    let mut setup = Setup::new();
+    setup.timings.settings_save_timeout = Duration::from_millis(200);
+    let (server, store) = with_hanging_store(setup).await;
+    let (alice, _) = server.create_session("alice", &["team-a"]).await;
+    assert_eq!(
+        server.call(&alice, TAB, "catalog_list", "").await.status,
+        200
+    );
+    let state = server.server.state().clone();
+    run_maintenance_once(&state).await;
+    server.clock.advance(TimeDelta::minutes(5));
+    run_maintenance_once(&state).await;
+    wait_until(|| store.saves.load(Ordering::SeqCst) == 1).await;
+    let call = server.call(&alice, TAB, "catalog_list", "");
+    let answer = tokio::time::timeout(Duration::from_secs(5), call)
+        .await
+        .expect("the request does not wait for the save for ever");
+    assert_eq!(answer.status, 200);
+    assert!(server.running_core("alice").is_some());
+}
+
+#[tokio::test]
 async fn a_save_that_hangs_does_not_hold_up_the_next_session_end() {
-    let (server, store) = with_hanging_store().await;
+    let (server, store) = with_hanging_store(Setup::new()).await;
     let mut records = Vec::new();
     for user in ["alice", "bob"] {
         let (cookie, record) = server.create_session(user, &["team-a"]).await;
