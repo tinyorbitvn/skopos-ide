@@ -3,11 +3,12 @@
 //! handler reaches a cluster only through its caller's core (decision 4).
 
 pub mod clusters;
+pub mod follow;
 pub mod person;
 pub mod production;
 pub mod settings;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
@@ -28,7 +29,7 @@ use crate::credentials::cache::ProviderCache;
 use crate::credentials::CredentialSource;
 use crate::registry::{ClusterStore, EntryRules, Registry};
 use crate::secret::sha256_hex;
-use crate::sessions::{SessionHash, SessionRecord};
+use crate::sessions::{SessionChanged, SessionHash, SessionRecord, Sessions};
 use crate::transport::events;
 use crate::transport::tabs::{TabCloseHook, TabClosed, TabRegistry};
 use clusters::{person_clusters, Prefixes};
@@ -228,6 +229,115 @@ impl Users {
         }
     }
 
+    /// A session was created or refreshed: its groups are the person's now (decision 2), and
+    /// the person's clusters follow.
+    pub async fn session_changed(&self, changed: &SessionChanged) {
+        let hash = PersonHash::of(&changed.issuer, &changed.user_name);
+        let Some(person) = self.person(&hash) else {
+            return;
+        };
+        person.note(&changed.hash, None);
+        if person.set_groups(changed.groups.clone()) {
+            self.refresh_person(&person).await;
+        }
+    }
+
+    /// A session ended: what its tabs started stops; when it was the person's last session,
+    /// their core shuts down and the person is forgotten.
+    pub async fn session_ended(&self, session: &SessionHash) {
+        let Some(person) = self.person_of_session(session) else {
+            return;
+        };
+        let labels = person.forget_session(session);
+        if let Some(core) = person.running_core() {
+            for label in &labels {
+                stop_owned(&core, label);
+            }
+        }
+        if person.has_sessions() {
+            return;
+        }
+        let _lifecycle = person.lock_lifecycle().await;
+        if person.has_sessions() {
+            return;
+        }
+        self.stop_core(&person).await;
+        person.retire();
+        let mut people = lock(&self.people);
+        if people
+            .get(person.hash())
+            .is_some_and(|known| Arc::ptr_eq(known, &person))
+        {
+            people.remove(person.hash());
+        }
+    }
+
+    /// After a registry change: every running core gets its person's list again.
+    pub async fn refresh_all(&self) {
+        let people: Vec<Arc<Person>> = lock(&self.people).values().cloned().collect();
+        for person in people {
+            self.refresh_person(&person).await;
+        }
+    }
+
+    /// After missed session changes: each person's groups from their newest session.
+    pub async fn resync_groups(&self, sessions: &Sessions) {
+        let Ok(records) = sessions.list().await else {
+            return;
+        };
+        let people: Vec<Arc<Person>> = lock(&self.people).values().cloned().collect();
+        for person in people {
+            let newest = records
+                .iter()
+                .filter(|record| {
+                    PersonHash::of(&record.issuer, &record.user_name) == *person.hash()
+                })
+                .max_by_key(|record| record.access_expires_at);
+            if let Some(record) = newest {
+                if person.set_groups(record.groups.clone()) {
+                    self.refresh_person(&person).await;
+                }
+            }
+        }
+    }
+
+    /// After missed session ends: every session that is gone from the store ends here too.
+    pub async fn resync_sessions(&self, sessions: &Sessions) {
+        let Ok(records) = sessions.list().await else {
+            return;
+        };
+        let live: HashSet<SessionHash> = records.into_iter().map(|record| record.hash).collect();
+        let people: Vec<Arc<Person>> = lock(&self.people).values().cloned().collect();
+        for person in people {
+            for session in person.sessions() {
+                if !live.contains(&session) {
+                    self.session_ended(&session).await;
+                }
+            }
+        }
+    }
+
+    /// At the server's stop: every core shuts down and every person's settings are saved.
+    pub async fn shutdown_all(&self) {
+        let people: Vec<Arc<Person>> = lock(&self.people).values().cloned().collect();
+        for person in people {
+            let _lifecycle = person.lock_lifecycle().await;
+            self.stop_core(&person).await;
+        }
+    }
+
+    /// Puts the person's clusters now in their running core's list.
+    async fn refresh_person(&self, person: &Arc<Person>) {
+        let _lifecycle = person.lock_lifecycle().await;
+        let Some(list) = person.running_list() else {
+            return;
+        };
+        let clusters = self.clusters_of(person).await;
+        if let Err(error) = list.replace(clusters) {
+            tracing::warn!("a person's cluster list was not changed: {}", error.message);
+        }
+    }
+
     async fn start_core(&self, person: &Arc<Person>) -> Result<AppCore, CommandFailure> {
         let list =
             SourceList::new(self.clusters_of(person).await).map_err(CommandFailure::Error)?;
@@ -251,7 +361,7 @@ impl Users {
         let core = AppCore::start_with_source(
             paths,
             secrets,
-            ClusterSource::List(list),
+            ClusterSource::List(list.clone()),
             SettingsPolicy::Web,
         )
         .await
@@ -261,6 +371,7 @@ impl Users {
         person.set_running(RunningCore {
             core: core.clone(),
             forwarder,
+            list,
         });
         Ok(core)
     }

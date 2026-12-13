@@ -144,6 +144,15 @@ pub struct SessionEnded {
     pub cause: EndCause,
 }
 
+/// A session that was created or refreshed, with its person's groups now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionChanged {
+    pub hash: SessionHash,
+    pub issuer: String,
+    pub user_name: String,
+    pub groups: Vec<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionLimits {
     pub idle: TimeDelta,
@@ -165,6 +174,7 @@ pub struct Sessions {
     audit: Audit,
     limits: SessionLimits,
     ended: broadcast::Sender<SessionEnded>,
+    changed: broadcast::Sender<SessionChanged>,
     activity: Mutex<HashMap<SessionHash, DateTime<Utc>>>,
 }
 
@@ -180,12 +190,14 @@ impl Sessions {
         limits: SessionLimits,
     ) -> Self {
         let (ended, _) = broadcast::channel(256);
+        let (changed, _) = broadcast::channel(256);
         Self {
             store,
             clock,
             audit,
             limits,
             ended,
+            changed,
             activity: Mutex::new(HashMap::new()),
         }
     }
@@ -197,6 +209,20 @@ impl Sessions {
     /// Every session that ends from now on, with its cause.
     pub fn subscribe_ended(&self) -> broadcast::Receiver<SessionEnded> {
         self.ended.subscribe()
+    }
+
+    /// Every session that is created or refreshed from now on.
+    pub fn subscribe_changed(&self) -> broadcast::Receiver<SessionChanged> {
+        self.changed.subscribe()
+    }
+
+    fn announce_changed(&self, record: &SessionRecord) {
+        let _ = self.changed.send(SessionChanged {
+            hash: record.hash.clone(),
+            issuer: record.issuer.clone(),
+            user_name: record.user_name.clone(),
+            groups: record.groups.clone(),
+        });
     }
 
     /// Creates a session. When the person already has `per_user` sessions, the oldest end
@@ -238,6 +264,7 @@ impl Sessions {
             self.end(&old.hash, EndCause::SessionLimit, None).await?;
         }
         self.store.insert(record.clone()).await?;
+        self.announce_changed(&record);
         Ok((id, record))
     }
 
@@ -265,6 +292,15 @@ impl Sessions {
     /// Writes a changed record; `false` when the session ended meanwhile.
     pub async fn save(&self, record: SessionRecord) -> Result<bool, SessionError> {
         Ok(self.store.update(record).await?)
+    }
+
+    /// `save` for a refreshed record, whose groups may have changed: announced when saved.
+    pub async fn save_refreshed(&self, record: SessionRecord) -> Result<bool, SessionError> {
+        let saved = self.store.update(record.clone()).await?;
+        if saved {
+            self.announce_changed(&record);
+        }
+        Ok(saved)
     }
 
     /// The later of the stored and the in-memory last activity.

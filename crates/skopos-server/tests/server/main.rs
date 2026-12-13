@@ -12,6 +12,7 @@ mod lifecycle;
 mod logout;
 mod people;
 mod refresh;
+mod registry_changes;
 mod session_api;
 mod sign_in;
 mod static_files;

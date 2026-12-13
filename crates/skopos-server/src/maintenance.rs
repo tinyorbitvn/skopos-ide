@@ -8,15 +8,21 @@ use tokio::task::JoinHandle;
 use crate::oidc::{provider, refresh};
 use crate::state::AppState;
 use crate::transport;
+use crate::users::follow;
 
 /// Starts the server's background tasks.
 pub fn spawn_background(state: &AppState) -> Vec<JoinHandle<()>> {
-    vec![
+    let mut tasks = vec![
         state.sessions.spawn_removed_forwarder(),
         transport::spawn_session_watcher(Arc::clone(&state.sessions), state.tabs.clone()),
         provider::spawn_discovery(state.clone()),
         spawn_maintenance(state.clone()),
-    ]
+    ];
+    tasks.extend(follow::spawn(
+        Arc::clone(&state.users),
+        Arc::clone(&state.sessions),
+    ));
+    tasks
 }
 
 fn spawn_maintenance(state: AppState) -> JoinHandle<()> {

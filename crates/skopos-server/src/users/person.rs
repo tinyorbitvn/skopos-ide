@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, Utc};
 use skopos_core::app_core::AppCore;
+use skopos_core::catalog::source::SourceList;
 use skopos_core::cluster::ConnectionState;
 use skopos_core::kubeconfig::ClusterId;
 use tokio::sync::watch;
@@ -20,6 +21,7 @@ use crate::sessions::SessionHash;
 pub(crate) struct RunningCore {
     pub(crate) core: AppCore,
     pub(crate) forwarder: JoinHandle<()>,
+    pub(crate) list: SourceList,
 }
 
 struct PersonState {
@@ -113,6 +115,10 @@ impl Person {
         lock(&self.state).retired
     }
 
+    pub fn has_sessions(&self) -> bool {
+        !self.sessions.borrow().is_empty()
+    }
+
     /// How many streams the person holds now.
     pub fn stream_count(&self) -> usize {
         lock(&self.state).streams
@@ -176,6 +182,38 @@ impl Person {
 
     fn end_connecting(&self, id: &str) {
         lock(&self.state).connecting.remove(id);
+    }
+
+    /// Sets the groups; `true` when they changed.
+    pub(crate) fn set_groups(&self, groups: Vec<String>) -> bool {
+        let mut state = lock(&self.state);
+        if state.groups == groups {
+            return false;
+        }
+        state.groups = groups;
+        true
+    }
+
+    pub(crate) fn running_list(&self) -> Option<SourceList> {
+        lock(&self.state)
+            .running
+            .as_ref()
+            .map(|running| running.list.clone())
+    }
+
+    /// Forgets `session`; returns the window labels its tabs used.
+    pub(crate) fn forget_session(&self, session: &SessionHash) -> Vec<String> {
+        let labels = lock(&self.state).labels.remove(session).unwrap_or_default();
+        self.sessions.send_if_modified(|sessions| {
+            let before = sessions.len();
+            sessions.retain(|known| known != session);
+            sessions.len() != before
+        });
+        labels.into_iter().collect()
+    }
+
+    pub(crate) fn retire(&self) {
+        lock(&self.state).retired = true;
     }
 }
 

@@ -20,6 +20,7 @@ use skopos_server::server::{self, RunningServer};
 use skopos_server::sessions::memory::MemorySessionStore;
 use skopos_server::sessions::NewSession;
 use skopos_server::transport::tabs::TabCloseHook;
+use skopos_server::users::person::Person;
 use skopos_server::users::settings::MemorySettingsStore;
 use skopos_server::users::PersonHash;
 use tokio_tungstenite::tungstenite;
@@ -159,6 +160,7 @@ pub struct TestServer {
     pub store: Arc<MemorySessionStore>,
     pub settings: Arc<MemorySettingsStore>,
     pub users_root: PathBuf,
+    pub registry: Arc<MemoryClusterStore>,
     pub client: reqwest::Client,
     base: String,
     _dir: tempfile::TempDir,
@@ -224,9 +226,10 @@ impl TestServer {
         options.version = setup.version;
         options.tab_close_hook = setup.tab_close_hook;
         options.commands = setup.commands;
-        options.cluster_store = Arc::new(MemoryClusterStore::new(
+        let registry = Arc::new(MemoryClusterStore::new(
             setup.clusters.into_iter().collect(),
         ));
+        options.cluster_store = registry.clone();
         options.entry_rules = EntryRules {
             loopback_http: true,
         };
@@ -252,6 +255,7 @@ impl TestServer {
             store,
             settings,
             users_root,
+            registry,
             client,
             base,
             _dir: dir,
@@ -323,6 +327,10 @@ impl TestServer {
             .state()
             .users
             .stream_count(&self.person_hash(user))
+    }
+
+    pub fn person(&self, user: &str) -> Option<Arc<Person>> {
+        self.server.state().users.person(&self.person_hash(user))
     }
 }
 

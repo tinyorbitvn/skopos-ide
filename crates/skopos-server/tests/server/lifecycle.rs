@@ -1,8 +1,11 @@
 use chrono::TimeDelta;
+use serde_json::json;
 use skopos_server::maintenance::run_maintenance_once;
+use skopos_server::sessions::EndCause;
 use skopos_server::transport::tabs::window_label;
 use skopos_server::users::settings::SettingsFiles;
 
+use crate::clusters::{entry_files, fake, next_channel_event, pods_subscribe_body};
 use crate::support::{wait_until, Setup, TestServer};
 
 const TAB: &str = "tab-0001";
@@ -100,5 +103,126 @@ async fn settings_are_restored_before_the_core_starts_and_saved_after_it_stops()
     assert_eq!(
         stored.0.get("probe.json").map(Vec::as_slice),
         Some(&b"{\"probe\":2}"[..])
+    );
+}
+
+fn alpha_setup(kube: &skopos_fakekube::FakeKube) -> Setup {
+    let mut setup = Setup::new();
+    setup.clusters = vec![(
+        "alpha".to_string(),
+        entry_files("Alpha", &kube.url(), "alpha-token", "[{name: team-a}]"),
+    )];
+    setup
+}
+
+/// Connects alpha and opens a watch on `tab`'s `channel`; returns once its snapshot arrived.
+async fn watch_pods(
+    server: &TestServer,
+    cookie: &str,
+    tab: &str,
+    channel: u32,
+) -> crate::support::Socket {
+    let mut socket = server.connect(cookie, tab).await;
+    let connected = server
+        .call(cookie, tab, "cluster_connect", r#"{"id":"alpha"}"#)
+        .await;
+    assert_eq!(
+        connected.json()["ok"]["status"],
+        json!("connected"),
+        "{}",
+        connected.body
+    );
+    let body = pods_subscribe_body("alpha", channel);
+    let subscribed = server.call(cookie, tab, "resources_subscribe", &body).await;
+    assert!(subscribed.json()["ok"].is_string(), "{}", subscribed.body);
+    next_channel_event(&mut socket, channel, "snapshot").await;
+    socket
+}
+
+#[tokio::test]
+async fn every_way_a_session_ends_stops_its_streams_and_the_last_one_the_core() {
+    let kube = fake().await;
+    let server = TestServer::start(alpha_setup(&kube)).await;
+    let causes = [
+        EndCause::SignOut,
+        EndCause::BackchannelLogout,
+        EndCause::RefreshRefused,
+        EndCause::RefreshFailed,
+        EndCause::IdleLimit,
+        EndCause::AbsoluteLimit,
+        EndCause::RecordDeleted,
+        EndCause::LeftSignInGroups,
+        EndCause::SessionLimit,
+    ];
+    for cause in causes {
+        let (alice, record) = server.create_session("alice", &["team-a"]).await;
+        let _socket = watch_pods(&server, &alice, TAB, 7).await;
+        let person = server.person("alice").expect("a person");
+        assert_eq!(person.stream_count(), 1, "{}", cause.as_str());
+        if cause == EndCause::RecordDeleted {
+            assert!(server.store.remove_externally(&record.hash));
+        } else {
+            let ended = server
+                .server
+                .state()
+                .sessions
+                .end(&record.hash, cause, None)
+                .await
+                .expect("the store answers");
+            assert!(ended, "{}", cause.as_str());
+        }
+        wait_until(|| person.stream_count() == 0).await;
+        wait_until(|| person.is_retired()).await;
+        assert!(person.running_core().is_none(), "{}", cause.as_str());
+        assert!(server.running_core("alice").is_none(), "{}", cause.as_str());
+    }
+}
+
+#[tokio::test]
+async fn a_session_that_ends_leaves_the_persons_other_sessions_running() {
+    let kube = fake().await;
+    let server = TestServer::start(alpha_setup(&kube)).await;
+    let (first, record) = server.create_session("alice", &["team-a"]).await;
+    let (second, _) = server.create_session("alice", &["team-a"]).await;
+    let _one = watch_pods(&server, &first, TAB, 1).await;
+    let _two = watch_pods(&server, &second, TAB, 2).await;
+    let person = server.person("alice").expect("a person");
+    assert_eq!(person.stream_count(), 2);
+    server
+        .server
+        .state()
+        .sessions
+        .end(&record.hash, EndCause::SignOut, None)
+        .await
+        .expect("the store answers");
+    wait_until(|| person.stream_count() == 1).await;
+    assert!(!person.is_retired());
+    assert!(
+        server.running_core("alice").is_some(),
+        "the other session keeps the core"
+    );
+}
+
+#[tokio::test]
+async fn stopping_the_server_saves_every_persons_settings() {
+    let server = TestServer::start(Setup::new()).await;
+    let (alice, _) = server.create_session("alice", &["team-a"]).await;
+    assert_eq!(
+        server.call(&alice, TAB, "catalog_list", "").await.status,
+        200
+    );
+    let hash = server.person_hash("alice");
+    let config = server.users_root.join(hash.as_str()).join("config");
+    std::fs::write(config.join("probe.json"), b"{\"probe\":3}").expect("written");
+    let TestServer {
+        server: running,
+        settings,
+        ..
+    } = server;
+    running.shutdown().await.expect("the server stops");
+    let saved = settings.get(&hash).expect("saved");
+    assert_eq!(
+        saved.0.get("probe.json").map(Vec::as_slice),
+        Some(&b"{\"probe\":3}"[..])
     );
 }
