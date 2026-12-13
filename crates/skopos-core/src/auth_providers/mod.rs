@@ -7,6 +7,7 @@ pub mod azure;
 pub mod env;
 #[cfg(test)]
 pub(crate) mod fake;
+pub mod gcp;
 pub mod ids;
 pub mod lookup;
 pub mod refresh;
@@ -16,6 +17,7 @@ pub mod transport;
 pub use aws::{aws_endpoint_lookup, aws_token_provider, AwsFields};
 pub use azure::{azure_endpoint_lookup, azure_token_provider, AzureFields};
 pub use env::CloudEnv;
+pub use gcp::{gcp_endpoint_lookup, gcp_token_provider, GcpFields};
 pub use lookup::{ClusterEndpoint, EndpointLookup};
 
 use std::future::Future;
