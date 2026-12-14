@@ -14,6 +14,7 @@ use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
 
 use super::frames::{self, Outbound};
+use super::origin_log::shown_origin;
 use super::tabs::{window_label, TabLease, CLOSE_GOING_AWAY, CLOSE_REPLACED};
 use crate::clock::Clock;
 use crate::guards::{self, Refusal};
@@ -41,10 +42,17 @@ pub async fn ws_handler(
         Ok(record) => record,
         Err(refusal) => return refusal.into_response(),
     };
-    let origin_allowed = headers
-        .get(header::ORIGIN)
-        .is_some_and(|origin| origin.as_bytes() == state.public_origin.as_bytes());
+    let origin = headers.get(header::ORIGIN);
+    let origin_allowed =
+        origin.is_some_and(|origin| origin.as_bytes() == state.public_origin.as_bytes());
     if !origin_allowed {
+        if state.origin_log.should_log(state.clock.now()) {
+            tracing::warn!(
+                "a socket was refused for its origin: expected {}, received {}",
+                state.public_origin,
+                shown_origin(origin)
+            );
+        }
         return Refusal::Origin.into_response();
     }
     let Some(tab) = tab_from_query(query.as_deref()) else {
@@ -58,6 +66,7 @@ pub async fn ws_handler(
         .tabs
         .connect(window_label(&record.hash, &tab), record.hash.clone())
         .await;
+    state.users.note_session(&record, Some(lease.label()));
     let heartbeat = state.timings.heartbeat;
     let clock = Arc::clone(&state.clock);
     upgrade.on_upgrade(move |socket| run_socket(socket, lease, heartbeat, clock))

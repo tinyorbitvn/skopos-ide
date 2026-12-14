@@ -282,7 +282,7 @@ pub async fn refresh_session(state: &AppState, hash: SessionHash) {
     current.access_expires_at = now.checked_add_signed(lifetime).unwrap_or(now);
     current.refresh_at = Some(refresh_due(now, lifetime));
     current.refresh_failures = 0;
-    if let Err(error) = state.sessions.save(current).await {
+    if let Err(error) = state.sessions.save_refreshed(current).await {
         tracing::warn!("saving a session failed: {error}");
     }
 }

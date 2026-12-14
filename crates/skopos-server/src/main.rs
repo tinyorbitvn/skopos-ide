@@ -4,7 +4,7 @@
 use std::process::ExitCode;
 
 use skopos_server::config;
-use skopos_server::options::ServerOptions;
+use skopos_server::production::{self, ProductionEnv};
 use skopos_server::server;
 
 const LOG_FILTER_ENV: &str = "SKOPOS_LOG";
@@ -17,10 +17,6 @@ fn init_tracing() {
         .with_writer(std::io::stderr)
         .with_ansi(false)
         .try_init();
-}
-
-fn env_value(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
 #[cfg(unix)]
@@ -54,9 +50,14 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let mut options = ServerOptions::new();
-    options.replica = env_value("POD_NAME");
-    options.namespace = env_value("POD_NAMESPACE");
+    let env = ProductionEnv::from_env(&loaded.config);
+    let options = match production::server_options(&env).await {
+        Ok(options) => options,
+        Err(error) => {
+            tracing::error!("the server did not start: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let running = match server::start(loaded, options).await {
         Ok(running) => running,
         Err(error) => {

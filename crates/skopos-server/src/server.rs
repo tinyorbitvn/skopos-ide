@@ -15,6 +15,9 @@ use crate::routes;
 use crate::state::AppState;
 use crate::transport::tabs::CLOSE_GOING_AWAY;
 
+/// How long the server's stop waits for every person's core to shut down.
+pub const CORES_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(20);
+
 #[derive(Debug, thiserror::Error)]
 pub enum ServerError {
     #[error("cannot listen on {address}: {reason}")]
@@ -79,31 +82,43 @@ impl RunningServer {
         &self.state
     }
 
-    /// Stops the background tasks and the listener, and waits up to 5 s for open requests.
+    /// Stops the background tasks and the listener, waits up to 5 s for open requests, then
+    /// shuts every person's core down and saves their settings, for up to 20 s.
     pub async fn shutdown(mut self) -> std::io::Result<()> {
         self.state.tabs.close_all(CLOSE_GOING_AWAY);
         self.stop_background();
         if let Some(shutdown) = self.shutdown.take() {
             let _ = shutdown.send(());
         }
-        let Some(serve) = self.serve.take() else {
-            return Ok(());
-        };
-        let abort = serve.abort_handle();
-        match tokio::time::timeout(Duration::from_secs(5), serve).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Ok(()),
-            Err(_) => {
-                abort.abort();
-                Ok(())
+        let served = match self.serve.take() {
+            None => Ok(()),
+            Some(serve) => {
+                let abort = serve.abort_handle();
+                match tokio::time::timeout(Duration::from_secs(5), serve).await {
+                    Ok(Ok(result)) => result,
+                    Ok(Err(_)) => Ok(()),
+                    Err(_) => {
+                        abort.abort();
+                        Ok(())
+                    }
+                }
             }
+        };
+        let cores = self.state.users.shutdown_all();
+        if tokio::time::timeout(CORES_SHUTDOWN_TIMEOUT, cores)
+            .await
+            .is_err()
+        {
+            tracing::warn!("the people's cores did not shut down within 20 s");
         }
+        served
     }
 
     fn stop_background(&mut self) {
         for task in self.background.drain(..) {
             task.abort();
         }
+        self.state.background.abort_all();
     }
 }
 
