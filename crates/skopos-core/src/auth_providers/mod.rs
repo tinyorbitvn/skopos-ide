@@ -2,6 +2,24 @@
 //! kubeconfig (web spec §5.2 item 3, §5.9). The web server's AWS, Azure and GCP providers
 //! implement `TokenProvider`; `TokenLayer` puts the token on every request of the client.
 
+pub mod aws;
+pub mod azure;
+pub mod env;
+#[cfg(test)]
+pub(crate) mod fake;
+pub mod gcp;
+pub mod ids;
+pub mod lookup;
+pub mod refresh;
+pub mod sigv4;
+pub mod transport;
+
+pub use aws::{aws_endpoint_lookup, aws_token_provider, AwsFields};
+pub use azure::{azure_endpoint_lookup, azure_token_provider, AzureFields};
+pub use env::CloudEnv;
+pub use gcp::{gcp_endpoint_lookup, gcp_token_provider, GcpFields};
+pub use lookup::{ClusterEndpoint, EndpointLookup};
+
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -371,5 +389,71 @@ mod tests {
         assert_eq!(token.bearer.expose(), "abc");
         assert_eq!(token.expires_at, None);
         assert_eq!(format!("{:?}", token.bearer), "‹redacted›");
+    }
+
+    /// An API server that answers every path as `/version` does on a cluster.
+    async fn version_server() -> String {
+        let router = axum::Router::new().fallback(|| async {
+            axum::Json(serde_json::json!({
+                "major": "1",
+                "minor": "37",
+                "gitVersion": "v1.37.0",
+                "gitCommit": "fake",
+                "gitTreeState": "clean",
+                "buildDate": "2026-01-01T00:00:00Z",
+                "goVersion": "go1.25",
+                "compiler": "gc",
+                "platform": "linux/amd64",
+            }))
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        format!("http://{address}")
+    }
+
+    fn kube_client(server: &str, provider: Arc<dyn TokenProvider>) -> kube::Client {
+        let config = kube::Config::new(server.parse::<http::Uri>().unwrap());
+        kube::client::ClientBuilder::try_from(config)
+            .unwrap()
+            .with_layer(&TokenLayer::new(provider))
+            .build()
+    }
+
+    /// What a caller of `kube` sees when the provider fails (program map §7, "From package A").
+    #[tokio::test]
+    async fn kube_shows_a_provider_failing_before_the_first_request() {
+        let server = version_server().await;
+        let provider = Counting::new(None);
+        provider.failing.store(true, Ordering::SeqCst);
+        let client = kube_client(&server, provider.clone());
+
+        let error = IpcError::from(client.apiserver_version().await.unwrap_err());
+
+        assert_eq!(provider.calls(), 1);
+        assert_eq!(error.code, ErrorCode::Unreachable);
+        assert_eq!(
+            error.message,
+            "ServiceError: Getting a token failed: the role cannot be assumed"
+        );
+    }
+
+    #[tokio::test]
+    async fn kube_shows_a_provider_that_starts_failing_later() {
+        let server = version_server().await;
+        // Expires within the minute a token is renewed ahead, so each request asks again.
+        let provider = Counting::new(Some(SignedDuration::from_secs(30)));
+        let client = kube_client(&server, provider.clone());
+        client.apiserver_version().await.unwrap();
+
+        provider.failing.store(true, Ordering::SeqCst);
+        let error = IpcError::from(client.apiserver_version().await.unwrap_err());
+
+        assert_eq!(provider.calls(), 2);
+        assert_eq!(error.code, ErrorCode::Unreachable);
+        assert_eq!(
+            error.message,
+            "ServiceError: Getting a token failed: the role cannot be assumed"
+        );
     }
 }
