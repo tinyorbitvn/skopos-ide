@@ -204,7 +204,14 @@ impl GkeEndpointLookup {
                 &format!("https://{}", endpoint.trim()),
                 &ca,
             ),
-            _ => Err(IpcError::new(
+            (Some(_), None) => Err(IpcError::new(
+                ErrorCode::Unreachable,
+                format!(
+                    "GKE cluster {} has no cluster CA certificate yet.",
+                    self.cluster_name
+                ),
+            )),
+            (None, _) => Err(IpcError::new(
                 ErrorCode::Unreachable,
                 format!(
                     "GKE cluster {} has no API server address yet.",
@@ -400,6 +407,43 @@ mod tests {
         assert_eq!(
             lookup.endpoint().await.unwrap_err().message,
             "GKE clusters.get sent an answer that could not be read."
+        );
+    }
+
+    #[tokio::test]
+    async fn an_address_without_a_ca_and_a_ca_without_an_address_are_told_apart() {
+        let (fake, env) = pod().await;
+        fake.answer(200, JSON, TOKEN_ANSWER);
+        fake.answer(
+            200,
+            JSON,
+            r#"{"name":"prod-gke","endpoint":"34.1.2.3","masterAuth":{}}"#,
+        );
+        fake.answer(
+            200,
+            JSON,
+            r#"{"name":"prod-gke","endpoint":"34.1.2.3","masterAuth":{"clusterCaCertificate":"  "}}"#,
+        );
+        fake.answer(
+            200,
+            JSON,
+            r#"{"name":"prod-gke","masterAuth":{"clusterCaCertificate":"LS0tLS1CRUdJTg=="}}"#,
+        );
+        let lookup = gcp_endpoint_lookup(&fields(), &env).unwrap();
+
+        for _ in 0..2 {
+            let no_ca = lookup.endpoint().await.unwrap_err();
+            assert_eq!(no_ca.code, ErrorCode::Unreachable);
+            assert_eq!(
+                no_ca.message,
+                "GKE cluster prod-gke has no cluster CA certificate yet."
+            );
+        }
+        let no_address = lookup.endpoint().await.unwrap_err();
+        assert_eq!(no_address.code, ErrorCode::Unreachable);
+        assert_eq!(
+            no_address.message,
+            "GKE cluster prod-gke has no API server address yet."
         );
     }
 

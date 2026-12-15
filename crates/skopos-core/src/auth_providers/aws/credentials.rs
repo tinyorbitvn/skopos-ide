@@ -79,6 +79,8 @@ impl Renewable for AwsCredentials {
 /// Gives AWS credentials, cached and renewed by the source.
 pub trait AwsCredentialSource: Send + Sync {
     fn credentials(&self) -> BoxFuture<'_, CoreResult<AwsCredentials>>;
+    /// The step a credentials call runs when nothing is cached, named when its time runs out.
+    fn step(&self) -> &'static str;
 }
 
 /// The pod's own credentials for clusters in `region`, shared by all of them through `env`:
@@ -174,7 +176,10 @@ impl AssumedRole {
     }
 
     async fn exchange(&self) -> CoreResult<AwsCredentials> {
-        let base = self.base.credentials().await?;
+        // One deadline for both calls: the base credentials (a call of their own when nothing
+        // is cached) and AssumeRole.
+        let deadline = tokio::time::Instant::now() + transport::CLOUD_TIMEOUT;
+        let base = transport::within(deadline, self.base.step(), self.base.credentials()).await?;
         let body = form_urlencoded::Serializer::new(String::new())
             .append_pair("Action", "AssumeRole")
             .append_pair("Version", sts::VERSION)
@@ -205,7 +210,12 @@ impl AssumedRole {
         for (name, value) in &signed {
             request = request.header(*name, transport::sensitive_header(value)?);
         }
-        let answer = transport::send(STEP_ASSUME_ROLE, request.body(body)).await?;
+        let answer = transport::within(
+            deadline,
+            STEP_ASSUME_ROLE,
+            transport::send(STEP_ASSUME_ROLE, request.body(body)),
+        )
+        .await?;
         sts::credentials(
             STEP_ASSUME_ROLE,
             &answer,
@@ -218,6 +228,10 @@ impl AssumedRole {
 impl AwsCredentialSource for AssumedRole {
     fn credentials(&self) -> BoxFuture<'_, CoreResult<AwsCredentials>> {
         Box::pin(self.cache.get(&*self.io.clock, self.exchange()))
+    }
+
+    fn step(&self) -> &'static str {
+        STEP_ASSUME_ROLE
     }
 }
 
@@ -264,6 +278,10 @@ impl WebIdentity {
 impl AwsCredentialSource for WebIdentity {
     fn credentials(&self) -> BoxFuture<'_, CoreResult<AwsCredentials>> {
         Box::pin(self.cache.get(&*self.io.clock, self.exchange()))
+    }
+
+    fn step(&self) -> &'static str {
+        STEP_WEB_IDENTITY
     }
 }
 
@@ -322,6 +340,10 @@ impl PodIdentityAgent {
 impl AwsCredentialSource for PodIdentityAgent {
     fn credentials(&self) -> BoxFuture<'_, CoreResult<AwsCredentials>> {
         Box::pin(self.cache.get(&*self.io.clock, self.fetch()))
+    }
+
+    fn step(&self) -> &'static str {
+        STEP_POD_IDENTITY
     }
 }
 
@@ -1060,5 +1082,104 @@ mod tests {
         for secret in [ACCESS_KEY_ID, SECRET_ACCESS_KEY, SESSION_TOKEN] {
             assert!(!debug.contains(secret));
         }
+    }
+
+    /// A base source that gives the pod's keys after `delay` on Tokio's clock, or never when
+    /// `delay` is `None`.
+    struct SlowBase {
+        delay: Option<Duration>,
+    }
+
+    impl AwsCredentialSource for SlowBase {
+        fn credentials(&self) -> BoxFuture<'_, CoreResult<AwsCredentials>> {
+            let delay = self.delay;
+            Box::pin(async move {
+                let Some(delay) = delay else {
+                    return std::future::pending::<CoreResult<AwsCredentials>>().await;
+                };
+                tokio::time::sleep(delay).await;
+                Ok(AwsCredentials {
+                    access_key_id: Secret::new(ACCESS_KEY_ID),
+                    secret_access_key: Secret::new(SECRET_ACCESS_KEY),
+                    session_token: Secret::new(SESSION_TOKEN),
+                    expires_at: at("2026-12-12T11:00:00Z"),
+                    renew_at: at("2026-12-12T10:45:00Z"),
+                })
+            })
+        }
+
+        fn step(&self) -> &'static str {
+            "Test base step"
+        }
+    }
+
+    fn viewer_over(base: Arc<dyn AwsCredentialSource>, fake: &FakeCloud) -> AssumedRole {
+        AssumedRole::new(
+            base,
+            "eu-west-1",
+            VIEWER,
+            fake.base.clone(),
+            CloudIo {
+                http: transport::cloud_http_client().unwrap(),
+                files: FakeFiles::new(),
+                clock: FixedClock::at(NOW),
+            },
+        )
+        .unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_base_step_that_never_answers_is_named_at_the_deadline() {
+        let fake = FakeCloud::start().await;
+        let role = viewer_over(Arc::new(SlowBase { delay: None }), &fake);
+        let started = tokio::time::Instant::now();
+
+        let error = tokio::time::timeout(Duration::from_secs(120), role.credentials())
+            .await
+            .expect("cut at its deadline, not hung")
+            .unwrap_err();
+
+        assert_eq!(error.code, ErrorCode::Unreachable);
+        assert_eq!(error.message, "Test base step did not answer in time.");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= transport::CLOUD_TIMEOUT
+                && elapsed < transport::CLOUD_TIMEOUT + Duration::from_secs(1),
+            "{elapsed:?}"
+        );
+        assert!(fake.seen().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_deadline_covers_the_base_step_and_assume_role() {
+        let fake = FakeCloud::start().await;
+        fake.answer_after(
+            Duration::from_secs(60),
+            200,
+            XML,
+            sts_answer("AssumeRole", POD_KEYS, "2026-12-12T11:00:00Z"),
+        );
+        let role = viewer_over(
+            Arc::new(SlowBase {
+                delay: Some(Duration::from_secs(6)),
+            }),
+            &fake,
+        );
+        let started = tokio::time::Instant::now();
+
+        let error = tokio::time::timeout(Duration::from_secs(120), role.credentials())
+            .await
+            .expect("cut at its deadline, not hung")
+            .unwrap_err();
+
+        assert_eq!(error.code, ErrorCode::Unreachable);
+        assert_eq!(error.message, "STS AssumeRole did not answer in time.");
+        let elapsed = started.elapsed();
+        // 6 s for the base and 4 s for AssumeRole: one 10 s deadline, not 6 s and then 10 s.
+        assert!(
+            elapsed >= transport::CLOUD_TIMEOUT
+                && elapsed < transport::CLOUD_TIMEOUT + Duration::from_secs(1),
+            "{elapsed:?}"
+        );
     }
 }

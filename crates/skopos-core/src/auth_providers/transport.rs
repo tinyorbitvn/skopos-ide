@@ -3,6 +3,7 @@
 //! credential or an answer body that could hold one (spec §7).
 
 use std::fmt;
+use std::future::Future;
 use std::time::Duration;
 
 use reqwest::header::{HeaderMap, HeaderValue};
@@ -10,12 +11,14 @@ use reqwest::StatusCode;
 use url::Url;
 use zeroize::Zeroizing;
 
-use crate::error::{error_chain, CoreResult, ErrorCode, IpcError};
+use crate::error::{error_chain, sanitize_text, CoreResult, ErrorCode, IpcError};
 use crate::secrets::Secret;
 
 /// A cloud call runs while a connect waits for its first token, and that wait ends after 15 s
-/// (`ConnectTimeouts::version`, `cluster/connect.rs`). A call that hangs fails before it, with
-/// its own step's name.
+/// (`ConnectTimeouts::version`, `cluster/connect.rs`). A call that hangs fails after this long
+/// with its own step's name. The two calls of a `roleArn` chain (the pod's credentials, then
+/// STS AssumeRole) share one such deadline (`within`); an endpoint lookup gets its credentials
+/// under that deadline, then calls DescribeCluster under a deadline of its own.
 pub const CLOUD_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The largest answer a step reads is an AKS kubeconfig or an EKS cluster description, a few
@@ -226,17 +229,37 @@ fn is_code(code: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 
-/// `text` with every run of white space and control characters made one space, cut after
-/// `MESSAGE_CHARS` characters with `…`.
+/// `text` with every run of white space and control characters made one space, then
+/// sanitized as `IpcError` text is, then cut after `MESSAGE_CHARS` characters with `…`.
+/// Sanitizing before the cut means a credential across the cut is removed whole, not left
+/// as a piece the sanitizer no longer recognises.
 fn one_line(text: &str) -> String {
     let flat = text
         .split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
-    match flat.char_indices().nth(MESSAGE_CHARS) {
-        Some((end, _)) => format!("{}…", &flat[..end]),
-        None => flat,
+    let clean = sanitize_text(&flat);
+    match clean.char_indices().nth(MESSAGE_CHARS) {
+        Some((end, _)) => format!("{}…", &clean[..end]),
+        None => clean,
+    }
+}
+
+/// `work`, the call of `step`, cut at `deadline`: it then fails as `<step> did not answer in
+/// time.` (`Unreachable`), the text of a call that ran out of its client's time. Calls given
+/// one deadline share its time.
+pub async fn within<T>(
+    deadline: tokio::time::Instant,
+    step: &str,
+    work: impl Future<Output = CoreResult<T>>,
+) -> CoreResult<T> {
+    match tokio::time::timeout_at(deadline, work).await {
+        Ok(result) => result,
+        Err(_) => Err(IpcError::new(
+            ErrorCode::Unreachable,
+            format!("{step} did not answer in time."),
+        )),
     }
 }
 
@@ -360,6 +383,49 @@ mod tests {
         assert_eq!(
             error.message,
             format!("Test step answered HTTP 400. {kept}…")
+        );
+    }
+
+    #[test]
+    fn a_token_across_the_cut_leaves_nothing_of_itself() {
+        // 296 characters before the token, so the cut at 300 falls inside it.
+        let token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJza29wb3MifQ.c2lnbmF0dXJlLXZhbHVl";
+        let message = format!("{} {token}", "a".repeat(295));
+        let error = status_error("Test step", StatusCode::BAD_REQUEST, None, Some(&message));
+        assert!(
+            error
+                .message
+                .starts_with("Test step answered HTTP 400. aaa"),
+            "{}",
+            error.message
+        );
+        assert!(
+            !error.message.contains("eyJ"),
+            "no part of the token is left: {}",
+            error.message
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_call_cut_at_its_deadline_names_its_step() {
+        let deadline = tokio::time::Instant::now() + CLOUD_TIMEOUT;
+        let error = within(
+            deadline,
+            "Test step",
+            std::future::pending::<CoreResult<()>>(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Unreachable);
+        assert_eq!(error.message, "Test step did not answer in time.");
+        assert!(tokio::time::Instant::now() >= deadline);
+        let later = tokio::time::Instant::now() + CLOUD_TIMEOUT;
+        assert_eq!(
+            within(later, "Test step", async { Ok::<_, IpcError>(7) })
+                .await
+                .ok(),
+            Some(7),
+            "a call that ends in time gives its answer"
         );
     }
 
