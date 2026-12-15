@@ -3,6 +3,7 @@
 
 mod fixture;
 mod logs;
+mod mirror;
 mod secrets;
 mod watch;
 mod wiring;
