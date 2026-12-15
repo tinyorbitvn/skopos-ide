@@ -6,16 +6,20 @@
 use serde::Deserialize;
 use serde_json::Value;
 use skopos_core::kubeconfig::ClusterId;
-use skopos_core::resources::{DataChange, ResourceRef};
+use skopos_core::resources::{DataChange, DrainOptions, ResourceRef, SecretChange};
+use tokio::sync::mpsc;
 
-use super::args::{answer, parse_args};
-use super::{CallContext, CommandResult, CommandSpec, CommandTable};
+use super::args::{answer, parse_args, to_result};
+use super::{CallContext, CommandFailure, CommandResult, CommandSpec, CommandTable};
 use crate::audit::AuditTarget;
 
 /// Commands of this file that the desktop does not have.
 pub const WEB_ONLY: &[&str] = &[];
 /// Desktop commands of this file that the web never registers.
 pub const LEFT_OUT: &[&str] = &["service_account_kubeconfig_save"];
+
+/// A drain's events wait here while the tab's socket catches up, as on the desktop.
+pub const DRAIN_BACKLOG: usize = 64;
 
 /// Adds this file's commands to `table`.
 pub fn register(table: &mut CommandTable) {
@@ -66,6 +70,21 @@ pub fn register(table: &mut CommandTable) {
     table.register(
         "ingress_class_set_default",
         CommandSpec::new(ingress_class_set_default).audited(default_class_audit),
+    );
+    table.register("secret_reveal", CommandSpec::new(secret_reveal));
+    table.register(
+        "secret_update",
+        CommandSpec::new(secret_update).audited(secret_update_audit),
+    );
+    table.register(
+        "node_drain_start",
+        CommandSpec::new(node_drain_start)
+            .streaming()
+            .audited(drain_audit),
+    );
+    table.register(
+        "node_drain_cancel",
+        CommandSpec::new(node_drain_cancel).audited(drain_cancel_audit),
     );
 }
 
@@ -159,6 +178,22 @@ fn job_suspend_audit(args: &Value) -> AuditTarget {
 
 fn default_class_audit(args: &Value) -> AuditTarget {
     named_audit("set-default", "IngressClass", args)
+}
+
+/// The line of `secret_update`: the Secret, never a key's value.
+fn secret_update_audit(args: &Value) -> AuditTarget {
+    named_audit("update", "Secret", args)
+}
+
+/// The line of `node_drain_start`: the cluster and the node. Its `ok` says the drain
+/// started; how it ended is the stream's `finished` event.
+fn drain_audit(args: &Value) -> AuditTarget {
+    named_audit("drain", "Node", args)
+}
+
+/// The line of `node_drain_cancel`, which names the drain by its id only.
+fn drain_cancel_audit(_args: &Value) -> AuditTarget {
+    AuditTarget::verb("cancel-drain").kind("Node")
 }
 
 #[derive(Deserialize)]
@@ -402,4 +437,106 @@ async fn ingress_class_set_default(context: CallContext, args: Value) -> Command
             .ingress_class_set_default(&args.cluster_id, &args.name)
             .await,
     )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RevealArgs {
+    cluster_id: ClusterId,
+    namespace: String,
+    name: String,
+    key: String,
+}
+
+/// One key's value, when the cluster shows Secret values; core refuses it otherwise. A read:
+/// it writes no audit line.
+async fn secret_reveal(context: CallContext, args: Value) -> CommandResult {
+    let args: RevealArgs = parse_args(&args)?;
+    let person = context.person().await?;
+    answer(
+        person
+            .core()
+            .secret_reveal(&args.cluster_id, &args.namespace, &args.name, &args.key)
+            .await,
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SecretUpdateArgs {
+    cluster_id: ClusterId,
+    namespace: String,
+    name: String,
+    resource_version: String,
+    changes: Vec<SecretChange>,
+}
+
+async fn secret_update(context: CallContext, args: Value) -> CommandResult {
+    let args: SecretUpdateArgs = parse_args(&args)?;
+    let person = context.person().await?;
+    answer(
+        person
+            .core()
+            .secret_update(
+                &args.cluster_id,
+                &args.namespace,
+                &args.name,
+                &args.resource_version,
+                args.changes,
+            )
+            .await,
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DrainArgs {
+    cluster_id: ClusterId,
+    name: String,
+    options: DrainOptions,
+}
+
+/// Starts draining the node, streams its events to `onEvent` and returns the drain's id.
+/// The drain belongs to the tab and stops when its socket closes (`users::stop_owned`) or
+/// a send to it fails.
+async fn node_drain_start(context: CallContext, args: Value) -> CommandResult {
+    let parsed: DrainArgs = parse_args(&args)?;
+    let person = context.person().await?;
+    let stream = context.open_stream(&person, &args, "onEvent")?;
+    let (tx, mut rx) = mpsc::channel(DRAIN_BACKLOG);
+    let core = person.core().clone();
+    let id = core
+        .node_drain_start(
+            &parsed.cluster_id,
+            &parsed.name,
+            parsed.options,
+            tx,
+            &context.window_label,
+        )
+        .await
+        .map_err(CommandFailure::Error)?;
+    let stream = stream.confirm(&context, || core.node_drain_cancel(&id))?;
+    let drain = id.clone();
+    tokio::spawn(async move {
+        while let Some(event) = rx.recv().await {
+            if !stream.channel().send(&event) {
+                core.node_drain_cancel(&drain);
+                break;
+            }
+        }
+    });
+    to_result(&id)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DrainCancelArgs {
+    drain_id: String,
+}
+
+async fn node_drain_cancel(context: CallContext, args: Value) -> CommandResult {
+    let DrainCancelArgs { drain_id } = parse_args(&args)?;
+    let person = context.person().await?;
+    person.core().node_drain_cancel(&drain_id);
+    to_result(&())
 }
