@@ -147,6 +147,11 @@ impl FakeCloud {
     pub fn bare_env(&self, clock: Arc<dyn Clock>) -> CloudEnv {
         cloud_env(&self.base, BTreeMap::new(), clock)
     }
+
+    /// From now on the three token endpoints answer 403.
+    pub fn fail_tokens(&self) {
+        self.state.fail_tokens.store(true, Ordering::SeqCst);
+    }
 }
 
 /// Every cloud endpoint at `base`, the pod's `variables`, core's clock read from `clock`.
@@ -166,6 +171,15 @@ fn cloud_env(base: &Url, variables: BTreeMap<String, String>, clock: Arc<dyn Clo
             gcp_metadata: base.clone(),
             gcp_container: base.clone(),
         },
+    )
+}
+
+/// A pod with no cloud identity and no cloud: for the tests of the other two kinds.
+pub fn no_cloud(clock: Arc<dyn Clock>) -> CloudEnv {
+    cloud_env(
+        &Url::parse("http://127.0.0.1:1/").expect("url"),
+        BTreeMap::new(),
+        clock,
     )
 }
 

@@ -7,17 +7,26 @@ use std::sync::{Arc, Mutex, PoisonError};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use serde_json::{json, Map, Value};
-use skopos_fakekube::FakeKube;
+use skopos_core::auth_providers::CloudEnv;
+use skopos_fakekube::{service_account_jwt, FakeKube};
 use skopos_server::clock::ManualClock;
 use skopos_server::config::ServerConfig;
 use skopos_server::credentials::in_cluster::InClusterEnv;
-use skopos_server::production::{ProductionEnv, POD_NAMESPACE_ENV};
+use skopos_server::credentials::production::jobs::CredentialJobs;
+use skopos_server::credentials::production::kube_credentials;
+use skopos_server::credentials::production::source::KubeCredentials;
+use skopos_server::credentials::CredentialSource;
+use skopos_server::options::ServerOptions;
+use skopos_server::production::{LateParts, ProductionEnv, POD_NAMESPACE_ENV};
+use skopos_server::registry::production::cluster_store;
 use skopos_server::registry::production::secret_store::{secret_name, CLUSTER_KIND, KIND_LABEL};
-use skopos_server::registry::{EntryFiles, CA_KEY, CONFIG_KEY, RENEWED_TOKEN_KEY, TOKEN_KEY};
+use skopos_server::registry::{
+    ClusterStore, EntryFiles, RegistryEntry, CA_KEY, CONFIG_KEY, RENEWED_TOKEN_KEY, TOKEN_KEY,
+};
 use tempfile::TempDir;
 
-use crate::clusters::{fake, test_ca};
-use crate::support::start_time;
+use crate::clusters::{entry_files, fake, test_ca};
+use crate::support::{start_time, wait_until, Setup, TestServer};
 
 /// The pod's namespace, where its registry Secrets live.
 pub const NAMESPACE: &str = "skopos";
@@ -159,4 +168,121 @@ pub fn capture_logs() -> (Captured, tracing::subscriber::DefaultGuard) {
         .with_max_level(tracing::Level::DEBUG)
         .finish();
     (captured, tracing::subscriber::set_default(subscriber))
+}
+
+/// Who the target's tokens stand for: the ServiceAccount `skopos-web` of the namespace
+/// `skopos-web`, as the target chart makes it.
+pub const TARGET_ACCOUNT: &str = "system:serviceaccount:skopos-web:skopos-web";
+pub const REVIEWS_PATH: &str = "/apis/authentication.k8s.io/v1/selfsubjectreviews";
+
+/// A target cluster that issues ServiceAccount JWTs through TokenRequest.
+pub struct Target {
+    pub kube: FakeKube,
+}
+
+impl Target {
+    pub async fn start() -> Target {
+        let kube = fake().await;
+        kube.add_service_account("skopos-web", "skopos-web");
+        kube.issue_service_account_tokens(true);
+        Target { kube }
+    }
+
+    /// A JWT of the target's ServiceAccount from `issued_at` to `expires_at` (seconds since
+    /// 1970), accepted as `label`.
+    pub fn token(&self, label: &str, issued_at: i64, expires_at: i64) -> String {
+        let token = service_account_jwt(
+            "skopos-web",
+            "skopos-web",
+            issued_at.unsigned_abs(),
+            expires_at.unsigned_abs(),
+        );
+        self.kube.accept_token(label, TARGET_ACCOUNT, &token);
+        token
+    }
+
+    /// This cluster's `serviceAccountToken` entry with `token`.
+    pub fn entry(&self, token: &str) -> EntryFiles {
+        entry_files("Alpha", &self.kube.url(), token, "[{name: team-a}]")
+    }
+}
+
+/// A test server of `env`: its Secret store, `credentials`, clock, gates and background tasks.
+pub async fn server_with(
+    env: &ProductionEnv,
+    store: Arc<dyn ClusterStore>,
+    credentials: Arc<dyn CredentialSource>,
+) -> TestServer {
+    let mut setup = Setup::new();
+    let clock = Arc::clone(&env.clock);
+    let readiness = env.readiness.clone();
+    let background = env.background.clone();
+    setup.adjust = Some(Box::new(move |options: &mut ServerOptions| {
+        options.cluster_store = store;
+        options.credentials = credentials;
+        options.clock = clock;
+        options.readiness = readiness;
+        options.background = background;
+    }));
+    TestServer::start(setup).await
+}
+
+/// A server in `pod` with the pod's credential source and its jobs. Nothing runs the jobs: a
+/// test calls them.
+pub struct Jobs {
+    pub server: TestServer,
+    pub source: Arc<KubeCredentials>,
+    pub jobs: CredentialJobs,
+    clock: Arc<ManualClock>,
+}
+
+impl Jobs {
+    pub async fn start(pod: &Pod, cloud: CloudEnv) -> Jobs {
+        let env = pod.env();
+        let store = cluster_store(&env).await.expect("a store");
+        let (source, jobs) = kube_credentials(&env, NAMESPACE, &pod.in_cluster(), cloud)
+            .await
+            .expect("credentials");
+        let credentials: Arc<dyn CredentialSource> = source.clone();
+        let server = server_with(&env, store, credentials).await;
+        Jobs {
+            server,
+            source,
+            jobs,
+            clock: pod.clock.clone(),
+        }
+    }
+
+    pub fn parts(&self) -> LateParts {
+        LateParts {
+            users: Arc::clone(&self.server.server.state().users),
+            clock: self.clock.clone(),
+        }
+    }
+
+    /// Waits up to 5 s until the server's registry `holds`.
+    pub async fn wait_for_registry(&self, holds: impl Fn(&[RegistryEntry]) -> bool) {
+        wait_until(|| {
+            holds(
+                self.server
+                    .server
+                    .state()
+                    .users
+                    .registry()
+                    .entries()
+                    .as_slice(),
+            )
+        })
+        .await;
+    }
+}
+
+/// The merge patches that wrote `name`'s status, oldest first.
+pub fn status_patches(pod: &Pod, name: &str) -> Vec<Value> {
+    pod.kube
+        .writes("PATCH", &format!("{SECRETS_PATH}/{}", secret_name(name)))
+        .into_iter()
+        .map(|write| write.body)
+        .filter(|body| body.get("metadata").is_some())
+        .collect()
 }

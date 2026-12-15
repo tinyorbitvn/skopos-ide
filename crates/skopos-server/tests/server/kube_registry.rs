@@ -3,4 +3,5 @@
 mod cloud;
 mod fake_cloud;
 mod pod;
+mod status;
 mod store;
