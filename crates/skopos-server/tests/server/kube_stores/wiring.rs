@@ -93,3 +93,17 @@ async fn a_pod_whose_ca_file_cannot_be_read_does_not_start() {
         refused.message
     );
 }
+
+#[tokio::test]
+async fn a_pod_whose_token_file_cannot_be_read_does_not_start() {
+    let fixture = fixture().await;
+    let mut in_cluster = fixture.in_cluster.clone();
+    in_cluster.token_path = in_cluster.token_path.with_file_name("missing");
+    let env = env_with(Some(NAMESPACE), Some(in_cluster));
+    let refused = session_store(&env).await.err().expect("refused");
+    assert_eq!(refused.part, "sessions");
+    assert_eq!(
+        refused.message, "the client for the pod's API server could not be built",
+        "kube reads the token file when it builds the client"
+    );
+}
