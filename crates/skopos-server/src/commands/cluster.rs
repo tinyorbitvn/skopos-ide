@@ -1,6 +1,7 @@
 //! The web's `cluster` commands, named and shaped as the desktop's
-//! `crates/skopos-app/src/commands/cluster.rs`. This file registers `cluster_connect` and
-//! `cluster_disconnect`; package F3b registers the rest.
+//! `crates/skopos-app/src/commands/cluster.rs`. Each reaches the caller's own core, so a
+//! cluster that is not in the caller's list gives core's answer for it. The connection log
+//! and the control plane are read by the page on a timer: they are not activity.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -8,7 +9,7 @@ use skopos_core::kubeconfig::ClusterId;
 
 use skopos_core::cluster::ConnectionState;
 
-use super::args::{answer, parse_args};
+use super::args::{answer, parse_args, to_result};
 use super::{CallContext, CommandResult, CommandSpec, CommandTable};
 use crate::audit::{AuditTarget, RESULT_FAILED};
 
@@ -33,6 +34,15 @@ pub fn register(table: &mut CommandTable) {
     table.register(
         "cluster_disconnect",
         CommandSpec::new(cluster_disconnect).audited(disconnect_audit),
+    );
+    table.register("cluster_state", CommandSpec::new(cluster_state));
+    table.register(
+        "cluster_control_plane",
+        CommandSpec::new(cluster_control_plane).without_activity(),
+    );
+    table.register(
+        "cluster_log",
+        CommandSpec::new(cluster_log).without_activity(),
     );
 }
 
@@ -70,4 +80,25 @@ async fn cluster_disconnect(context: CallContext, args: Value) -> CommandResult 
     let IdArgs { id } = parse_args(&args)?;
     let person = context.person().await?;
     answer(person.core().cluster_disconnect(&id).await)
+}
+
+/// The connection state; `disconnected` for a cluster the caller does not have.
+async fn cluster_state(context: CallContext, args: Value) -> CommandResult {
+    let IdArgs { id } = parse_args(&args)?;
+    let person = context.person().await?;
+    to_result(&person.core().cluster_state(&id))
+}
+
+/// The API server and the control plane's components, read as the caller.
+async fn cluster_control_plane(context: CallContext, args: Value) -> CommandResult {
+    let IdArgs { id } = parse_args(&args)?;
+    let person = context.person().await?;
+    answer(person.core().cluster_control_plane(&id).await)
+}
+
+/// The steps of the last connection; empty for a cluster the caller does not have.
+async fn cluster_log(context: CallContext, args: Value) -> CommandResult {
+    let IdArgs { id } = parse_args(&args)?;
+    let person = context.person().await?;
+    to_result(&person.core().cluster_log(&id))
 }

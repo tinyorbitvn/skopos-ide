@@ -8,6 +8,7 @@ use skopos_core::app_core::AppCore;
 use skopos_core::catalog::source::{SourceCluster, SourceList};
 use skopos_core::cluster::{ConnectionState, Impersonation};
 use skopos_core::error::ErrorCode;
+use skopos_core::kubeconfig::SyncSource;
 use skopos_core::metrics::{MetricsProviderSetting, RemoteAuth};
 use skopos_core::policy::{ClusterPolicy, SettingsPolicy};
 use skopos_core::prefs::{ClusterSettings, Prefs};
@@ -240,4 +241,164 @@ async fn web_settings_are_reset_when_loaded_and_when_set() {
     assert_eq!(saved.terminal_cwd, None);
     assert_eq!(saved.metrics_provider, MetricsProviderSetting::Auto);
     web.shutdown().await;
+}
+
+/// A web core resets a `remote` metrics setting before it checks anything, so it reads no
+/// file the setting names: an existing PEM file, a file that is not PEM, a folder and a
+/// missing path give the same answer and the same saved setting. A desktop core reads each
+/// file and refuses as before.
+#[tokio::test]
+async fn a_web_core_reads_no_file_a_metrics_setting_names() {
+    let files = tempfile::tempdir().unwrap();
+    let pem = files.path().join("ca.pem");
+    std::fs::write(
+        &pem,
+        "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+    )
+    .unwrap();
+    let not_pem = files.path().join("notes.txt");
+    std::fs::write(&not_pem, "not a certificate\n").unwrap();
+    let folder = files.path().join("folder");
+    std::fs::create_dir(&folder).unwrap();
+    let missing = files.path().join("missing.pem");
+    let folder_reason = std::fs::read(&folder).unwrap_err().to_string();
+    let missing_reason = std::fs::read(&missing).unwrap_err().to_string();
+    let [pem, not_pem, folder, missing] =
+        [&pem, &not_pem, &folder, &missing].map(|path| path.to_str().unwrap().to_owned());
+
+    let list = SourceList::new(vec![fake_cluster(
+        "prod",
+        "https://127.0.0.1:1",
+        ClusterPolicy::PERMISSIVE,
+    )])
+    .unwrap();
+    let id = "prod".to_owned();
+    let remote = |ca_path: Option<&str>, auth: RemoteAuth| MetricsProviderSetting::Remote {
+        url: "https://mimir.example.com/prometheus".to_owned(),
+        tenant: None,
+        matcher: None,
+        auth,
+        ca_path: ca_path.map(str::to_owned),
+    };
+    let mtls = |path: &str| RemoteAuth::Mtls {
+        cert_path: path.to_owned(),
+        key_path: path.to_owned(),
+    };
+    let with = |metrics_provider: MetricsProviderSetting| ClusterSettings {
+        display_name: Some("Production".to_owned()),
+        metrics_provider,
+        ..ClusterSettings::default()
+    };
+
+    let web_root = tempfile::tempdir().unwrap();
+    let web = list_core(web_root.path(), &list, SettingsPolicy::Web).await;
+    for path in [&pem, &not_pem, &folder, &missing] {
+        for setting in [
+            remote(Some(path.as_str()), RemoteAuth::Anonymous),
+            remote(None, mtls(path.as_str())),
+        ] {
+            let answer = web.cluster_settings_set(&id, with(setting.clone()));
+            assert!(answer.is_ok(), "{setting:?}: {answer:?}");
+            let saved = web.cluster_settings_get(&id);
+            assert_eq!(
+                saved.metrics_provider,
+                MetricsProviderSetting::Auto,
+                "{setting:?}"
+            );
+            assert_eq!(saved.display_name.as_deref(), Some("Production"));
+        }
+    }
+    web.shutdown().await;
+
+    // Without the policy each file is read, and the answers are the ones of before.
+    let desktop_root = tempfile::tempdir().unwrap();
+    let desktop = list_core(desktop_root.path(), &list, SettingsPolicy::Desktop).await;
+    let kept = remote(Some(pem.as_str()), RemoteAuth::Anonymous);
+    desktop
+        .cluster_settings_set(&id, with(kept.clone()))
+        .unwrap();
+    for (path, message) in [
+        (&not_pem, format!("{not_pem} holds no PEM certificate.")),
+        (
+            &folder,
+            format!("{folder} could not be read: {folder_reason}."),
+        ),
+        (
+            &missing,
+            format!("{missing} could not be read: {missing_reason}."),
+        ),
+    ] {
+        let refused = desktop
+            .cluster_settings_set(
+                &id,
+                with(remote(Some(path.as_str()), RemoteAuth::Anonymous)),
+            )
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::InvalidInput, "{path}");
+        assert_eq!(refused.message, message);
+        assert_eq!(refused.details.as_deref(), Some("caPath"), "{path}");
+        assert_eq!(
+            desktop.cluster_settings_get(&id).metrics_provider,
+            kept,
+            "{path}"
+        );
+    }
+    desktop.shutdown().await;
+}
+
+/// A web core resets the preferences its policy forbids before it checks them: a malformed
+/// proxy and a relative kubeconfig source are dropped, not refused. A desktop core refuses
+/// both, with the messages of before.
+#[tokio::test]
+async fn a_web_core_resets_preferences_before_it_checks_them() {
+    let list = SourceList::new(vec![fake_cluster(
+        "prod",
+        "https://127.0.0.1:1",
+        ClusterPolicy::PERMISSIVE,
+    )])
+    .unwrap();
+    let proxy = Prefs {
+        http_proxy: Some("not a proxy".to_owned()),
+        ..Prefs::default()
+    };
+    let relative = Prefs {
+        sync_sources: vec![SyncSource::File("relative/admin.conf".to_owned())],
+        ..Prefs::default()
+    };
+
+    let web_root = tempfile::tempdir().unwrap();
+    let web = list_core(web_root.path(), &list, SettingsPolicy::Web).await;
+    for prefs in [&proxy, &relative] {
+        let answer = web.prefs_set(prefs.clone());
+        assert!(answer.is_ok(), "{prefs:?}: {answer:?}");
+        let saved = web.prefs_get();
+        assert_eq!(saved.http_proxy, Prefs::default().http_proxy, "{prefs:?}");
+        assert_eq!(
+            saved.sync_sources,
+            Prefs::default().sync_sources,
+            "{prefs:?}"
+        );
+    }
+    web.shutdown().await;
+
+    // Without the policy both are refused, and the saved preferences stay as they were.
+    let desktop_root = tempfile::tempdir().unwrap();
+    let desktop = list_core(desktop_root.path(), &list, SettingsPolicy::Desktop).await;
+    let before = desktop.prefs_get();
+    for (prefs, message) in [
+        (
+            &proxy,
+            "the HTTP proxy must be an http or https URL, such as http://proxy.example:3128",
+        ),
+        (
+            &relative,
+            "a kubeconfig source must be an absolute path: relative/admin.conf",
+        ),
+    ] {
+        let refused = desktop.prefs_set(prefs.clone()).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::InvalidInput, "{message}");
+        assert_eq!(refused.message, message);
+        assert_eq!(desktop.prefs_get(), before, "{message}");
+    }
+    desktop.shutdown().await;
 }
