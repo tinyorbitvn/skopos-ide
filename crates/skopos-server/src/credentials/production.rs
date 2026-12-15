@@ -1,6 +1,8 @@
 //! The credential source in production. Package F1 replaces this body to add the cloud kinds
 //! (and adds its files under `credentials/production/`).
 
+pub mod cell;
+
 use std::sync::Arc;
 
 use super::{BuiltinCredentials, CredentialSource};
