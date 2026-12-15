@@ -1532,6 +1532,21 @@ html:has(.lightbox[open]) {
     var(--surface-card);
 }
 
+/* The overline of a milestone that carries a badge, such as Coming soon. */
+.milestone__over {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* The badge is taller than the overline. Without its extra height the titles of the cards in
+   one row stay level. */
+.milestone__over .badge {
+  margin-block: -3px;
+}
+
 .milestone__title {
   margin: 6px 0 0;
   font: var(--type-title-3);
