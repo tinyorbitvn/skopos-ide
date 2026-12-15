@@ -7,13 +7,16 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use futures::future::BoxFuture;
+use futures::FutureExt as _;
 use k8s_openapi::api::core::v1::ConfigMap;
-use kube::api::{Api, Patch, PatchParams, PostParams};
+use kube::api::{Api, ListParams, Patch, PatchParams, PostParams};
 use serde_json::Value;
 
-use super::configmap::{config_map_name, data_of, data_patch, files_of, new_config_map, SaveData};
+use super::configmap::{
+    config_map_name, data_of, data_patch, files_of, new_config_map, SaveData, USER_SELECTOR,
+};
 use crate::readiness::ReadyGate;
-use crate::sessions::production::pod_client::{ask, within, Failure, StoreTimings};
+use crate::sessions::production::pod_client::{ask, within, Failure, Pause, StoreTimings};
 use crate::users::settings::{SettingsError, SettingsFiles, SettingsStore};
 use crate::users::PersonHash;
 
@@ -59,6 +62,16 @@ impl ConfigMapSettingsStore {
             gate,
             seen: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Lists the namespace's settings ConfigMaps (one at most) until a list succeeds, then
+    /// turns the `settings` gate ready: the first read of the namespace (F2 brief, decision
+    /// 9). Runs on the production parts' tasks.
+    pub fn probe(&self) -> BoxFuture<'static, ()> {
+        let api = self.api.clone();
+        let timings = self.timings;
+        let gate = self.gate.clone();
+        async move { probe_until_read(api, timings, gate).await }.boxed()
     }
 
     fn lock_seen(&self) -> MutexGuard<'_, HashMap<PersonHash, Seen>> {
@@ -188,5 +201,25 @@ impl SettingsStore for ConfigMapSettingsStore {
         files: SettingsFiles,
     ) -> BoxFuture<'a, Result<(), SettingsError>> {
         Box::pin(self.save_files(person, files))
+    }
+}
+
+async fn probe_until_read(api: Api<ConfigMap>, timings: StoreTimings, gate: ReadyGate) {
+    let params = ListParams::default().labels(USER_SELECTOR).limit(1);
+    let mut pause = Pause::new(&timings);
+    loop {
+        match within(timings.call_limit, "probe", ask("probe", api.list(&params))).await {
+            Ok(_) => {
+                gate.set_ready();
+                return;
+            }
+            Err(failure) => {
+                tracing::warn!(
+                    "the settings store cannot read the namespace yet: {}",
+                    failure.text
+                );
+            }
+        }
+        tokio::time::sleep(pause.wait()).await;
     }
 }
