@@ -3,6 +3,7 @@
 //! memory and end with the process.
 
 pub mod pod_client;
+pub mod record;
 
 use std::sync::Arc;
 
