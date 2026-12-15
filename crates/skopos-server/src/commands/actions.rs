@@ -3,7 +3,7 @@
 //! claim, ConfigMap, Job or IngressClass of the caller's cluster. Each one that changes the
 //! cluster declares its audit line.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use skopos_core::kubeconfig::ClusterId;
 use skopos_core::resources::{DataChange, DrainOptions, ResourceRef, SecretChange};
@@ -12,10 +12,14 @@ use tokio::sync::mpsc;
 use super::args::{answer, parse_args, to_result};
 use super::{CallContext, CommandFailure, CommandResult, CommandSpec, CommandTable};
 use crate::audit::AuditTarget;
+use crate::secret::SecretString;
 
-/// Commands of this file that the desktop does not have.
-pub const WEB_ONLY: &[&str] = &[];
-/// Desktop commands of this file that the web never registers.
+/// Commands of this file that the desktop does not have: `service_account_kubeconfig_text`
+/// returns the kubeconfig for the page to save as a download.
+pub const WEB_ONLY: &[&str] = &["service_account_kubeconfig_text"];
+/// Desktop commands of this file that the web never registers:
+/// `service_account_kubeconfig_save` writes to a path a save dialog picked on the person's
+/// machine; the web returns the text instead (`service_account_kubeconfig_text`).
 pub const LEFT_OUT: &[&str] = &["service_account_kubeconfig_save"];
 
 /// A drain's events wait here while the tab's socket catches up, as on the desktop.
@@ -85,6 +89,10 @@ pub fn register(table: &mut CommandTable) {
     table.register(
         "node_drain_cancel",
         CommandSpec::new(node_drain_cancel).audited(drain_cancel_audit),
+    );
+    table.register(
+        "service_account_kubeconfig_text",
+        CommandSpec::new(service_account_kubeconfig_text).audited(kubeconfig_text_audit),
     );
 }
 
@@ -194,6 +202,11 @@ fn drain_audit(args: &Value) -> AuditTarget {
 /// The line of `node_drain_cancel`, which names the drain by its id only.
 fn drain_cancel_audit(_args: &Value) -> AuditTarget {
     AuditTarget::verb("cancel-drain").kind("Node")
+}
+
+/// The line of `service_account_kubeconfig_text`: the ServiceAccount whose token it made.
+fn kubeconfig_text_audit(args: &Value) -> AuditTarget {
+    named_audit("make-kubeconfig", "ServiceAccount", args)
 }
 
 #[derive(Deserialize)]
@@ -539,4 +552,44 @@ async fn node_drain_cancel(context: CallContext, args: Value) -> CommandResult {
     let person = context.person().await?;
     person.core().node_drain_cancel(&drain_id);
     to_result(&())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct KubeconfigTextArgs {
+    cluster_id: ClusterId,
+    namespace: String,
+    name: String,
+    expiration_seconds: Option<i64>,
+}
+
+/// The answer of `service_account_kubeconfig_text`. No `Debug`: it holds a token.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KubeconfigText {
+    kubeconfig: SecretString,
+    expires_at: String,
+}
+
+/// A kubeconfig for the ServiceAccount, as text for the page to save, when the cluster's
+/// ServiceAccount kubeconfig switch is on. Core makes it as the desktop's save does (the
+/// switch, a new token, the cluster's address without the server's credential) and writes
+/// nothing to disk.
+async fn service_account_kubeconfig_text(context: CallContext, args: Value) -> CommandResult {
+    let args: KubeconfigTextArgs = parse_args(&args)?;
+    let person = context.person().await?;
+    let (text, saved) = person
+        .core()
+        .service_account_kubeconfig_text(
+            &args.cluster_id,
+            &args.namespace,
+            &args.name,
+            args.expiration_seconds,
+        )
+        .await
+        .map_err(CommandFailure::Error)?;
+    to_result(&KubeconfigText {
+        kubeconfig: SecretString::new(text),
+        expires_at: saved.expires_at,
+    })
 }

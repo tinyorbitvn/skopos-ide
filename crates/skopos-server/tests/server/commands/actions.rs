@@ -1,5 +1,10 @@
 //! Tests of the `actions` commands (see `src/commands/actions.rs`).
 
+use std::collections::BTreeSet;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use serde_json::{json, Value};
@@ -505,4 +510,197 @@ async fn a_blocked_drain_is_cancelled_by_its_command_and_by_closing_the_tab() {
     assert_eq!(fixture.server.stream_count("alice"), 1);
     socket.close(None).await.expect("the socket closes");
     wait_until(|| fixture.server.stream_count("alice") == 0).await;
+}
+
+const TOKEN_PATH: &str = "/api/v1/namespaces/default/serviceaccounts/sa/token";
+const SA_KUBECONFIG_OFF: &str = "ServiceAccount kubeconfigs are turned off for this cluster.";
+const SA_KUBECONFIG_ON: &str = "features:\n  serviceAccountKubeconfig: true\n";
+
+/// Alpha serving ServiceAccounts, with `default/sa`; `features` as in `Fixture::start`.
+async fn with_service_account(features: &str) -> Fixture {
+    let kinds = vec![FakeResource::new(
+        "",
+        "v1",
+        "ServiceAccount",
+        "serviceaccounts",
+        true,
+    )];
+    let fixture = Fixture::start(features, kinds).await;
+    fixture.kube.upsert(
+        "serviceaccounts",
+        json!({ "metadata": { "name": "sa", "namespace": "default" } }),
+    );
+    fixture
+}
+
+fn kubeconfig_args() -> Value {
+    json!({ "clusterId": "alpha", "namespace": "default", "name": "sa", "expirationSeconds": null })
+}
+
+/// Every file under `folder`, at any depth.
+fn files_under(folder: &Path) -> BTreeSet<PathBuf> {
+    let mut found = BTreeSet::new();
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(next) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(&next) else {
+            continue;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                found.insert(path);
+            }
+        }
+    }
+    found
+}
+
+/// What this thread logs while the guard of `Logs::capture` lives. The test runtime runs
+/// the server's tasks on this thread; work core sends to blocking threads is not seen.
+#[derive(Clone, Default)]
+struct Logs(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for Logs {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if let Ok(mut held) = self.0.lock() {
+            held.extend_from_slice(bytes);
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Logs {
+    fn capture(&self) -> tracing::subscriber::DefaultGuard {
+        let writer = self.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::set_default(subscriber)
+    }
+
+    fn text(&self) -> String {
+        self.0
+            .lock()
+            .map(|held| String::from_utf8_lossy(&held).into_owned())
+            .unwrap_or_default()
+    }
+}
+
+#[tokio::test]
+async fn with_its_switch_on_the_kubeconfig_holds_the_address_and_only_a_new_token() {
+    let logs = Logs::default();
+    let _capture = logs.capture();
+    tracing::info!("log capture probe");
+    let fixture = with_service_account(SA_KUBECONFIG_ON).await;
+
+    let made = fixture
+        .call("service_account_kubeconfig_text", kubeconfig_args())
+        .await;
+    assert_eq!(
+        made["ok"]["expiresAt"],
+        json!("2030-01-01T00:00:00Z"),
+        "{made}"
+    );
+    let text = made["ok"]["kubeconfig"].as_str().unwrap_or_default();
+    let document: Value = serde_yaml_ng::from_str(text).expect("the answer is YAML");
+    assert_eq!(
+        document["clusters"][0]["cluster"]["server"],
+        json!(fixture.kube.url())
+    );
+    assert_eq!(
+        document["users"][0]["user"]["token"],
+        json!("fake-token-sa")
+    );
+    assert_eq!(document["current-context"], json!("sa@default"));
+    assert!(
+        !text.contains("alpha-token"),
+        "the server's own credential stays out of the kubeconfig"
+    );
+    assert_eq!(
+        fixture.kube.writes("POST", TOKEN_PATH).len(),
+        1,
+        "one new token"
+    );
+
+    assert_eq!(
+        fixture.lines_of("service_account_kubeconfig_text"),
+        vec![fixture.line(
+            "service_account_kubeconfig_text",
+            json!({
+                "cluster": "alpha",
+                "verb": "make-kubeconfig",
+                "kind": "ServiceAccount",
+                "namespace": "default",
+                "name": "sa",
+            }),
+        )]
+    );
+    fixture.assert_no_line_holds("fake-token-sa");
+    let logged = logs.text();
+    assert!(logged.contains("log capture probe"), "the capture works");
+    assert!(
+        !logged.contains("fake-token-sa"),
+        "no log line holds the token"
+    );
+}
+
+#[tokio::test]
+async fn the_kubeconfig_text_leaves_no_new_file_in_the_persons_folder() {
+    let fixture = with_service_account(SA_KUBECONFIG_ON).await;
+    let hash = fixture.server.person_hash("alice");
+    let folder = fixture.server.users_root.join(hash.as_str());
+    let before = files_under(&folder);
+    assert!(!before.is_empty(), "Alice's folder holds her core's files");
+    let made = fixture
+        .call("service_account_kubeconfig_text", kubeconfig_args())
+        .await;
+    assert!(made["ok"]["kubeconfig"].is_string(), "{made}");
+    let after = files_under(&folder);
+    let new: Vec<&PathBuf> = after.difference(&before).collect();
+    assert!(new.is_empty(), "the call left files: {new:?}");
+}
+
+#[tokio::test]
+async fn with_its_switch_off_the_kubeconfig_is_refused_with_cores_message() {
+    let fixture = with_service_account("").await;
+    // Every token the fake issues from here on goes on its record.
+    fixture.kube.issue_service_account_tokens(true);
+    let made = fixture
+        .call("service_account_kubeconfig_text", kubeconfig_args())
+        .await;
+    assert_eq!(error_of(&made), ("Forbidden", SA_KUBECONFIG_OFF), "{made}");
+    assert!(
+        fixture
+            .kube
+            .issued_tokens()
+            .iter()
+            .all(|issued| !made.to_string().contains(&issued.token)),
+        "the error text holds no token the fake issued"
+    );
+    assert!(
+        fixture.kube.writes("POST", TOKEN_PATH).is_empty(),
+        "no token was made"
+    );
+    assert_eq!(
+        fixture.lines_of("service_account_kubeconfig_text"),
+        vec![fixture.line(
+            "service_account_kubeconfig_text",
+            json!({
+                "cluster": "alpha",
+                "verb": "make-kubeconfig",
+                "kind": "ServiceAccount",
+                "namespace": "default",
+                "name": "sa",
+                "result": "Forbidden",
+            }),
+        )]
+    );
 }
