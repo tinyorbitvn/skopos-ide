@@ -2,6 +2,7 @@
 //! (and adds its files under `credentials/production/`).
 
 pub mod cell;
+pub mod status;
 
 use std::sync::Arc;
 
