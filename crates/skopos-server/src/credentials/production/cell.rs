@@ -26,11 +26,15 @@ pub struct ServiceAccountName {
     pub name: String,
 }
 
-/// What a JWT says about itself, read without checking its signature.
+/// What a JWT says about itself, read without checking its signature. Holds no token text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TokenClaims {
     /// From `sub` = `system:serviceaccount:<namespace>:<name>`; `None` for anything else.
     pub account: Option<ServiceAccountName>,
+    /// `kubernetes.io.serviceaccount.uid` of a bound token: which ServiceAccount object, as a
+    /// name alone does not tell apart the `skopos-web/skopos-web` the chart makes on every
+    /// cluster. `None` when missing, empty or not a string. An identifier, not a secret.
+    pub account_uid: Option<String>,
     /// `iat`, seconds since 1970-01-01 UTC.
     pub issued_at: Option<i64>,
     /// `exp`, seconds since 1970-01-01 UTC.
@@ -76,8 +80,16 @@ pub fn token_claims(token: &str) -> Option<TokenClaims> {
             namespace: namespace.to_string(),
             name: name.to_string(),
         });
+    let account_uid = claims
+        .get("kubernetes.io")
+        .and_then(|kubernetes| kubernetes.get("serviceaccount"))
+        .and_then(|service_account| service_account.get("uid"))
+        .and_then(Value::as_str)
+        .filter(|uid| !uid.is_empty())
+        .map(str::to_string);
     Some(TokenClaims {
         account,
+        account_uid,
         issued_at,
         expires_at,
     })
@@ -105,31 +117,49 @@ struct Renewed {
     expires_at: Option<i64>,
     /// From the JWT's claims; `None` when it is not a JWT or names no ServiceAccount.
     account: Option<ServiceAccountName>,
+    /// The ServiceAccount's UID from the JWT's claims (`TokenClaims::account_uid`); `None` when
+    /// it is not a JWT or has none.
+    account_uid: Option<String>,
     issued_at: Option<i64>,
 }
 
 impl Renewed {
     fn of(token: SecretString) -> Renewed {
         let claims = token_claims(token.expose());
+        let (expires_at, issued_at, account, account_uid) = match claims {
+            Some(claims) => (
+                Some(claims.expires_at),
+                claims.issued_at,
+                claims.account,
+                claims.account_uid,
+            ),
+            None => (None, None, None, None),
+        };
         Renewed {
-            expires_at: claims.as_ref().map(|claims| claims.expires_at),
-            issued_at: claims.as_ref().and_then(|claims| claims.issued_at),
-            account: claims.and_then(|claims| claims.account),
             token,
+            expires_at,
+            account,
+            account_uid,
+            issued_at,
         }
     }
 }
 
 /// True when an entry's renewed token may stand for its `token`: both are JWTs of the same
-/// ServiceAccount, and the renewed one is not older. A `token` that is not a JWT, or has no
-/// `exp`, is never renewed (no ServiceAccount to ask for), so no renewed token beside it came
-/// from it; nor beside no `token` at all.
+/// ServiceAccount object, the same namespace, name and UID (the chart makes
+/// `skopos-web/skopos-web` on every cluster, so an entry pointed at another cluster may still
+/// hold the old cluster's renewed token), and the renewed one is not older. A token with no
+/// UID never belongs, and nothing beside it belongs to it. A `token` that is not a JWT, or has
+/// no `exp`, is never renewed (no ServiceAccount to ask for), so no renewed token beside it
+/// came from it; nor beside no `token` at all.
 fn belongs_to(renewed: &Renewed, original: Option<&SecretString>) -> bool {
     let Some(original) = original.and_then(|token| token_claims(token.expose())) else {
         return false;
     };
     renewed.account.is_some()
         && renewed.account == original.account
+        && renewed.account_uid.is_some()
+        && renewed.account_uid == original.account_uid
         && renewed.issued_at.unwrap_or(i64::MIN) >= original.issued_at.unwrap_or(i64::MIN)
 }
 
@@ -227,6 +257,7 @@ impl TokenCell {
     }
 
     /// This server renewed the token: every connection sends `token` from its next request.
+    #[cfg(test)]
     pub fn renewed_to(&self, token: SecretString) {
         self.state().renewed = Some(Renewed::of(token));
     }
@@ -331,6 +362,28 @@ mod tests {
             URL_SAFE_NO_PAD.encode(claims),
             URL_SAFE_NO_PAD.encode("signature")
         )
+    }
+
+    /// An unsigned JWT of `skopos-web/skopos-web`, issued at `issued_at`, valid for a day after
+    /// `START`, whose `kubernetes.io.serviceaccount.uid` is `uid` (no such claim for `None`).
+    fn jwt_with_uid(uid: Option<Value>, issued_at: i64) -> String {
+        let mut service_account = serde_json::json!({ "name": "skopos-web" });
+        if let Some(uid) = uid {
+            service_account["uid"] = uid;
+        }
+        unsigned(
+            &serde_json::json!({
+                "exp": START + 86_000,
+                "iat": issued_at,
+                "kubernetes.io": { "namespace": "skopos-web", "serviceaccount": service_account },
+                "sub": "system:serviceaccount:skopos-web:skopos-web",
+            })
+            .to_string(),
+        )
+    }
+
+    fn uid(value: &str) -> Option<Value> {
+        Some(Value::from(value))
     }
 
     fn entry(token: Option<&str>, renewed: Option<&str>) -> RegistryEntry {
@@ -466,6 +519,83 @@ mod tests {
         assert_eq!(in_use(&later), Some((newer.clone(), TokenSource::Renewed)));
         assert!(later.in_use_is(&SecretString::new(newer)));
         assert!(!later.in_use_is(&SecretString::new(token)));
+    }
+
+    #[test]
+    fn the_service_account_uid_comes_from_the_kubernetes_io_claim() {
+        let claims = token_claims(&jwt(START, START + 86_400)).expect("claims");
+        assert_eq!(
+            claims.account_uid.as_deref(),
+            Some("fake-uid-skopos-web-skopos-web")
+        );
+        for missing in [None, uid(""), Some(Value::from(7)), Some(Value::Null)] {
+            let claims = token_claims(&jwt_with_uid(missing.clone(), START)).expect("claims");
+            assert_eq!(claims.account_uid, None, "uid {missing:?}");
+        }
+    }
+
+    #[test]
+    fn a_renewed_token_of_the_same_service_account_uid_is_used() {
+        let clock = Arc::new(ManualClock::new(start()));
+        let token = jwt_with_uid(uid("uid-alpha"), START - 100);
+        let renewed = jwt_with_uid(uid("uid-alpha"), START - 10);
+        let cell = TokenCell::new(&entry(Some(&token), Some(&renewed)), clock);
+        assert_eq!(in_use(&cell), Some((renewed, TokenSource::Renewed)));
+    }
+
+    #[test]
+    fn a_renewed_token_of_another_service_account_uid_is_not_used_by_a_new_cell() {
+        // The chart makes `skopos-web/skopos-web` on every cluster: an entry pointed at another
+        // cluster keeps the old cluster's renewed token, of the same name but another object.
+        let clock = Arc::new(ManualClock::new(start()));
+        let token = jwt_with_uid(uid("uid-beta"), START - 100);
+        let old_cluster = jwt_with_uid(uid("uid-alpha"), START - 10);
+        let cell = TokenCell::new(&entry(Some(&token), Some(&old_cluster)), clock);
+        assert_eq!(in_use(&cell), Some((token, TokenSource::Original)));
+    }
+
+    #[test]
+    fn a_renewed_token_of_another_service_account_uid_is_not_taken_by_a_running_cell() {
+        let clock = Arc::new(ManualClock::new(start()));
+        let token = jwt_with_uid(uid("uid-beta"), START - 100);
+        let cell = TokenCell::new(&entry(Some(&token), None), clock);
+        let old_cluster = jwt_with_uid(uid("uid-alpha"), START - 10);
+        assert!(!cell.seen(&entry(Some(&token), Some(&old_cluster))));
+        assert_eq!(in_use(&cell), Some((token, TokenSource::Original)));
+    }
+
+    #[test]
+    fn a_renewed_token_without_a_service_account_uid_is_not_used() {
+        let clock = Arc::new(ManualClock::new(start()));
+        let token = jwt_with_uid(uid("uid-alpha"), START - 100);
+        let renewed = jwt_with_uid(None, START - 10);
+        let cell = TokenCell::new(&entry(Some(&token), Some(&renewed)), clock);
+        assert_eq!(in_use(&cell), Some((token, TokenSource::Original)));
+    }
+
+    #[test]
+    fn a_renewed_token_beside_a_token_without_a_service_account_uid_is_not_used() {
+        let clock = Arc::new(ManualClock::new(start()));
+        let token = jwt_with_uid(None, START - 100);
+        let renewed = jwt_with_uid(uid("uid-alpha"), START - 10);
+        let cell = TokenCell::new(&entry(Some(&token), Some(&renewed)), clock);
+        assert_eq!(in_use(&cell), Some((token, TokenSource::Original)));
+    }
+
+    #[test]
+    fn an_empty_or_missing_service_account_uid_on_both_sides_is_no_match() {
+        // No UID on either side is not the same object, however alike the two tokens are.
+        for missing in [None, uid(""), Some(Value::from(7)), Some(Value::Null)] {
+            let clock = Arc::new(ManualClock::new(start()));
+            let token = jwt_with_uid(missing.clone(), START - 100);
+            let renewed = jwt_with_uid(missing.clone(), START - 10);
+            let cell = TokenCell::new(&entry(Some(&token), Some(&renewed)), clock);
+            assert_eq!(
+                in_use(&cell),
+                Some((token, TokenSource::Original)),
+                "uid {missing:?}"
+            );
+        }
     }
 
     #[test]
