@@ -6,10 +6,12 @@ use chrono::TimeDelta;
 use futures::future::BoxFuture;
 use serde_json::json;
 use skopos_server::maintenance::run_maintenance_once;
+use skopos_server::production::{BackgroundTasks, LateParts};
 use skopos_server::sessions::{EndCause, SessionChanged};
 use skopos_server::transport::tabs::window_label;
 use skopos_server::users::settings::{SettingsError, SettingsFiles, SettingsStore};
-use skopos_server::users::PersonHash;
+use skopos_server::users::{PersonHash, Users};
+use tokio::sync::oneshot;
 
 use crate::clusters::{entry_files, fake, next_channel_event, pods_subscribe_body};
 use crate::support::{wait_until, Setup, TestServer};
@@ -371,5 +373,69 @@ async fn stopping_the_server_saves_every_persons_settings() {
     assert_eq!(
         saved.0.get("probe.json").map(Vec::as_slice),
         Some(&b"{\"probe\":3}"[..])
+    );
+}
+
+/// Sends when it is dropped, as a task's future is when the task is aborted.
+struct DropSignal(Option<oneshot::Sender<()>>);
+
+impl Drop for DropSignal {
+    fn drop(&mut self) {
+        if let Some(signal) = self.0.take() {
+            let _ = signal.send(());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_late_job_gets_the_servers_users_and_stops_with_the_server() {
+    let background = BackgroundTasks::new();
+    let (users_tx, users_rx) = oneshot::channel::<Arc<Users>>();
+    let (dropped_tx, dropped_rx) = oneshot::channel::<()>();
+    background.spawn_late(move |parts: LateParts| async move {
+        let _signal = DropSignal(Some(dropped_tx));
+        let _ = users_tx.send(Arc::clone(&parts.users));
+        std::future::pending::<()>().await;
+    });
+    let registered = background.clone();
+    let mut setup = Setup::new();
+    setup.adjust = Some(Box::new(move |options| options.background = registered));
+    let server = TestServer::start(setup).await;
+    let users = tokio::time::timeout(Duration::from_secs(5), users_rx)
+        .await
+        .expect("the job started with the server")
+        .expect("the job sent its users");
+    assert!(
+        Arc::ptr_eq(&users, &server.server.state().users),
+        "the state's own Users"
+    );
+    drop(users);
+
+    let (later_tx, later_rx) = oneshot::channel::<()>();
+    background.spawn_late(move |_parts: LateParts| async move {
+        let _ = later_tx.send(());
+    });
+    tokio::time::timeout(Duration::from_secs(5), later_rx)
+        .await
+        .expect("a job registered after the start runs at once")
+        .expect("it ran");
+
+    let TestServer {
+        server: running, ..
+    } = server;
+    running.shutdown().await.expect("the server stops");
+    let aborted = tokio::time::timeout(Duration::from_secs(5), dropped_rx).await;
+    assert!(
+        matches!(aborted, Ok(Ok(()))),
+        "the job was aborted at the stop"
+    );
+
+    let (after_tx, after_rx) = oneshot::channel::<()>();
+    background.spawn_late(move |_parts: LateParts| async move {
+        let _ = after_tx.send(());
+    });
+    assert!(
+        after_rx.await.is_err(),
+        "a job registered after the stop never runs"
     );
 }

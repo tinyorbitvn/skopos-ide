@@ -1,6 +1,7 @@
 //! Starting and stopping the server.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::TcpListener;
@@ -11,6 +12,7 @@ use crate::config::LoadedConfig;
 use crate::maintenance;
 use crate::oidc::http::OidcHttpError;
 use crate::options::ServerOptions;
+use crate::production::LateParts;
 use crate::routes;
 use crate::state::AppState;
 use crate::transport::tabs::CLOSE_GOING_AWAY;
@@ -41,16 +43,32 @@ pub async fn start(
 ) -> Result<RunningServer, ServerError> {
     let listen = loaded.config.listen;
     let state = AppState::new(loaded, options)?;
-    let listener = TcpListener::bind(listen)
-        .await
-        .map_err(|error| ServerError::Listen {
+    state.background.start_late(LateParts {
+        users: Arc::clone(&state.users),
+        clock: Arc::clone(&state.clock),
+    });
+    let bound = async {
+        let listener = TcpListener::bind(listen)
+            .await
+            .map_err(|error| ServerError::Listen {
+                address: listen.to_string(),
+                reason: error.to_string(),
+            })?;
+        let address = listener.local_addr().map_err(|error| ServerError::Listen {
             address: listen.to_string(),
             reason: error.to_string(),
         })?;
-    let address = listener.local_addr().map_err(|error| ServerError::Listen {
-        address: listen.to_string(),
-        reason: error.to_string(),
-    })?;
+        Ok::<_, ServerError>((listener, address))
+    }
+    .await;
+    let (listener, address) = match bound {
+        Ok(bound) => bound,
+        Err(error) => {
+            // The server never runs: its late jobs end with it.
+            state.background.stop_late();
+            return Err(error);
+        }
+    };
     let router = routes::build_router(state.clone());
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let serve = tokio::spawn(async move {
