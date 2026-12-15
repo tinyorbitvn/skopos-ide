@@ -2,6 +2,8 @@
 //! namespace (and adds its files under `sessions/production/`). Until then sessions live in
 //! memory and end with the process.
 
+pub mod pod_client;
+
 use std::sync::Arc;
 
 use super::memory::MemorySessionStore;
