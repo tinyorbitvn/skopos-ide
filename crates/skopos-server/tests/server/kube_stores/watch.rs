@@ -154,9 +154,9 @@ async fn a_dropped_watch_lists_again_and_reports_each_delete_once() {
 
 #[tokio::test]
 async fn the_sessions_gate_is_pending_until_the_first_list_and_stays_ready() {
-    // This test reaches the watch's log lines first. tracing keeps one interest per line for
-    // the whole process, and a thread with no subscriber would turn the lines off for the
-    // tests that capture them.
+    // This test may reach the watch's log lines first. `capture()` keeps a second dispatcher
+    // registered so that cannot turn the lines off for the tests that capture them; the
+    // capture here is a second guard for the same thing.
     let (_logs, _guard) = capture();
     let fixture = fixture().await;
     fixture.fake.fail_watches_with("secrets", Some(503));
