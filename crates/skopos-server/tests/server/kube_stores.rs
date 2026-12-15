@@ -1,1 +1,6 @@
-//! Tests of the session and settings stores on Kubernetes. Package F2 adds them.
+//! Tests of the session and settings stores on Kubernetes (package F2), with the fake API
+//! server as the pod's own.
+
+mod fixture;
+mod logs;
+mod secrets;
