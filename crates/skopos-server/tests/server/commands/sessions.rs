@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use skopos_fakekube::FakeKube;
 use skopos_server::transport::tabs::CLOSE_SESSION_ENDED;
 
-use super::cluster::{alice_line, alpha_connected, audit_lines, TAB};
+use super::cluster::{alice_line, alpha_connected, audit_lines, idle_ends_at, TAB};
 use crate::clusters::next_channel_event;
 use crate::support::{close_code, wait_until, Setup, Socket, TestServer};
 
@@ -378,4 +378,141 @@ async fn with_the_switch_off_the_node_shell_is_refused() {
     assert!(audit_lines(&server, "stream_start").is_empty());
     assert!(kube.writes("POST", POD_PATH).is_empty());
     assert_eq!(server.stream_count("alice"), 0);
+}
+
+#[tokio::test]
+async fn input_size_acks_and_stop_of_an_unknown_session() {
+    let (server, _kube, alice, _record, _socket) = alpha_connected(Setup::new()).await;
+    let write = server
+        .call(
+            &alice,
+            TAB,
+            "session_write",
+            r#"{"sessionId":"session-99","data":[108,115,13]}"#,
+        )
+        .await;
+    assert_eq!(
+        write.json()["error"]["code"],
+        json!("NotFound"),
+        "{}",
+        write.body
+    );
+    assert_eq!(
+        write.json()["error"]["message"],
+        json!("no session session-99")
+    );
+    for (command, body) in [
+        (
+            "session_resize",
+            r#"{"sessionId":"session-99","size":{"cols":100,"rows":30}}"#,
+        ),
+        ("session_ack", r#"{"sessionId":"session-99","bytes":4096}"#),
+        ("session_stop", r#"{"sessionId":"session-99"}"#),
+    ] {
+        let answer = server.call(&alice, TAB, command, body).await;
+        assert_eq!(
+            answer.json(),
+            json!({ "ok": null }),
+            "{command}: {}",
+            answer.body
+        );
+    }
+    assert!(audit_lines(&server, "command")
+        .iter()
+        .all(|line| line["command"] == json!("cluster_connect")));
+}
+
+#[tokio::test]
+async fn another_person_never_reaches_a_session() {
+    let (server, kube, alice, record, mut socket) = alpha_connected(Setup::new()).await;
+    let session = waiting_node_shell(&server, &kube, &alice, &mut socket).await;
+    let write = json!({ "sessionId": session, "data": [108, 115, 13] }).to_string();
+    let stop = json!({ "sessionId": session }).to_string();
+
+    let (bob, _) = server.create_session("bob", &["team-b"]).await;
+    let refused = server.call(&bob, TAB, "session_write", &write).await;
+    assert_eq!(
+        refused.json()["error"]["code"],
+        json!("NotFound"),
+        "{}",
+        refused.body
+    );
+    assert_eq!(
+        refused.json()["error"]["message"],
+        json!(format!("no session {session}"))
+    );
+    let stopped = server.call(&bob, TAB, "session_stop", &stop).await;
+    assert_eq!(stopped.json(), json!({ "ok": null }), "{}", stopped.body);
+
+    // Alice's shell still runs: her own input reaches it, and no end line was written.
+    let written = server.call(&alice, TAB, "session_write", &write).await;
+    assert_eq!(written.json(), json!({ "ok": null }), "{}", written.body);
+    assert!(audit_lines(&server, "stream_end").is_empty());
+    assert_eq!(server.stream_count("alice"), 1);
+
+    let stopped = server.call(&alice, TAB, "session_stop", &stop).await;
+    assert_eq!(stopped.json(), json!({ "ok": null }), "{}", stopped.body);
+    assert_eq!(
+        next_channel_event(&mut socket, 2, "exited").await,
+        json!({ "type": "exited", "code": null })
+    );
+    wait_until(|| audit_lines(&server, "stream_end").len() == 1).await;
+    assert_eq!(
+        audit_lines(&server, "stream_end"),
+        vec![alice_line(
+            &record,
+            "stream_end",
+            "node_shell_start",
+            shell_fields()
+        )]
+    );
+    wait_until(|| server.stream_count("alice") == 0).await;
+    // Input, a stop and another person's calls write no command line.
+    assert!(audit_lines(&server, "command")
+        .iter()
+        .all(|line| line["command"] == json!("cluster_connect")));
+}
+
+/// Manual clock: an acknowledgement leaves `idleEndsAt` alone; input and a resize move it.
+#[tokio::test]
+async fn terminal_input_counts_as_activity_and_acks_do_not() {
+    let (server, kube, alice, _record, mut socket) = alpha_connected(Setup::new()).await;
+    let session = waiting_node_shell(&server, &kube, &alice, &mut socket).await;
+    assert_eq!(
+        idle_ends_at(&server, &alice).await,
+        json!("2026-12-11T09:30:00Z")
+    );
+
+    server.clock.advance(TimeDelta::minutes(10));
+    let ack = json!({ "sessionId": session, "bytes": 64 }).to_string();
+    let acked = server.call(&alice, TAB, "session_ack", &ack).await;
+    assert_eq!(acked.json(), json!({ "ok": null }), "{}", acked.body);
+    assert_eq!(
+        idle_ends_at(&server, &alice).await,
+        json!("2026-12-11T09:30:00Z")
+    );
+    let write = json!({ "sessionId": session, "data": [108, 115, 13] }).to_string();
+    let written = server.call(&alice, TAB, "session_write", &write).await;
+    assert_eq!(written.json(), json!({ "ok": null }), "{}", written.body);
+    assert_eq!(
+        idle_ends_at(&server, &alice).await,
+        json!("2026-12-11T09:40:00Z")
+    );
+
+    server.clock.advance(TimeDelta::minutes(5));
+    let resize = json!({ "sessionId": session, "size": { "cols": 100, "rows": 30 } }).to_string();
+    let resized = server.call(&alice, TAB, "session_resize", &resize).await;
+    assert_eq!(resized.json(), json!({ "ok": null }), "{}", resized.body);
+    assert_eq!(
+        idle_ends_at(&server, &alice).await,
+        json!("2026-12-11T09:45:00Z")
+    );
+
+    // Input, a resize and an acknowledgement to the live shell write no audit line: the
+    // shell's `stream_start` is the only line of it, and it has not ended.
+    assert!(audit_lines(&server, "command")
+        .iter()
+        .all(|line| line["command"] == json!("cluster_connect")));
+    assert_eq!(audit_lines(&server, "stream_start").len(), 1);
+    assert!(audit_lines(&server, "stream_end").is_empty());
 }

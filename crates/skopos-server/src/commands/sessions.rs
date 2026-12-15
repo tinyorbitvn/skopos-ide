@@ -14,7 +14,7 @@ use skopos_core::kubeconfig::ClusterId;
 use skopos_core::sessions::{SessionEvent, SessionOutput, TerminalSize};
 use tokio::sync::mpsc;
 
-use super::args::{parse_args, to_result};
+use super::args::{answer, parse_args, to_result};
 use super::streams::{channel_arg, ChannelSender, ConfirmedStream, OpenStream};
 use super::{CallContext, CommandFailure, CommandResult, CommandSpec, CommandTable};
 use crate::audit::{AuditTarget, CallAudit};
@@ -44,6 +44,14 @@ pub fn register(table: &mut CommandTable) {
         "node_shell_start",
         CommandSpec::new(node_shell_start).audited_stream(shell_audit),
     );
+    table.register("session_write", CommandSpec::new(session_write));
+    table.register("session_resize", CommandSpec::new(session_resize));
+    // The page acknowledges output as it arrives; output is not activity.
+    table.register(
+        "session_ack",
+        CommandSpec::new(session_ack).without_activity(),
+    );
+    table.register("session_stop", CommandSpec::new(session_stop));
 }
 
 /// The stream lines of `pod_exec_start`: verb `exec`, the cluster and the pod.
@@ -288,6 +296,64 @@ fn code_name(code: ErrorCode) -> String {
         Ok(Value::String(name)) => name,
         _ => "Internal".to_string(),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WriteArgs {
+    session_id: String,
+    data: Vec<u8>,
+}
+
+/// Queues input for one of the caller's terminal sessions; core's error when it has none.
+async fn session_write(context: CallContext, args: Value) -> CommandResult {
+    let WriteArgs { session_id, data } = parse_args(&args)?;
+    let person = context.person().await?;
+    answer(person.core().session_write(&session_id, data))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ResizeArgs {
+    session_id: String,
+    size: TerminalSize,
+}
+
+/// A late call, after the session ended, is ignored.
+async fn session_resize(context: CallContext, args: Value) -> CommandResult {
+    let ResizeArgs { session_id, size } = parse_args(&args)?;
+    let person = context.person().await?;
+    person.core().session_resize(&session_id, size);
+    to_result(&())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AckArgs {
+    session_id: String,
+    bytes: u64,
+}
+
+/// The page has written `bytes` of output; a late call is ignored.
+async fn session_ack(context: CallContext, args: Value) -> CommandResult {
+    let AckArgs { session_id, bytes } = parse_args(&args)?;
+    let person = context.person().await?;
+    person.core().session_ack(&session_id, bytes);
+    to_result(&())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StopArgs {
+    session_id: String,
+}
+
+/// Stops one of the caller's sessions; an id that is not running is ignored.
+async fn session_stop(context: CallContext, args: Value) -> CommandResult {
+    let StopArgs { session_id } = parse_args(&args)?;
+    let person = context.person().await?;
+    person.core().session_stop(&session_id);
+    to_result(&())
 }
 
 #[cfg(test)]
