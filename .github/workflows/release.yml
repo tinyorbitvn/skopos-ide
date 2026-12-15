@@ -423,8 +423,11 @@ jobs:
   # edition is a beta, a failed push leaves the desktop release alone, though the run ends as
   # failed and the project site waits for a successful run; run it again by itself.
   # The arm64 server is cross-compiled on this amd64 runner, without emulation.
+  # Off until the web edition is released: a tag skips this job, and a skipped job does not fail
+  # the run. Remove the `if` to turn it on.
   web:
     needs: [verify, ci]
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:

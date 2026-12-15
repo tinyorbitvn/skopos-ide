@@ -316,6 +316,12 @@ Store signs the package. Pre-release tags skip the job.
 
 ## Web image and charts
 
+**The release's `web` job is off** until the web edition is released: it has `if: false` in
+`.github/workflows/release.yml`, so a `v*` tag skips it and pushes no image and no chart. The
+skipped job does not fail the run. To turn it on, remove that line, its check in
+`scripts/web-workflows.test.mjs` and this paragraph. The rest of this section describes the job
+once it is on.
+
 The web edition (a beta) ships as an image and two Helm charts on ghcr.io, from the same `v*`
 tag as the desktop app. The release's `web` job builds the image from `deploy/image/Dockerfile`
 for `linux/amd64` and `linux/arm64` (the arm64 server is cross-compiled on the amd64 runner,

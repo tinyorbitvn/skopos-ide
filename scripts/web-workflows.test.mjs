@@ -43,6 +43,12 @@ test("no release job waits for web, so a failed image push never stops a desktop
   assert.deepEqual(jobs.store.needs, ["verify", "publish"]);
 });
 
+test("the release's web job is off, so a tag pushes no image and no chart", () => {
+  assert.equal(workflow("release").jobs.web.if, false);
+  const section = read("docs/releasing.md").split("\n## Web image and charts\n")[1];
+  assert.ok(section.trimStart().startsWith("**The release's `web` job is off**"), "the section opens with it");
+});
+
 test("only the release's web job may write packages, and the workflow's token stays read-only", () => {
   const release = workflow("release");
   assert.deepEqual(release.permissions, { contents: "read" });
