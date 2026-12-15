@@ -7,7 +7,7 @@ use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use chrono::DateTime;
+use chrono::{DateTime, Utc};
 use futures::future::join_all;
 use futures::FutureExt as _;
 use k8s_openapi::api::core::v1::Secret;
@@ -39,6 +39,26 @@ pub const LIFETIME_MIN_SECONDS: i64 = 600;
 /// The longest: 2^32 seconds. A longer ask gets a 422, and no renewal would ever work.
 pub const LIFETIME_MAX_SECONDS: i64 = 1 << 32;
 pub const NO_CONNECTION_MESSAGE: &str = "this registry entry has no connection yet";
+
+/// Decision 3 of the F1 brief: renewal is looked at once a minute, by the server's clock.
+pub const RENEWAL_EVERY_SECONDS: i64 = 60;
+/// Spec 5.11: every cluster's status every five minutes.
+pub const STATUS_EVERY_SECONDS: i64 = 300;
+/// How often the loop reads the server's clock: a pass starts at most a second late, and an
+/// idle loop costs one clock read a second.
+pub const JOB_TICK: Duration = Duration::from_secs(1);
+
+/// True when nothing ran yet, when `every_seconds` passed since `last`, or when the clock
+/// went back.
+pub fn due(last: Option<DateTime<Utc>>, now: DateTime<Utc>, every_seconds: i64) -> bool {
+    match last {
+        None => true,
+        Some(last) => {
+            let passed = now.signed_duration_since(last).num_seconds();
+            passed >= every_seconds || passed < 0
+        }
+    }
+}
 
 /// What one renewal did.
 enum Renewal {
@@ -416,6 +436,26 @@ impl CredentialJobs {
             }
         }
     }
+
+    /// The one late job (decision 8): renewals and status checks by the server's clock, the
+    /// renewal first when both are due. Reads the clock every `tick`; never returns, the
+    /// server aborts it.
+    pub async fn run(self, parts: LateParts, tick: Duration) {
+        let mut renewed_at = None;
+        let mut checked_at = None;
+        loop {
+            let now = parts.clock.now();
+            if due(renewed_at, now, RENEWAL_EVERY_SECONDS) {
+                renewed_at = Some(now);
+                self.renew_all(&parts).await;
+            }
+            if due(checked_at, now, STATUS_EVERY_SECONDS) {
+                checked_at = Some(now);
+                self.check_all(&parts).await;
+            }
+            tokio::time::sleep(tick).await;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -428,6 +468,19 @@ mod tests {
         assert_eq!(lifetime_of(1), 3_600);
         assert_eq!(lifetime_of(0), LIFETIME_MIN_SECONDS);
         assert_eq!(lifetime_of(u32::MAX), LIFETIME_MAX_SECONDS);
+    }
+
+    #[test]
+    fn a_pass_is_due_first_then_after_its_period_and_after_the_clock_went_back() {
+        let start = DateTime::from_timestamp(1_796_979_600, 0).expect("start");
+        assert!(due(None, start, 60));
+        assert!(!due(
+            Some(start),
+            start + chrono::TimeDelta::seconds(59),
+            60
+        ));
+        assert!(due(Some(start), start + chrono::TimeDelta::seconds(60), 60));
+        assert!(due(Some(start), start - chrono::TimeDelta::seconds(1), 60));
     }
 
     #[tokio::test]
