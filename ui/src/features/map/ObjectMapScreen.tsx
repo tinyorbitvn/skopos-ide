@@ -23,6 +23,7 @@ import {
   tooManyFocusText,
 } from "./MapStates";
 import { missingText, summaryText, tooMany } from "./model";
+import { useOpenNode } from "./openNode";
 import { mapPath, objectMapPath } from "./paths";
 
 type ObjectLayout = "architecture" | "grouped" | "lanes" | "layered";
@@ -69,6 +70,7 @@ export function ObjectMapScreen({ focusId }: { focusId: string }) {
   );
   const { graph, model, ids, gone } = useFocusMap(clusterId, focusId, depth);
   const snapshot = graph.snapshot;
+  const openNode = useOpenNode(clusterId, model, resources);
   const focus = idParts(focusId);
   const canvasRef = useRef<HTMLDivElement>(null);
 
@@ -155,6 +157,7 @@ export function ObjectMapScreen({ focusId }: { focusId: string }) {
             memoryKey={`${clusterId}|object|${focusId}|${layout}`}
             selected={shown}
             onSelect={select}
+            onOpen={openNode}
             resetSignal={resetSignal}
             centre={centre}
             canvasRef={canvasRef}

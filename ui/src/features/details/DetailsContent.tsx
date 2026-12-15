@@ -92,6 +92,7 @@ function Body(props: {
           kind={resource.kind}
           namespace={object.metadata.namespace ?? ""}
           name={object.metadata.name}
+          resources={resources}
         />
       ) : null}
       {tab === "events" ? (

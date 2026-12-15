@@ -145,10 +145,10 @@ export async function middleClick(element: WebdriverIO.Element): Promise<void> {
 }
 
 /**
- * A double-click: two real clicks at one point, then the `dblclick` the driver does not
- * send (its clicks both count 1).
+ * Two real clicks at one point, the element's centre before the first one: the second
+ * lands there even when the first one moved the element.
  */
-export async function doubleClick(element: WebdriverIO.Element): Promise<void> {
+export async function pressTwice(element: WebdriverIO.Element): Promise<void> {
   const { x, y } = await centre(element);
   await mouse()
     .move({ x, y })
@@ -157,6 +157,14 @@ export async function doubleClick(element: WebdriverIO.Element): Promise<void> {
     .down({ button: 0 })
     .up({ button: 0 })
     .perform();
+}
+
+/**
+ * A double-click: two real clicks at one point, then the `dblclick` the driver does not
+ * send (its clicks both count 1).
+ */
+export async function doubleClick(element: WebdriverIO.Element): Promise<void> {
+  await pressTwice(element);
   await send(element, "dblclick", { button: 0, detail: 2 });
 }
 

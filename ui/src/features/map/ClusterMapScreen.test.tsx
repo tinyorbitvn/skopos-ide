@@ -12,6 +12,8 @@ import { toast } from "../../design";
 import type { MapFormat } from "../../ipc/generated/MapFormat";
 import { resetCatalogForTest, useCatalog } from "../../stores/catalog";
 import { resetGraphForTest } from "../../stores/graph";
+import { resetWindowLayoutForTest } from "../../stores/windowLayout";
+import { doubleClickAt } from "../../test/clicks";
 import {
   DEMO,
   demoSnapshot,
@@ -26,6 +28,7 @@ import {
 import { clusterEntry, flush } from "../../test/ipc";
 import { exportButton, MAP_IMAGE, pickExport } from "../../test/mapExport";
 import { mockElementSize } from "../../test/size";
+import { focusedPath, tabPaths } from "../../test/tabs";
 import { ClusterMapScreen, FORCE_HINT, FORCE_NOTE } from "./ClusterMapScreen";
 import { type MapScope, renderMapPng } from "./exportMap";
 import { resetMovedForTest } from "./MapCanvas";
@@ -63,7 +66,10 @@ async function show(
   });
   const context = {
     clusterId: "c1",
-    resources: [servedResource("CronJob", "batch", "cronjobs")],
+    resources: [
+      servedResource("CronJob", "batch", "cronjobs"),
+      servedResource("Pod", "", "pods"),
+    ],
     resourcesLoading: false,
     resourcesError: null,
   };
@@ -109,6 +115,7 @@ beforeEach(() => {
   mockElementSize(1000, 600);
   resetGraphForTest();
   resetMovedForTest();
+  resetWindowLayoutForTest();
 });
 
 afterEach(() => {
@@ -694,5 +701,39 @@ describe("ClusterMapScreen Export", () => {
       "Permission denied (os error 13)",
     );
     expect(exportButton().disabled).toBe(false);
+  });
+});
+
+describe("opening a resource of the cluster map in a new tab", () => {
+  const node = (id: string) =>
+    document.querySelector(`[data-id="${id}"]`) as Element;
+
+  it("a double-click opens that object, and this tab stays on the map with it selected", async () => {
+    await show();
+    await load();
+    const before = tabPaths();
+    doubleClickAt(node(DEMO.podA));
+    const pod = "/cluster/c1/r/core/pods?object=shop%2Fweb-7d9-a";
+    expect(tabPaths()).toEqual([...before, pod]);
+    expect(focusedPath()).toBe(pod);
+    expect(screen.getByTestId("where").textContent).toBe("/cluster/c1/map");
+    expect(screen.getByTestId("map-details").getAttribute("aria-label")).toBe(
+      "Pod web-7d9-a",
+    );
+  });
+
+  it("a load balancer, or a kind the cluster does not list, is only selected", async () => {
+    await show();
+    await load();
+    const before = tabPaths();
+    doubleClickAt(node(DEMO.gatewayLb));
+    expect(screen.getByTestId("map-details").getAttribute("aria-label")).toBe(
+      "LoadBalancer 203.0.113.24",
+    );
+    doubleClickAt(node(DEMO.service));
+    expect(tabPaths()).toEqual(before);
+    expect(screen.getByTestId("map-details").getAttribute("aria-label")).toBe(
+      "Service web",
+    );
   });
 });

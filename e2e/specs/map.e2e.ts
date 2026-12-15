@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expectToast } from "../helpers/helm";
 import { kubectl } from "../helpers/kube";
+import { expectShape, pressTwice, tabTestId } from "../helpers/tabs";
 import {
   byTestId,
   clickWhenShown,
@@ -500,6 +501,30 @@ describe("resource map", () => {
       "the Service row never selected the Service",
     );
     await haloOn(SERVICE, "the Service");
+  });
+
+  it("opens the Pod in a new tab on a double-click, though the first click moves the map", async () => {
+    // With no details open, the first click opens them, which narrows and refits the map.
+    await clickWhenShown("map-details-close");
+    await gone("map-details");
+    const ring = await node(POD).$("circle");
+    await until(() => onTop(ring), "the Pod's ring never came to the top");
+    await stopped(ring);
+    await pressTwice(ring);
+    await expectShape("Resource map,*Pods");
+    await until(
+      async () =>
+        (await browser.execute(() => window.location.hash)).endsWith(
+          `/r/core/pods?object=${encodeURIComponent(`${NS}/${pod}`)}`,
+        ),
+      "the new tab never pointed at the Pod",
+    );
+    expect(await (await shown("detail-title", 30000)).getText()).toBe(pod);
+    await clickWhenShown(
+      (await tabTestId(0, "Pods")).replace(/^tab-/, "tab-close-"),
+    );
+    await expectShape("*Resource map");
+    await shown("map-canvas", 30000);
   });
 
   it("opens the Deployment's object map at 2 hops; 1 hop draws less; Back returns", async () => {

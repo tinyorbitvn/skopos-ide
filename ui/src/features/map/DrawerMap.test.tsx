@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetGraphForTest } from "../../stores/graph";
+import { resetWindowLayoutForTest } from "../../stores/windowLayout";
+import { doubleClickAt } from "../../test/clicks";
 import {
   DEMO,
   demoSnapshot,
@@ -9,10 +11,12 @@ import {
   gedge,
   gnode,
   graphBackend,
+  servedResource,
   snapshotOf,
 } from "../../test/graph";
 import { flush } from "../../test/ipc";
 import { mockElementSize } from "../../test/size";
+import { focusedPath, tabPaths } from "../../test/tabs";
 import { DrawerMap, hasDrawerMap } from "./DrawerMap";
 import { resetMovedForTest } from "./MapCanvas";
 
@@ -27,7 +31,13 @@ async function show(kind: string, namespace: string, name: string) {
   g = graphBackend();
   render(
     <MemoryRouter initialEntries={["/cluster/c1/deployments"]}>
-      <DrawerMap clusterId="c1" kind={kind} namespace={namespace} name={name} />
+      <DrawerMap
+        clusterId="c1"
+        kind={kind}
+        namespace={namespace}
+        name={name}
+        resources={[servedResource("Pod", "", "pods")]}
+      />
       <Where />
     </MemoryRouter>,
   );
@@ -43,6 +53,7 @@ beforeEach(() => {
   mockElementSize(360, 600);
   resetGraphForTest();
   resetMovedForTest();
+  resetWindowLayoutForTest();
 });
 
 afterEach(() => {
@@ -97,6 +108,23 @@ describe("DrawerMap", () => {
       screen.getByTestId("drawer-map-details").getAttribute("aria-label"),
     ).toBe("Service web");
     expect(node(DEMO.service).getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("opens an object in a new tab from a double-click, or from its button", async () => {
+    await show("Deployment", "shop", "web");
+    await g.send(demoSnapshot());
+    const before = tabPaths();
+    const pod = "/cluster/c1/r/core/pods?object=shop%2Fweb-7d9-a";
+    doubleClickAt(node(DEMO.podA));
+    expect(tabPaths()).toEqual([...before, pod]);
+    expect(focusedPath()).toBe(pod);
+    fireEvent.click(screen.getByRole("button", { name: "Open in new tab" }));
+    expect(tabPaths()).toEqual([...before, pod, pod]);
+    // A Service is not served here, so it has nowhere to open.
+    fireEvent.click(node(DEMO.service));
+    expect(
+      screen.queryByRole("button", { name: "Open in new tab" }),
+    ).toBeNull();
   });
 
   it("draws Grouped with the snapshot's namespace roles", async () => {
