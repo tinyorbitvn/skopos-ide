@@ -376,6 +376,21 @@ a:hover {
   height: 40px;
 }
 
+/* Product Hunt's own "Find us on Product Hunt" badge, unchanged and at its own size. It is
+   the one image the page loads from another host (api.producthunt.com): the vote count in it
+   comes from there. */
+.ph-badge {
+  display: inline-flex;
+  border-radius: 10px;
+}
+
+.ph-badge img {
+  display: block;
+  width: 250px;
+  max-width: 100%;
+  height: auto;
+}
+
 .actions {
   display: flex;
   flex-wrap: wrap;
