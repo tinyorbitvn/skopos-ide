@@ -137,6 +137,10 @@ impl WeakCore {
 struct Inner {
     prefs: JsonStore<Prefs>,
     clusters: JsonStore<HashMap<ClusterId, ClusterSettings>>,
+    /// The policy `prefs` and `clusters` apply when they load and save (web spec §5.2 item
+    /// 5). `cluster_settings_set` and `prefs_set` apply it first as well, so a web core
+    /// checks, and reads, nothing the policy resets.
+    settings_policy: SettingsPolicy,
     hotbar: JsonStore<Vec<ClusterId>>,
     /// The exec commands the user allowed, by cluster. Changed only by its own calls,
     /// never with a cluster's settings, which the window replaces whole.
@@ -496,6 +500,7 @@ impl AppCore {
             inner: Arc::new(Inner {
                 prefs,
                 clusters,
+                settings_policy: settings,
                 hotbar,
                 exec_consents,
                 folders,
@@ -708,6 +713,10 @@ impl AppCore {
     /// A metrics setting that needs no password or token deletes the saved one (spec I50).
     /// The agent settings are tidied, or refused, as `ClusterAgentSettings::normalized` says.
     pub fn cluster_settings_set(&self, id: &ClusterId, mut s: ClusterSettings) -> CoreResult<()> {
+        // The store resets what the policy does not allow when it saves; doing it first means
+        // a web core checks, and reads, nothing it would reset (web spec §5.2 item 5). The
+        // desktop's policy changes nothing.
+        self.inner.settings_policy.apply_to_cluster_settings(&mut s);
         s.metrics_provider = s.metrics_provider.normalized()?;
         s.agent = s.agent.normalized()?;
         #[cfg(feature = "desktop")]
@@ -1286,7 +1295,9 @@ impl AppCore {
     /// Saves `p` and applies its sync sources immediately. The agent settings stay as
     /// saved: only the agent calls change them, so a page that read the preferences before
     /// one of those calls cannot undo it.
-    pub fn prefs_set(&self, p: Prefs) -> CoreResult<()> {
+    pub fn prefs_set(&self, mut p: Prefs) -> CoreResult<()> {
+        // As in `cluster_settings_set`: what the policy resets is never checked.
+        self.inner.settings_policy.apply_to_prefs(&mut p);
         let p = p.normalized()?;
         // Cluster ids hash the path, so a relative one would change between launches.
         if let Some(path) = p
