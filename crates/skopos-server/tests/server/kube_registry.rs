@@ -3,5 +3,6 @@
 mod cloud;
 mod fake_cloud;
 mod pod;
+mod renewal;
 mod status;
 mod store;

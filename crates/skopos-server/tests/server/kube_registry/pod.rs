@@ -286,3 +286,13 @@ pub fn status_patches(pod: &Pod, name: &str) -> Vec<Value> {
         .filter(|body| body.get("metadata").is_some())
         .collect()
 }
+
+/// The merge patches that stored `name`'s renewed token, oldest first.
+pub fn renewal_patches(pod: &Pod, name: &str) -> Vec<Value> {
+    pod.kube
+        .writes("PATCH", &format!("{SECRETS_PATH}/{}", secret_name(name)))
+        .into_iter()
+        .map(|write| write.body)
+        .filter(|body| body.get("data").is_some())
+        .collect()
+}
