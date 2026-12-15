@@ -173,10 +173,38 @@ export function screenLinkHandlers(
   };
 }
 
-/** How long after a click on a palette row its second click makes a double-click. */
+/** How long after a click on a palette row or a map's node a second click makes a double-click. */
 export const DOUBLE_CLICK_MS = 500;
 /** How far from the first click, in pixels, the second one may land. */
 const DOUBLE_CLICK_SLOP = 4;
+
+/** Where and when a click was: its event's `clientX`, `clientY` and `timeStamp`. */
+export interface ClickPoint {
+  x: number;
+  y: number;
+  at: number;
+}
+
+/** Whether `event` is a click soon after `first` and at the same point. */
+export function isSecondClick(
+  first: ClickPoint,
+  event: globalThis.MouseEvent,
+): boolean {
+  return (
+    event.timeStamp - first.at <= DOUBLE_CLICK_MS && nearClick(first, event)
+  );
+}
+
+function nearClick(
+  first: { x: number; y: number },
+  event: globalThis.MouseEvent,
+): boolean {
+  return (
+    Math.abs(event.clientX - first.x) <= DOUBLE_CLICK_SLOP &&
+    Math.abs(event.clientY - first.y) <= DOUBLE_CLICK_SLOP
+  );
+}
+
 const SECOND_CLICK = [
   "pointerdown",
   "mousedown",
@@ -203,12 +231,10 @@ export function catchSecondClick(tabId: string, x: number, y: number): void {
     }
   }
   function onEvent(event: Event): void {
-    const { clientX, clientY, detail } = event as globalThis.MouseEvent;
-    const near =
-      Math.abs(clientX - x) <= DOUBLE_CLICK_SLOP &&
-      Math.abs(clientY - y) <= DOUBLE_CLICK_SLOP;
+    const mouse = event as globalThis.MouseEvent;
+    const near = nearClick({ x, y }, mouse);
     // The mouse events of a new click count from 1; pointer events do not count.
-    const fresh = !event.type.startsWith("pointer") && detail < 2;
+    const fresh = !event.type.startsWith("pointer") && mouse.detail < 2;
     if (!near || fresh) {
       stop();
       return;

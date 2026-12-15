@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clickAt, doubleClickAt } from "../../test/clicks";
 import { CSS_FILES, cssRules } from "../../test/css";
 import {
   DEMO,
@@ -91,7 +92,7 @@ describe("MapCanvas", () => {
     expect(canvas.getAttribute("role")).toBe("application");
     expect(canvas.tabIndex).toBe(0);
     expect(canvas.getAttribute("aria-label")).toBe(
-      "Resource map. Drag to pan, scroll to zoom, select a resource to see its connections.",
+      "Resource map. Drag to pan, scroll to zoom, select a resource to see its connections. Double-click it or press Enter to open it in a new tab.",
     );
   });
 
@@ -406,7 +407,7 @@ describe("MapCanvas", () => {
     expect(screen.queryByTestId("map-legend-toggle")).toBeNull();
     const canvas = screen.getByTestId("map-canvas");
     expect(canvas.getAttribute("aria-label")).toBe(
-      "Resource map. Select a resource to see its connections.",
+      "Resource map. Select a resource to see its connections. Double-click it or press Enter to open it in a new tab.",
     );
     const svg = canvas.querySelector("svg") as SVGSVGElement;
     const [tx, ty, k] =
@@ -1727,5 +1728,166 @@ describe("fold chips", () => {
     expect(foldTitle(chip("ReplicaSet/shop/web-6c", 4, true))).toBe(
       "Show fewer Pods",
     );
+  });
+});
+
+describe("opening a resource in a new tab", () => {
+  const open = (over: Partial<MapCanvasProps> = {}) => {
+    const onOpen = vi.fn();
+    return { ...draw({ onOpen, ...over }), onOpen };
+  };
+
+  it.each<LayoutName>(["architecture", "grouped", "lanes", "layered", "force"])(
+    "a double-click opens the resource in %s",
+    (layout) => {
+      const { props, onOpen } = open({
+        layout,
+        memoryKey: `c1|cluster|${layout}`,
+      });
+      clickAt(node(DEMO.service), { at: 1000 });
+      // The first click selects at once.
+      expect(props.onSelect).toHaveBeenCalledExactlyOnceWith(DEMO.service);
+      expect(onOpen).not.toHaveBeenCalled();
+      clickAt(node(DEMO.service), { at: 1200 });
+      expect(onOpen).toHaveBeenCalledExactlyOnceWith(DEMO.service);
+      expect(props.onSelect).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("opens it in the drawer's compact map too", () => {
+    const { onOpen } = open({ compact: true, page: "object" });
+    doubleClickAt(node(DEMO.podA));
+    expect(onOpen).toHaveBeenCalledExactlyOnceWith(DEMO.podA);
+  });
+
+  it("opens the resource of the first click when the map moved under the second", () => {
+    const { props, onOpen } = open();
+    doubleClickAt(node(DEMO.podA), () => node(DEMO.service));
+    expect(onOpen).toHaveBeenCalledExactlyOnceWith(DEMO.podA);
+    expect(props.onSelect).toHaveBeenCalledExactlyOnceWith(DEMO.podA);
+  });
+
+  it("takes the second click wherever it lands, so what came under it does not act", () => {
+    const { onOpen } = open();
+    const acted = vi.fn();
+    const button = document.createElement("button");
+    button.addEventListener("click", acted);
+    document.body.append(button);
+    try {
+      doubleClickAt(node(DEMO.podA), () => button);
+      expect(onOpen).toHaveBeenCalledExactlyOnceWith(DEMO.podA);
+      expect(acted).not.toHaveBeenCalled();
+      // Only that one click.
+      clickAt(button, { at: 1300 });
+      expect(acted).toHaveBeenCalledTimes(1);
+    } finally {
+      button.remove();
+    }
+  });
+
+  it("still opens a resource that went away between the two clicks", () => {
+    const { rerender, props, onOpen } = open();
+    clickAt(node(DEMO.podA), { at: 1000 });
+    const { nodes, edges } = demoGraph();
+    const model = buildModel(
+      nodes.filter((n) => n.id !== DEMO.podA),
+      edges.filter((e) => e.from !== DEMO.podA && e.to !== DEMO.podA),
+    );
+    const later = vi.fn();
+    rerender(
+      <MapCanvas
+        {...props}
+        model={model}
+        ids={model.nodes.map((n) => n.id)}
+        onOpen={later}
+      />,
+    );
+    clickAt(screen.getByTestId("map-canvas"), { at: 1200 });
+    // The callback of the first click: its model still has the resource.
+    expect(onOpen).toHaveBeenCalledExactlyOnceWith(DEMO.podA);
+    expect(later).not.toHaveBeenCalled();
+  });
+
+  it("two slow clicks, or two apart, only select", () => {
+    const { props, onOpen } = open();
+    clickAt(node(DEMO.podA), { at: 1000 });
+    clickAt(node(DEMO.podA), { at: 1501 });
+    expect(props.onSelect).toHaveBeenCalledTimes(2);
+    clickAt(node(DEMO.service), { at: 3000, x: 100 });
+    clickAt(node(DEMO.podA), { at: 3100, x: 105 });
+    expect(props.onSelect).toHaveBeenLastCalledWith(DEMO.podA);
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("a third quick click starts over", () => {
+    const { props, onOpen } = open();
+    doubleClickAt(node(DEMO.podA));
+    clickAt(node(DEMO.podA), { at: 1300 });
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(props.onSelect).toHaveBeenCalledTimes(2);
+  });
+
+  it("a drag right after a click drags, even when it ends where it began", () => {
+    const { onOpen } = open({
+      layout: "layered",
+      memoryKey: "c1|cluster|layered",
+    });
+    clickAt(node(DEMO.podA), { at: 1000 });
+    const before = node(DEMO.podA).getAttribute("transform");
+    const at = { button: 0, clientX: 100, clientY: 100 };
+    fireEvent.pointerDown(node(DEMO.podA), at);
+    fireEvent.pointerMove(window, { clientX: 160, clientY: 100 });
+    fireEvent.pointerUp(window);
+    expect(node(DEMO.podA).getAttribute("transform")).not.toBe(before);
+    clickAt(node(DEMO.podA), { at: 1200 });
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("a double-click on a fold chip opens and closes it, as two clicks do", () => {
+    const { nodes, edges } = bigOwner(120, 3);
+    const { onOpen } = open({
+      model: buildModel(nodes, edges),
+      layout: "architecture",
+      memoryKey: "c1|cluster|architecture",
+    });
+    const count = () => screen.getAllByTestId("map-node").length;
+    const before = count();
+    const chip = () => screen.getByTestId("map-pod-fold");
+    clickAt(chip(), { at: 1000 });
+    expect(count()).toBeGreaterThan(before);
+    clickAt(chip(), { at: 1200 });
+    expect(count()).toBe(before);
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("a double-click on a namespace or the background does nothing", () => {
+    const { onOpen, props } = open({
+      layout: "layered",
+      memoryKey: "c1|cluster|layered",
+    });
+    doubleClickAt(screen.getAllByTestId("map-namespace")[0]);
+    doubleClickAt(screen.getByTestId("map-canvas"));
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(props.onSelect).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    "Enter opens the selection (compact: %s)",
+    (compact) => {
+      const { onOpen } = open({ selected: DEMO.podA, compact });
+      const canvas = screen.getByTestId("map-canvas");
+      expect(fireEvent.keyDown(canvas, { key: "Enter" })).toBe(false);
+      expect(onOpen).toHaveBeenCalledExactlyOnceWith(DEMO.podA);
+      // Held down, or with a modifier, it opens no more tabs.
+      fireEvent.keyDown(canvas, { key: "Enter", repeat: true });
+      fireEvent.keyDown(canvas, { key: "Enter", ctrlKey: true });
+      expect(onOpen).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("Enter with nothing selected does nothing", () => {
+    const { onOpen } = open();
+    fireEvent.keyDown(screen.getByTestId("map-canvas"), { key: "Enter" });
+    expect(onOpen).not.toHaveBeenCalled();
   });
 });

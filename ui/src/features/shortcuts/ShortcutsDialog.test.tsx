@@ -82,6 +82,7 @@ test("the groups and rows follow the table, with words off macOS", () => {
     "shortcut-mapMove",
     "shortcut-mapZoom",
     "shortcut-mapFit",
+    "shortcut-mapOpen",
     "shortcut-mapClear",
     "shortcut-splitRight",
     "shortcut-closeTab",
@@ -172,6 +173,7 @@ test("the filter finds the Resource map group by its name", () => {
     "shortcut-mapMove",
     "shortcut-mapZoom",
     "shortcut-mapFit",
+    "shortcut-mapOpen",
     "shortcut-mapClear",
   ]);
 });

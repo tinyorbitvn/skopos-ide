@@ -5,6 +5,8 @@ import { Tooltip } from "./Tooltip";
 export type IconButtonProps = {
   label: string;
   icon: ReactNode;
+  /** What the tooltip says when it says more than the label, such as a shortcut. */
+  hint?: string;
   /**
    * False swaps the tooltip for the native `title`. Menu triggers use it: closing a
    * menu hands focus back to its trigger, and a tooltip opened by that focus would
@@ -16,6 +18,7 @@ export type IconButtonProps = {
 export function IconButton({
   label,
   icon,
+  hint = label,
   className,
   type = "button",
   tooltip = true,
@@ -32,5 +35,5 @@ export function IconButton({
       {icon}
     </button>
   );
-  return tooltip ? <Tooltip content={label}>{button}</Tooltip> : button;
+  return tooltip ? <Tooltip content={hint}>{button}</Tooltip> : button;
 }

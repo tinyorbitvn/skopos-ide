@@ -3,14 +3,13 @@ import { useNavigate } from "react-router";
 import type { Tone } from "../../design/Badge";
 import { Button } from "../../design/Button";
 import { IconButton } from "../../design/IconButton";
-import { ChevronDown, ChevronRight, X } from "../../design/icons";
+import { ChevronDown, ChevronRight, ExternalLink, X } from "../../design/icons";
 import { StatusDot } from "../../design/StatusDot";
 import type { ApiResourceInfo } from "../../ipc/generated/ApiResourceInfo";
 import type { GraphNode } from "../../ipc/generated/GraphNode";
 import type { GraphRel } from "../../ipc/generated/GraphRel";
 import type { GraphStatus } from "../../ipc/generated/GraphStatus";
 import { ageCell } from "../../kinds/registry";
-import { ownerTarget } from "../details/ownerLinks";
 import { reachabilityPath } from "../network/paths";
 import { KindIcon } from "./icons/KindIcon";
 import { FOCUSABLE } from "./layout/constants";
@@ -23,6 +22,7 @@ import {
   nodeOf,
   statusLine,
 } from "./model";
+import { nodePath, useOpenNode } from "./openNode";
 
 /** Relation labels, outgoing then incoming (spec E §12.2). */
 export const REL_OUT: Readonly<Record<GraphRel, string>> = {
@@ -288,6 +288,19 @@ export function Connections({
   );
 }
 
+/** The selected node's button that opens it in a new tab, as a double-click on it does. */
+export function OpenInNewTab({ onOpen }: { onOpen(): void }) {
+  return (
+    <IconButton
+      label="Open in new tab"
+      hint="Open in new tab (double-click or Enter)"
+      icon={<ExternalLink size={16} />}
+      data-testid="map-open-new-tab"
+      onClick={onOpen}
+    />
+  );
+}
+
 /** The details pane of a selected node (spec E §12). */
 export function MapDetails({
   model,
@@ -301,18 +314,8 @@ export function MapDetails({
 }: MapDetailsProps) {
   const navigate = useNavigate();
   const node = nodeOf(model, id);
-  const target =
-    node.plural === ""
-      ? null
-      : ownerTarget(
-          {
-            kind: node.kind,
-            name: node.name,
-            apiVersion: node.group === "" ? "v1" : `${node.group}/v1`,
-          },
-          node.namespace,
-          resources,
-        );
+  const path = nodePath(clusterId, node, resources);
+  const openNode = useOpenNode(clusterId, model, resources);
   const status = statusLine(node);
   const reachNamespace = reachabilityNamespace(model, node);
 
@@ -349,15 +352,18 @@ export function MapDetails({
             {`Show map for this ${node.kind}`}
           </Button>
         ) : null}
-        {target !== null ? (
-          <Button
-            size="sm"
-            variant="ghost"
-            data-testid="map-details-open"
-            onClick={() => navigate(`/cluster/${clusterId}${target}`)}
-          >
-            {`Open in ${listLabel(node.plural, node.kind)}`}
-          </Button>
+        {path !== null ? (
+          <>
+            <Button
+              size="sm"
+              variant="ghost"
+              data-testid="map-details-open"
+              onClick={() => navigate(path)}
+            >
+              {`Open in ${listLabel(node.plural, node.kind)}`}
+            </Button>
+            <OpenInNewTab onOpen={() => openNode(id)} />
+          </>
         ) : null}
         {reachNamespace !== null ? (
           <Button

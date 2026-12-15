@@ -63,6 +63,7 @@ import {
   tooMany,
   totalNodes,
 } from "./model";
+import { useOpenNode } from "./openNode";
 import { objectMapPath } from "./paths";
 import type { LayoutName } from "./scene";
 
@@ -245,6 +246,8 @@ export function ClusterMapScreen() {
     );
   }, [drawn, shownIds, search, searching]);
 
+  const openNode = useOpenNode(clusterId, drawn, resources);
+
   const selectAndCentre = (id: string) => {
     setSelected(id);
     setCentre((c) => ({ id, n: (c?.n ?? 0) + 1 }));
@@ -323,6 +326,7 @@ export function ClusterMapScreen() {
             search={search}
             selected={shown}
             onSelect={setSelected}
+            onOpen={openNode}
             resetSignal={resetSignal}
             centre={centre}
             canvasRef={canvasRef}
