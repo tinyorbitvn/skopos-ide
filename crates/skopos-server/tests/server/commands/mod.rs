@@ -11,6 +11,7 @@ mod logs;
 mod metrics;
 mod network;
 mod resources;
+mod session;
 mod sessions;
 mod settings;
 mod topology;

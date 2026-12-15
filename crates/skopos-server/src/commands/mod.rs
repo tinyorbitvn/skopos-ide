@@ -408,4 +408,53 @@ mod tests {
         );
         assert!(web.get("session_touch").is_some());
     }
+
+    #[test]
+    fn the_web_table_is_exactly_what_the_fourteen_files_register() {
+        let mut session_table = CommandTable::new();
+        session::register(&mut session_table);
+        let mut expected: Vec<String> = session::WEB_ONLY
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
+        expected.sort();
+        assert_eq!(
+            session_table.names(),
+            expected,
+            "session.rs registers exactly its WEB_ONLY"
+        );
+        let none: &[&str] = &[];
+        assert_eq!(
+            session::LEFT_OUT,
+            none,
+            "session.rs has no desktop counterpart to leave out"
+        );
+
+        let mut seen: BTreeSet<String> = session_table.names().into_iter().collect();
+        for file in &FILES {
+            let mut table = CommandTable::new();
+            (file.register)(&mut table);
+            for name in table.names() {
+                assert!(
+                    seen.insert(name.clone()),
+                    "{name} is registered by one file only"
+                );
+            }
+        }
+        let web: BTreeSet<String> = CommandTable::web().names().into_iter().collect();
+        assert_eq!(web, seen, "the web table holds exactly the files' commands");
+
+        let desktop_files = FILES
+            .iter()
+            .map(|file| file.desktop)
+            .chain(DESKTOP_ONLY_FILES);
+        for source in desktop_files {
+            for (name, _) in desktop_commands(source) {
+                assert!(
+                    !session::WEB_ONLY.contains(&name.as_str()),
+                    "{name} is a web-only command, yet a desktop file has it"
+                );
+            }
+        }
+    }
 }
