@@ -233,6 +233,12 @@ fn is_proxy_url(proxy: &str) -> bool {
         .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
 }
 
+/// Whether `address` names a user or a password (`https://user:pass@host`). An address that is
+/// not a URL names none; the other checks refuse it.
+fn has_userinfo(address: &str) -> bool {
+    Url::parse(address).is_ok_and(|url| !url.username().is_empty() || url.password().is_some())
+}
+
 fn required(value: Option<String>, kind: &str, field: &str) -> Result<String, String> {
     non_empty(value).ok_or_else(|| format!("kind {kind} needs credential.{field}"))
 }
@@ -404,6 +410,13 @@ pub fn parse_entry(
         .is_some_and(|proxy| !is_proxy_url(proxy))
     {
         return Err(refuse("its proxyUrl is not an http or https URL"));
+    }
+    // The reason never repeats the address: its user name or password would reach the log.
+    if proxy_url.as_deref().is_some_and(has_userinfo) {
+        return Err(refuse("its proxyUrl holds a user name or a password"));
+    }
+    if server.as_deref().is_some_and(has_userinfo) {
+        return Err(refuse("its server holds a user name or a password"));
     }
     match &credential {
         CredentialSpec::ServiceAccountToken => {
@@ -776,5 +789,58 @@ features:
         let repeated = "credential:\n  kind: inCluster\ngroups:\n  - name: team-a\n    namespaces: [a, a, b]\n";
         let entry = parse_entry("prod", &config_only(repeated), EntryRules::STRICT).expect("valid");
         assert_eq!(entry.groups[0].namespaces, ["a", "b"]);
+    }
+
+    #[test]
+    fn an_address_with_a_user_name_or_a_password_is_refused_without_quoting_it() {
+        let config = |server: &str, proxy: &str| {
+            format!(
+                "server: {server}\nproxyUrl: {proxy}\ncredential:\n  kind: serviceAccountToken\n"
+            )
+        };
+        let server_refused = "its server holds a user name or a password";
+        let proxy_refused = "its proxyUrl holds a user name or a password";
+        let cases = [
+            (config("https://zq7v@10.0.0.1:6443", "\"\""), server_refused),
+            (
+                config("https://zq7v:xw9k@10.0.0.1:6443", "\"\""),
+                server_refused,
+            ),
+            (
+                config("https://10.0.0.1:6443", "http://zq7v@proxy.example:3128"),
+                proxy_refused,
+            ),
+            (
+                config(
+                    "https://10.0.0.1:6443",
+                    "http://zq7v:xw9k@proxy.example:3128",
+                ),
+                proxy_refused,
+            ),
+        ];
+        for (text, expected) in &cases {
+            let refused = parse_entry("prod", &with_keys(text), EntryRules::STRICT)
+                .expect_err("the entry is refused");
+            assert_eq!(refused.reason, *expected);
+            let line = refused.to_string();
+            assert!(
+                !line.contains("zq7v") && !line.contains("xw9k"),
+                "the refusal repeats no part of the address: {line}"
+            );
+        }
+        let cloud = "proxyUrl: http://zq7v:xw9k@proxy.example:3128\ncredential:\n  kind: aws\n  region: eu-west-1\n  clusterName: prod\n";
+        assert_eq!(
+            reason("prod", &config_only(cloud), EntryRules::STRICT),
+            proxy_refused
+        );
+
+        let plain = config("https://10.0.0.1:6443", "http://proxy.example:3128");
+        let entry = parse_entry("prod", &with_keys(&plain), EntryRules::STRICT)
+            .expect("an address without a user name is accepted");
+        assert_eq!(entry.server.as_deref(), Some("https://10.0.0.1:6443"));
+        assert_eq!(
+            entry.proxy_url.as_deref(),
+            Some("http://proxy.example:3128")
+        );
     }
 }
