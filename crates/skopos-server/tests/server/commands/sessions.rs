@@ -516,3 +516,13 @@ async fn terminal_input_counts_as_activity_and_acks_do_not() {
     assert_eq!(audit_lines(&server, "stream_start").len(), 1);
     assert!(audit_lines(&server, "stream_end").is_empty());
 }
+
+#[test]
+fn every_desktop_command_is_registered_or_left_out() {
+    super::cluster::assert_complete(
+        "sessions",
+        include_str!("../../../../skopos-app/src/commands/sessions.rs"),
+        skopos_server::commands::sessions::register,
+        skopos_server::commands::sessions::LEFT_OUT,
+    );
+}

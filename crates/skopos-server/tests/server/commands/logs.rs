@@ -134,3 +134,13 @@ async fn a_running_log_stream_does_not_keep_the_session_alive() {
     assert_eq!(close_code(&mut socket).await, CLOSE_SESSION_ENDED);
     wait_until(|| server.stream_count("alice") == 0 && kube.open_log_count() == 0).await;
 }
+
+#[test]
+fn every_desktop_command_is_registered_or_left_out() {
+    super::cluster::assert_complete(
+        "logs",
+        include_str!("../../../../skopos-app/src/commands/logs.rs"),
+        skopos_server::commands::logs::register,
+        skopos_server::commands::logs::LEFT_OUT,
+    );
+}

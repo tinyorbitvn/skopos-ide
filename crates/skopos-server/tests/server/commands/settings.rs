@@ -299,3 +299,13 @@ async fn a_remote_metrics_path_gives_the_same_answer_whatever_is_at_it() {
         assert_eq!(answer, &first);
     }
 }
+
+#[test]
+fn every_desktop_command_is_registered_or_left_out() {
+    super::cluster::assert_complete(
+        "settings",
+        include_str!("../../../../skopos-app/src/commands/settings.rs"),
+        skopos_server::commands::settings::register,
+        skopos_server::commands::settings::LEFT_OUT,
+    );
+}

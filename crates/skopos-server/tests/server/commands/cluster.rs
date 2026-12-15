@@ -4,6 +4,7 @@
 use chrono::TimeDelta;
 use serde_json::{json, Value};
 use skopos_fakekube::FakeKube;
+use skopos_server::commands::CommandTable;
 use skopos_server::sessions::SessionRecord;
 
 use crate::clusters::{catalog_ids, entry_files, fake};
@@ -424,4 +425,50 @@ async fn a_person_reaches_only_their_own_clusters_through_every_command_file() {
             assert!(!text.contains(secret.as_str()), "a secret in: {text}");
         }
     }
+}
+
+/// The name of each `#[tauri::command]` of a desktop command file, as the mirror test of
+/// `src/commands/mod.rs` reads them.
+fn desktop_command_names(source: &str) -> Vec<String> {
+    source
+        .split("#[tauri::command]")
+        .skip(1)
+        .filter_map(|chunk| {
+            let after = &chunk[chunk.find("fn ")? + 3..];
+            Some(after[..after.find('(')?].trim().to_string())
+        })
+        .collect()
+}
+
+/// Every `#[tauri::command]` of the desktop's `<file>.rs` (`desktop`) is registered by the
+/// web's file or in its `LEFT_OUT`, never both.
+pub(super) fn assert_complete(
+    file: &str,
+    desktop: &str,
+    register: fn(&mut CommandTable),
+    left_out: &[&str],
+) {
+    let mut table = CommandTable::new();
+    register(&mut table);
+    let registered = table.names();
+    let commands = desktop_command_names(desktop);
+    assert!(!commands.is_empty(), "{file}.rs has desktop commands");
+    for name in &commands {
+        let on_web = registered.contains(name);
+        let left = left_out.contains(&name.as_str());
+        assert!(
+            on_web != left,
+            "{name} of {file}.rs: registered {on_web}, left out {left}"
+        );
+    }
+}
+
+#[test]
+fn every_desktop_command_is_registered_or_left_out() {
+    assert_complete(
+        "cluster",
+        include_str!("../../../../skopos-app/src/commands/cluster.rs"),
+        skopos_server::commands::cluster::register,
+        skopos_server::commands::cluster::LEFT_OUT,
+    );
 }

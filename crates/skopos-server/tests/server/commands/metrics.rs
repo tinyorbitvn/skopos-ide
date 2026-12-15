@@ -244,3 +244,13 @@ async fn polled_metrics_reads_leave_the_idle_time_alone() {
         json!("2026-12-11T09:40:00Z")
     );
 }
+
+#[test]
+fn every_desktop_command_is_registered_or_left_out() {
+    super::cluster::assert_complete(
+        "metrics",
+        include_str!("../../../../skopos-app/src/commands/metrics.rs"),
+        skopos_server::commands::metrics::register,
+        skopos_server::commands::metrics::LEFT_OUT,
+    );
+}

@@ -117,3 +117,13 @@ async fn a_registry_list_has_no_sync_warnings() {
         json!([])
     );
 }
+
+#[test]
+fn every_desktop_command_is_registered_or_left_out() {
+    super::cluster::assert_complete(
+        "catalog",
+        include_str!("../../../../skopos-app/src/commands/catalog.rs"),
+        skopos_server::commands::catalog::register,
+        skopos_server::commands::catalog::LEFT_OUT,
+    );
+}
