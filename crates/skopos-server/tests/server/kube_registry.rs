@@ -1,1 +1,4 @@
-//! Tests of the registry and credentials on Kubernetes. Package F1 adds them.
+//! Tests of the registry and credentials on Kubernetes (package F1).
+
+mod pod;
+mod store;
