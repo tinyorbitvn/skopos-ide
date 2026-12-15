@@ -6,8 +6,8 @@ use serde_json::{json, Value};
 use skopos_fakekube::{FakeKube, FakeResource};
 use skopos_server::sessions::SessionRecord;
 
-use crate::clusters::{entry_files, fake};
-use crate::support::{Answer, Setup, TestServer};
+use crate::clusters::{entry_files, fake, next_channel_event};
+use crate::support::{wait_until, Answer, Setup, TestServer};
 
 pub(crate) const TAB: &str = "tab-0001";
 /// A value no audit line may hold: it stands for a request body or a Secret's value.
@@ -135,6 +135,23 @@ impl Fixture {
         for line in self.server.audit.lines() {
             assert!(!line.contains(text), "an audit line holds {text}: {line}");
         }
+    }
+
+    /// A stream command called before the tab's socket is connected answers 409 and holds no
+    /// stream.
+    pub(crate) async fn refused_without_tab(&self, command: &str, args: Value) {
+        let answer = self.answer(command, args).await;
+        assert_eq!(
+            (answer.status, answer.json()["error"]["message"].clone()),
+            (409, json!("Tab not connected")),
+            "{command}: {}",
+            answer.body
+        );
+        assert_eq!(
+            self.server.stream_count("alice"),
+            0,
+            "{command} holds no stream"
+        );
     }
 }
 
@@ -527,4 +544,80 @@ async fn a_cluster_outside_the_list_is_never_reached() {
         "resource_get: {object}"
     );
     fixture.assert_beta_never_reached();
+}
+
+#[tokio::test]
+async fn object_and_node_pod_watches_reach_their_tab_and_end_when_the_socket_closes() {
+    let fixture = Fixture::start("", Vec::new()).await;
+    fixture.kube.upsert(
+        "configmaps",
+        json!({ "metadata": { "name": "watched-one", "namespace": "default" }, "data": { "a": "1" } }),
+    );
+    fixture.kube.upsert(
+        "pods",
+        json!({
+            "metadata": { "name": "on-n1", "namespace": "default" },
+            "spec": { "nodeName": "n1" },
+            "status": { "phase": "Running" },
+        }),
+    );
+    let object = json!({
+        "clusterId": "alpha",
+        "resource": configmaps(),
+        "namespace": "default",
+        "name": "watched-one",
+        "onEvent": { "__channel": 4 },
+    });
+    let node_pods = json!({ "clusterId": "alpha", "node": "n1", "onEvent": { "__channel": 5 } });
+    fixture
+        .refused_without_tab("resources_subscribe_object", object.clone())
+        .await;
+    fixture
+        .refused_without_tab("resources_subscribe_node_pods", node_pods.clone())
+        .await;
+
+    let mut socket = fixture.server.connect(&fixture.alice, TAB).await;
+    let watched = fixture.call("resources_subscribe_object", object).await;
+    assert!(
+        watched["ok"].is_string(),
+        "resources_subscribe_object: {watched}"
+    );
+    let snapshot = next_channel_event(&mut socket, 4, "snapshot").await;
+    assert!(
+        snapshot.to_string().contains("watched-one"),
+        "resources_subscribe_object: {snapshot}"
+    );
+    let on_node = fixture
+        .call("resources_subscribe_node_pods", node_pods)
+        .await;
+    assert!(
+        on_node["ok"].is_string(),
+        "resources_subscribe_node_pods: {on_node}"
+    );
+    let pods = next_channel_event(&mut socket, 5, "snapshot").await;
+    assert!(
+        pods.to_string().contains("on-n1"),
+        "resources_subscribe_node_pods: {pods}"
+    );
+    assert_eq!(fixture.server.stream_count("alice"), 2);
+
+    let ended = fixture
+        .call(
+            "resources_unsubscribe",
+            json!({ "subscriptionId": watched["ok"] }),
+        )
+        .await;
+    assert_eq!(ended, json!({ "ok": null }), "resources_unsubscribe");
+    wait_until(|| fixture.server.stream_count("alice") == 1).await;
+    socket.close(None).await.expect("the socket closes");
+    wait_until(|| fixture.server.stream_count("alice") == 0).await;
+    for command in [
+        "resources_subscribe_object",
+        "resources_subscribe_node_pods",
+    ] {
+        assert!(
+            fixture.lines_of(command).is_empty(),
+            "{command} changes nothing and writes no line"
+        );
+    }
 }

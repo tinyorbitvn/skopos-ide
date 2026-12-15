@@ -40,6 +40,14 @@ pub fn register(table: &mut CommandTable) {
         "resources_unsubscribe",
         CommandSpec::new(resources_unsubscribe),
     );
+    table.register(
+        "resources_subscribe_object",
+        CommandSpec::new(resources_subscribe_object).streaming(),
+    );
+    table.register(
+        "resources_subscribe_node_pods",
+        CommandSpec::new(resources_subscribe_node_pods).streaming(),
+    );
     table.register("resource_get", CommandSpec::new(resource_get));
     table.register("resource_get_yaml", CommandSpec::new(resource_get_yaml));
     table.register(
@@ -197,6 +205,62 @@ async fn resources_unsubscribe(context: CallContext, args: Value) -> CommandResu
     let person = context.person().await?;
     person.core().resources_unsubscribe(&subscription_id);
     to_result(&())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SubscribeObjectArgs {
+    cluster_id: ClusterId,
+    resource: ResourceRef,
+    namespace: Option<String>,
+    name: String,
+}
+
+/// Streams one object (a drawer's) to `onEvent` and returns the subscription id.
+async fn resources_subscribe_object(context: CallContext, args: Value) -> CommandResult {
+    let parsed: SubscribeObjectArgs = parse_args(&args)?;
+    let person = context.person().await?;
+    let stream = context.open_stream(&person, &args, "onEvent")?;
+    let (tx, rx) = mpsc::channel(FORWARD_BACKLOG);
+    let core = person.core().clone();
+    let id = core
+        .resources_subscribe_object(
+            &parsed.cluster_id,
+            parsed.resource,
+            parsed.namespace,
+            parsed.name,
+            tx,
+            &context.window_label,
+        )
+        .await
+        .map_err(CommandFailure::Error)?;
+    let stream = stream.confirm(&context, || core.resources_unsubscribe(&id))?;
+    forward(core, id.clone(), rx, stream);
+    to_result(&id)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NodePodsArgs {
+    cluster_id: ClusterId,
+    node: String,
+}
+
+/// Streams the Pods bound to one node (a Node's drawer) to `onEvent` and returns the
+/// subscription id.
+async fn resources_subscribe_node_pods(context: CallContext, args: Value) -> CommandResult {
+    let parsed: NodePodsArgs = parse_args(&args)?;
+    let person = context.person().await?;
+    let stream = context.open_stream(&person, &args, "onEvent")?;
+    let (tx, rx) = mpsc::channel(FORWARD_BACKLOG);
+    let core = person.core().clone();
+    let id = core
+        .resources_subscribe_node_pods(&parsed.cluster_id, parsed.node, tx, &context.window_label)
+        .await
+        .map_err(CommandFailure::Error)?;
+    let stream = stream.confirm(&context, || core.resources_unsubscribe(&id))?;
+    forward(core, id.clone(), rx, stream);
+    to_result(&id)
 }
 
 #[derive(Deserialize)]
