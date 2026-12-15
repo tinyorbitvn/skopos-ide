@@ -6631,7 +6631,7 @@ dependencies = [
 
 [[package]]
 name = "skopos-fakeoidc"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -6657,7 +6657,7 @@ dependencies = [
 
 [[package]]
 name = "skopos-server"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "axum",
  "axum-extra",
