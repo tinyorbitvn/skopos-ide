@@ -2,6 +2,7 @@
 //! (spec 5.10); elsewhere the folder of `SKOPOS_SERVER_DEV_REGISTRY`, read once, or nothing.
 
 pub mod pod_client;
+pub mod secret_store;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
