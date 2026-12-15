@@ -2,16 +2,21 @@
 //! API server.
 //! Every kubeconfig lives in a temp `<home>/.kube`; `KUBECONFIG` is never read.
 
+mod support;
+
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use skopos_core::app_core::AppCore;
+use skopos_core::catalog::source::SourceList;
 use skopos_core::cluster::ConnectionState;
 use skopos_core::error::ErrorCode;
 use skopos_core::kubeconfig::ClusterId;
 use skopos_core::paths::AppPaths;
+use skopos_core::policy::{ClusterPolicy, SettingsPolicy};
 use skopos_core::resources::{DataChange, ResourceRef, SecretChange, SecretData};
 use skopos_fakekube::{DenyRule, FakeKube, FakeKubeConfig, FakeResource};
+use support::source::{fake_cluster, list_core};
 use tempfile::TempDir;
 
 const CONTEXT: &str = "fake";
@@ -880,4 +885,102 @@ async fn an_unwritable_destination_folder_is_refused_without_quoting_it() {
         let shown = format!("{} {:?}", error.message, error.details);
         assert!(!shown.contains("readonly-folder"), "{shown}");
     }
+}
+
+/// A list core whose cluster `prod` is the fake under `policy`, connected, with the
+/// ServiceAccount `default/sa`: the kind of cluster the web server holds.
+async fn listed_with_service_account(policy: ClusterPolicy) -> (AppCore, FakeKube, TempDir) {
+    let fake = FakeKube::start(FakeKubeConfig::default()).await.unwrap();
+    add_service_account(&fake);
+    let root = tempfile::tempdir().unwrap();
+    let list = SourceList::new(vec![fake_cluster("prod", &fake.url(), policy)]).unwrap();
+    let core = list_core(root.path(), &list, SettingsPolicy::Web).await;
+    let state = core.cluster_connect(&"prod".to_owned()).await.unwrap();
+    assert!(
+        matches!(state, ConnectionState::Connected { .. }),
+        "{state:?}"
+    );
+    (core, fake, root)
+}
+
+#[tokio::test]
+async fn a_service_account_kubeconfig_text_holds_the_cluster_and_only_the_new_token() {
+    let (core, fake, _root) = listed_with_service_account(ClusterPolicy::PERMISSIVE).await;
+    let (text, made) = core
+        .service_account_kubeconfig_text(&"prod".to_owned(), "default", "sa", None)
+        .await
+        .unwrap();
+    assert_eq!(made.expires_at, "2030-01-01T00:00:00Z");
+    let document: Value = serde_yaml_ng::from_str(&text).unwrap();
+    assert_eq!(document["clusters"][0]["name"], "sa@default");
+    assert_eq!(document["clusters"][0]["cluster"]["server"], fake.url());
+    assert_eq!(document["users"][0]["user"]["token"], "fake-token-sa");
+    assert_eq!(document["current-context"], "sa@default");
+    // The list's own credential is `fake-token`: only the new token may hold that text.
+    assert_eq!(text.matches("fake-token").count(), 1);
+    let request = fake.writes("POST", TOKEN_PATH).pop().unwrap();
+    assert_eq!(request.body["spec"]["expirationSeconds"], 3600);
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn with_its_switch_off_no_service_account_kubeconfig_text_is_made() {
+    let (core, fake, _root) = listed_with_service_account(ClusterPolicy::STRICT).await;
+    let error = core
+        .service_account_kubeconfig_text(&"prod".to_owned(), "default", "sa", None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Forbidden, "{}", error.message);
+    assert_eq!(
+        error.message,
+        "ServiceAccount kubeconfigs are turned off for this cluster."
+    );
+    assert!(
+        fake.writes("POST", TOKEN_PATH).is_empty(),
+        "no TokenRequest"
+    );
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_bad_namespace_or_name_spends_no_token() {
+    let (core, fake, id, _root) = connected(FakeKubeConfig::default()).await;
+    add_service_account(&fake);
+    for (namespace, name) in [("default/x", "sa"), ("default", ".."), ("", "sa")] {
+        let error = core
+            .service_account_kubeconfig_text(&id, namespace, name, None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.code,
+            ErrorCode::InvalidInput,
+            "{namespace:?} {name:?}"
+        );
+    }
+    assert!(fake.writes("POST", TOKEN_PATH).is_empty());
+}
+
+#[tokio::test]
+async fn the_saved_file_holds_the_document_the_text_holds() {
+    let (core, fake, id, root) = connected(FakeKubeConfig::default()).await;
+    add_service_account(&fake);
+    let (text, made) = core
+        .service_account_kubeconfig_text(&id, "default", "sa", None)
+        .await
+        .unwrap();
+    let dest = root.path().join("sa.kubeconfig");
+    let saved = core
+        .service_account_kubeconfig_save(&id, "default", "sa", &dest, None)
+        .await
+        .unwrap();
+    assert_eq!(saved, made);
+    let from_text: Value = serde_yaml_ng::from_str(&text).unwrap();
+    let from_file: Value =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(&dest).unwrap()).unwrap();
+    assert_eq!(from_file, from_text);
+    assert_eq!(
+        fake.writes("POST", TOKEN_PATH).len(),
+        2,
+        "each call asks for its own token"
+    );
 }
