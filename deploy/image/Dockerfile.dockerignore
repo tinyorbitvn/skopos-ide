@@ -1,0 +1,17 @@
+# The build context of deploy/image/Dockerfile: nothing unless let in below. Every workspace
+# member's manifest and sources are let in because Cargo loads them all, even for
+# `cargo build -p skopos-server`. scripts/web-image.test.mjs keeps this equal to the COPY lines.
+*
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!ui/package.json
+!e2e/package.json
+!ui/index.html
+!ui/tsconfig.json
+!ui/vite.config.ts
+!ui/src
+!Cargo.toml
+!Cargo.lock
+!crates/*/Cargo.toml
+!crates/*/src

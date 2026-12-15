@@ -417,3 +417,41 @@ jobs:
             --clientId "$MSSTORE_CLIENT_ID" --clientSecret "$MSSTORE_CLIENT_SECRET"
           # msstore uses its MSIX publisher only when the first argument is the .msix file.
           msstore publish "tmp/msix/SkoposIDE_${GITHUB_REF_NAME#v}_x64.msix" -id "$store_id"
+
+  # The web edition (docs/releasing.md, "Web image and charts"): the image for amd64 and arm64
+  # and both charts, at the tag's version, to ghcr.io. No job waits for this one: while the web
+  # edition is a beta, a failed push leaves the desktop release alone, though the run ends as
+  # failed and the project site waits for a successful run; run it again by itself.
+  # The arm64 server is cross-compiled on this amd64 runner, without emulation.
+  web:
+    needs: [verify, ci]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sign in to ghcr.io
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          printf '%s' "$GH_TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Build and push the image
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          docker buildx create --name skopos-web --driver docker-container --use
+          docker buildx build --platform linux/amd64,linux/arm64 --file deploy/image/Dockerfile \
+            --tag "ghcr.io/tinyorbitvn/skopos-web:$version" --push .
+      - name: Push the charts
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          helm version --short
+          for chart in skopos-web skopos-web-target; do
+            helm package "deploy/charts/$chart" --version "$version" --app-version "$version" --destination "$RUNNER_TEMP/charts"
+            helm push "$RUNNER_TEMP/charts/$chart-$version.tgz" oci://ghcr.io/tinyorbitvn/charts
+          done

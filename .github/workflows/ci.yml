@@ -130,3 +130,24 @@ jobs:
           name: sbom
           path: tmp/sbom/SkoposIDE.cdx.json
           if-no-files-found: error
+
+  # The web edition's image (docs/releasing.md, "Web image and charts"): the server alone, the
+  # image for this runner's platform, and a run of it as the skopos-web chart runs it.
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          linux-libraries: "false"
+          cache-key: web
+      - name: Build the server alone
+        run: cargo build -p skopos-server --locked
+      - name: Build the image
+        run: make web-image
+      - name: Run the image as the chart does
+        run: scripts/web-image-smoke.sh
