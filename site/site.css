@@ -290,6 +290,13 @@ a:hover {
   color: var(--text-primary);
 }
 
+/* The link of an edition that is not out yet, with its badge. */
+.nav__edition {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .nav__actions {
   margin-left: auto;
   display: flex;
@@ -1773,15 +1780,31 @@ html:has(.lightbox[open]) {
 
 /* Beside the section links the menu bar has room for Sponsor only on wide screens; the
    footer keeps it. Without the links (760 px and under) it fits again. */
-@media (min-width: 761px) and (max-width: 980px) {
+@media (min-width: 761px) and (max-width: 1072px) {
   .nav__sponsor {
     display: none;
   }
 }
 
 /* Just above that, Source makes way for the links too; the hero and the footer link the source. */
-@media (min-width: 761px) and (max-width: 880px) {
+@media (min-width: 761px) and (max-width: 980px) {
   .nav__source {
+    display: none;
+  }
+}
+
+/* Narrower still, the links move closer and the Enterprise link drops its badge; the card it
+   leads to says Coming soon. */
+@media (min-width: 761px) and (max-width: 896px) {
+  .nav__bar {
+    gap: 20px;
+  }
+
+  .nav__links {
+    gap: 13px;
+  }
+
+  .nav__edition .badge {
     display: none;
   }
 }
