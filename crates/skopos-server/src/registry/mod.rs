@@ -13,7 +13,8 @@ use tokio::sync::watch;
 
 pub use entry::{
     is_entry_name, parse_entry, CredentialSpec, EntryFiles, EntryRefusal, EntryRules,
-    FeatureOverrides, GroupGrant, RegistryEntry,
+    FeatureOverrides, GroupGrant, RegistryEntry, CA_KEY, CONFIG_KEY, NAME_MAX, RENEWED_TOKEN_KEY,
+    TOKEN_KEY,
 };
 
 /// Every entry's files by registry name (the `<name>` of `skopos-cluster-<name>`).
@@ -206,5 +207,14 @@ mod tests {
             .expect("a change within 5 s")
             .expect("the store is open");
         assert!(registry.reload());
+    }
+
+    #[test]
+    fn the_entry_keys_are_named_from_the_registry_module() {
+        assert_eq!(crate::registry::CONFIG_KEY, "config.yaml");
+        assert_eq!(crate::registry::CA_KEY, "ca.crt");
+        assert_eq!(crate::registry::TOKEN_KEY, "token");
+        assert_eq!(crate::registry::RENEWED_TOKEN_KEY, "renewed-token");
+        assert_eq!(crate::registry::NAME_MAX, 48);
     }
 }

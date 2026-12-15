@@ -1,6 +1,7 @@
 //! Starting and stopping the server.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::TcpListener;
@@ -11,6 +12,7 @@ use crate::config::LoadedConfig;
 use crate::maintenance;
 use crate::oidc::http::OidcHttpError;
 use crate::options::ServerOptions;
+use crate::production::LateParts;
 use crate::routes;
 use crate::state::AppState;
 use crate::transport::tabs::CLOSE_GOING_AWAY;
@@ -41,16 +43,32 @@ pub async fn start(
 ) -> Result<RunningServer, ServerError> {
     let listen = loaded.config.listen;
     let state = AppState::new(loaded, options)?;
-    let listener = TcpListener::bind(listen)
-        .await
-        .map_err(|error| ServerError::Listen {
+    state.background.start_late(LateParts {
+        users: Arc::clone(&state.users),
+        clock: Arc::clone(&state.clock),
+    });
+    let bound = async {
+        let listener = TcpListener::bind(listen)
+            .await
+            .map_err(|error| ServerError::Listen {
+                address: listen.to_string(),
+                reason: error.to_string(),
+            })?;
+        let address = listener.local_addr().map_err(|error| ServerError::Listen {
             address: listen.to_string(),
             reason: error.to_string(),
         })?;
-    let address = listener.local_addr().map_err(|error| ServerError::Listen {
-        address: listen.to_string(),
-        reason: error.to_string(),
-    })?;
+        Ok::<_, ServerError>((listener, address))
+    }
+    .await;
+    let (listener, address) = match bound {
+        Ok(bound) => bound,
+        Err(error) => {
+            // The server never runs: its late jobs end with it.
+            state.background.stop_late();
+            return Err(error);
+        }
+    };
     let router = routes::build_router(state.clone());
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let serve = tokio::spawn(async move {
@@ -82,11 +100,14 @@ impl RunningServer {
         &self.state
     }
 
-    /// Stops the background tasks and the listener, waits up to 5 s for open requests, then
-    /// shuts every person's core down and saves their settings, for up to 20 s.
+    /// Stops the server in this order: closes the tabs; aborts the server's own tasks
+    /// (maintenance, the follow tasks with the timed save, discovery, the session forwarders)
+    /// and the late jobs; stops the listener and waits up to 5 s for open requests; stops
+    /// every person's core at the same time and saves their settings, for up to 20 s in all;
+    /// then aborts the production parts' tasks, which a store may need for those last saves.
     pub async fn shutdown(mut self) -> std::io::Result<()> {
         self.state.tabs.close_all(CLOSE_GOING_AWAY);
-        self.stop_background();
+        self.stop_own_tasks();
         if let Some(shutdown) = self.shutdown.take() {
             let _ = shutdown.send(());
         }
@@ -111,20 +132,24 @@ impl RunningServer {
         {
             tracing::warn!("the people's cores did not shut down within 20 s");
         }
+        self.state.background.abort_all();
         served
     }
 
-    fn stop_background(&mut self) {
+    /// The server's own tasks and the late jobs: nothing that changes a person runs while the
+    /// cores stop.
+    fn stop_own_tasks(&mut self) {
         for task in self.background.drain(..) {
             task.abort();
         }
-        self.state.background.abort_all();
+        self.state.background.stop_late();
     }
 }
 
 impl Drop for RunningServer {
     fn drop(&mut self) {
-        self.stop_background();
+        self.stop_own_tasks();
+        self.state.background.abort_all();
         if let Some(serve) = self.serve.take() {
             serve.abort();
         }

@@ -19,6 +19,7 @@ mod sign_in;
 mod static_files;
 mod streams;
 mod support;
+mod timed_save;
 mod tolerance;
 mod wire_fixtures;
 mod ws;

@@ -362,6 +362,10 @@ mod tests {
             let credentials = self.0.clone();
             Box::pin(async move { Ok(credentials) })
         }
+
+        fn step(&self) -> &'static str {
+            "Test credentials"
+        }
     }
 
     fn fixed(expires_at: &str) -> Arc<dyn AwsCredentialSource> {

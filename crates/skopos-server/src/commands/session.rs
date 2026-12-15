@@ -6,6 +6,13 @@ use skopos_core::error::{ErrorCode, IpcError};
 use super::{CallContext, CommandFailure, CommandResult, CommandSpec, CommandTable};
 use crate::session_api;
 
+/// Commands of this file that the desktop does not have: both are wave one's own (contracts
+/// 2.3), and the file has no desktop counterpart.
+pub const WEB_ONLY: &[&str] = &["session_info", "session_touch"];
+/// Desktop commands of this file that the web never registers: none, as it has no desktop
+/// counterpart.
+pub const LEFT_OUT: &[&str] = &[];
+
 pub fn register(table: &mut CommandTable) {
     table.register("session_info", CommandSpec::new(info).without_activity());
     table.register("session_touch", CommandSpec::new(touch));

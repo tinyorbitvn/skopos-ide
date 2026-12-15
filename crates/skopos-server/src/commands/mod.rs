@@ -26,16 +26,16 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use futures::FutureExt;
-use serde::Serialize;
 use serde_json::Value;
 use skopos_core::error::IpcError;
 
 use crate::audit::{AuditFields, AuditMark, AuditTarget, CallAudit};
 use crate::sessions::SessionRecord;
 use crate::state::AppState;
-use crate::transport::frames::{self, Outbound};
-use crate::transport::tabs::TabSender;
 use crate::users::person::PersonHandle;
+
+/// Built only by `streams.rs`, from a confirmed stream.
+pub use streams::ChannelSender;
 
 /// How a command failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,36 +202,6 @@ impl CallContext {
     /// place of `ok`: `cluster_connect` sets `Failed` when the state it returns is `Failed`.
     pub fn audit_result(&self, result: &str) {
         self.audit.set_ok_result(result);
-    }
-}
-
-/// Sends the messages of one channel to its tab.
-#[derive(Clone)]
-pub struct ChannelSender {
-    id: u32,
-    tab: TabSender,
-}
-
-impl ChannelSender {
-    pub fn id(&self) -> u32 {
-        self.id
-    }
-
-    /// Queues `{"c": id, "d": message}`. `false` when the tab is gone or its queue is full.
-    pub fn send<T: Serialize + ?Sized>(&self, message: &T) -> bool {
-        let Ok(payload) = serde_json::value::to_raw_value(message) else {
-            return false;
-        };
-        let Ok(frame) = frames::channel_frame(self.id, &payload) else {
-            return false;
-        };
-        self.tab.send(Outbound::Text(frame))
-    }
-
-    /// Queues a binary frame: the channel id, then `bytes`.
-    pub fn send_bytes(&self, bytes: &[u8]) -> bool {
-        self.tab
-            .send(Outbound::Binary(frames::binary_frame(self.id, bytes)))
     }
 }
 
@@ -437,5 +407,54 @@ mod tests {
             "wave one's commands stay"
         );
         assert!(web.get("session_touch").is_some());
+    }
+
+    #[test]
+    fn the_web_table_is_exactly_what_the_fourteen_files_register() {
+        let mut session_table = CommandTable::new();
+        session::register(&mut session_table);
+        let mut expected: Vec<String> = session::WEB_ONLY
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
+        expected.sort();
+        assert_eq!(
+            session_table.names(),
+            expected,
+            "session.rs registers exactly its WEB_ONLY"
+        );
+        let none: &[&str] = &[];
+        assert_eq!(
+            session::LEFT_OUT,
+            none,
+            "session.rs has no desktop counterpart to leave out"
+        );
+
+        let mut seen: BTreeSet<String> = session_table.names().into_iter().collect();
+        for file in &FILES {
+            let mut table = CommandTable::new();
+            (file.register)(&mut table);
+            for name in table.names() {
+                assert!(
+                    seen.insert(name.clone()),
+                    "{name} is registered by one file only"
+                );
+            }
+        }
+        let web: BTreeSet<String> = CommandTable::web().names().into_iter().collect();
+        assert_eq!(web, seen, "the web table holds exactly the files' commands");
+
+        let desktop_files = FILES
+            .iter()
+            .map(|file| file.desktop)
+            .chain(DESKTOP_ONLY_FILES);
+        for source in desktop_files {
+            for (name, _) in desktop_commands(source) {
+                assert!(
+                    !session::WEB_ONLY.contains(&name.as_str()),
+                    "{name} is a web-only command, yet a desktop file has it"
+                );
+            }
+        }
     }
 }

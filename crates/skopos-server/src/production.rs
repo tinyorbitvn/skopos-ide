@@ -7,6 +7,8 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use futures::future::BoxFuture;
+use futures::FutureExt;
 use tokio::task::JoinHandle;
 
 use crate::clock::{Clock, SystemClock};
@@ -41,14 +43,38 @@ impl StartError {
     }
 }
 
-/// Tasks the production parts start (watches, timed saves); the server aborts them when it
-/// shuts down.
-#[derive(Clone, Default)]
-pub struct BackgroundTasks {
-    tasks: Arc<Mutex<Vec<JoinHandle<()>>>>,
+/// What a late job gets: parts that `AppState::new` makes after the production parts.
+#[derive(Clone)]
+pub struct LateParts {
+    pub users: Arc<users::Users>,
+    pub clock: Arc<dyn Clock>,
 }
 
-fn lock(tasks: &Mutex<Vec<JoinHandle<()>>>) -> MutexGuard<'_, Vec<JoinHandle<()>>> {
+type LateJob = Box<dyn FnOnce(LateParts) -> BoxFuture<'static, ()> + Send>;
+
+#[derive(Default)]
+struct Tasks {
+    /// The production parts' own tasks (`spawn`): the server aborts them last.
+    parts: Vec<JoinHandle<()>>,
+    /// Late jobs that run: aborted with the server's own tasks, before the cores stop.
+    late: Vec<JoinHandle<()>>,
+    /// Late jobs registered before the server started them.
+    waiting: Vec<LateJob>,
+    /// Set by `start_late`: a job registered while it is set starts at once.
+    started: Option<LateParts>,
+    /// Set by `stop_late`: a job registered from then on never runs.
+    stopped: bool,
+}
+
+/// Tasks the production parts start (watches, a store's own writer), and late jobs: work that
+/// needs the people's parts, which exist only once the server made its state. The server
+/// aborts them when it shuts down.
+#[derive(Clone, Default)]
+pub struct BackgroundTasks {
+    tasks: Arc<Mutex<Tasks>>,
+}
+
+fn lock(tasks: &Mutex<Tasks>) -> MutexGuard<'_, Tasks> {
     tasks.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -57,17 +83,99 @@ impl BackgroundTasks {
         Self::default()
     }
 
+    /// A task of a production part. At the server's stop it is aborted last, after every
+    /// person's settings were saved, so a store's own task is alive for the last saves.
     pub fn spawn<F>(&self, task: F)
     where
         F: Future<Output = ()> + Send + 'static,
     {
         let handle = tokio::spawn(task);
-        lock(&self.tasks).push(handle);
+        lock(&self.tasks).parts.push(handle);
     }
 
-    pub fn abort_all(&self) {
-        for task in lock(&self.tasks).drain(..) {
+    /// Registers a job that needs [`LateParts`]. Purpose: package F1's status check and token
+    /// renewal read `Users::providers()` and the registry, without a second credential source.
+    /// `server::start` starts the jobs registered before it, right after `AppState::new`; a
+    /// job registered after that starts at once, and one registered after the server's stop
+    /// never runs.
+    ///
+    /// A late job counts as one of the server's own tasks for the stop order: it reads
+    /// connections and the registry, which no save needs, and a renewal that ran while the
+    /// cores stop could hand a stopping core a connection. So it is aborted before the cores
+    /// stop, with the maintenance and follow tasks; the tasks of `spawn` are aborted last.
+    pub fn spawn_late<F, Fut>(&self, job: F)
+    where
+        F: FnOnce(LateParts) -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let job: LateJob = Box::new(move |parts| job(parts).boxed());
+        let parts = {
+            let mut tasks = lock(&self.tasks);
+            if tasks.stopped {
+                return;
+            }
+            match tasks.started.clone() {
+                Some(parts) => parts,
+                None => {
+                    tasks.waiting.push(job);
+                    return;
+                }
+            }
+        };
+        self.run_late(vec![job], parts);
+    }
+
+    /// Starts the waiting late jobs with `parts`, and those registered from now on. Called
+    /// once, by `server::start`, right after `AppState::new`.
+    pub(crate) fn start_late(&self, parts: LateParts) {
+        let waiting = {
+            let mut tasks = lock(&self.tasks);
+            if tasks.stopped || tasks.started.is_some() {
+                return;
+            }
+            tasks.started = Some(parts.clone());
+            std::mem::take(&mut tasks.waiting)
+        };
+        self.run_late(waiting, parts);
+    }
+
+    /// Aborts the late jobs; one registered from now on never runs.
+    pub(crate) fn stop_late(&self) {
+        // The jobs and parts taken out are dropped at the end, outside the lock.
+        let (late, _waiting, _started) = {
+            let mut tasks = lock(&self.tasks);
+            tasks.stopped = true;
+            (
+                std::mem::take(&mut tasks.late),
+                std::mem::take(&mut tasks.waiting),
+                tasks.started.take(),
+            )
+        };
+        for task in late {
             task.abort();
+        }
+    }
+
+    /// Aborts every task: the late jobs, then the production parts' own tasks.
+    pub fn abort_all(&self) {
+        self.stop_late();
+        let parts = std::mem::take(&mut lock(&self.tasks).parts);
+        for task in parts {
+            task.abort();
+        }
+    }
+
+    /// Calls each job outside the lock, then keeps its task, or aborts it when the server
+    /// stopped meanwhile.
+    fn run_late(&self, jobs: Vec<LateJob>, parts: LateParts) {
+        for job in jobs {
+            let handle = tokio::spawn(job(parts.clone()));
+            let mut tasks = lock(&self.tasks);
+            if tasks.stopped {
+                handle.abort();
+            } else {
+                tasks.late.push(handle);
+            }
         }
     }
 }

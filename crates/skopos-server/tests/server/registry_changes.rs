@@ -1,5 +1,5 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use chrono::TimeDelta;
 use futures::future::BoxFuture;
@@ -220,4 +220,87 @@ async fn a_failed_connection_reaches_a_running_core_once_it_works() {
         .advance(TimeDelta::seconds(RETRY_AFTER_SECONDS));
     run_maintenance_once(server.server.state()).await;
     wait_until(|| ids(&core) == ["alpha"]).await;
+}
+
+/// Puts the address `server` holds in each connection, as a cloud entry's look-up gives its
+/// cluster's address, and counts the asks and the `forget` calls.
+struct Moving {
+    server: Mutex<String>,
+    asks: AtomicUsize,
+    forgets: AtomicUsize,
+    inner: BuiltinCredentials,
+}
+
+impl CredentialSource for Moving {
+    fn connection<'a>(
+        &'a self,
+        entry: &'a RegistryEntry,
+    ) -> BoxFuture<'a, Result<ClusterConnection, CredentialError>> {
+        Box::pin(async move {
+            self.asks.fetch_add(1, Ordering::SeqCst);
+            let mut connection = self.inner.connect(entry).await?;
+            connection.server = self.server.lock().expect("the address").clone();
+            Ok(connection)
+        })
+    }
+
+    fn forget(&self, _entry: &RegistryEntry) {
+        self.forgets.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+fn server_of(core: &AppCore, id: &str) -> Option<String> {
+    core.catalog_list()
+        .into_iter()
+        .find(|entry| entry.id == id)
+        .and_then(|entry| entry.server)
+}
+
+#[tokio::test]
+async fn an_unreachable_cluster_is_looked_up_again_and_its_new_address_reaches_the_core() {
+    let kube = fake().await;
+    let source = Arc::new(Moving {
+        server: Mutex::new("https://127.0.0.1:9".to_string()),
+        asks: AtomicUsize::new(0),
+        forgets: AtomicUsize::new(0),
+        inner: BuiltinCredentials::new(None),
+    });
+    let mut setup = Setup::new();
+    setup.clusters = vec![(
+        "alpha".to_string(),
+        entry_files("Alpha", &kube.url(), "alpha-token", "[{name: team-a}]"),
+    )];
+    let adjusted = source.clone();
+    setup.adjust = Some(Box::new(move |options| options.credentials = adjusted));
+    let server = TestServer::start(setup).await;
+    let (alice, _) = server.create_session("alice", &["team-a"]).await;
+    assert_eq!(
+        server.call(&alice, TAB, "catalog_list", "").await.status,
+        200
+    );
+    let core = server.running_core("alice").expect("a core");
+    assert_eq!(
+        server_of(&core, "alpha").as_deref(),
+        Some("https://127.0.0.1:9")
+    );
+
+    *source.server.lock().expect("the address") = kube.url();
+    let answer = server
+        .call(&alice, TAB, "cluster_connect", r#"{"id":"alpha"}"#)
+        .await;
+    let state = answer.json();
+    assert_eq!(state["ok"]["status"], json!("failed"), "{}", answer.body);
+    assert_eq!(state["ok"]["kind"], json!("unreachable"), "{}", answer.body);
+
+    wait_until(|| {
+        source.forgets.load(Ordering::SeqCst) == 1 && source.asks.load(Ordering::SeqCst) == 2
+    })
+    .await;
+    wait_until(|| server_of(&core, "alpha") == Some(kube.url())).await;
+    connect(&server, &alice, "alpha").await;
+    assert_eq!(
+        source.forgets.load(Ordering::SeqCst),
+        1,
+        "one look-up per interval"
+    );
 }

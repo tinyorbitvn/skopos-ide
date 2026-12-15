@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use super::args::{answer, parse_args, to_result};
-use super::streams::OpenStream;
+use super::streams::ConfirmedStream;
 use super::{CallContext, CommandFailure, CommandResult, CommandSpec, CommandTable};
 
 /// Commands of this file that the desktop does not have.
@@ -87,7 +87,7 @@ async fn resources_subscribe(context: CallContext, args: Value) -> CommandResult
         )
         .await
         .map_err(CommandFailure::Error)?;
-    stream.confirm(&context, || core.resources_unsubscribe(&id))?;
+    let stream = stream.confirm(&context, || core.resources_unsubscribe(&id))?;
     forward(core, id.clone(), rx, stream);
     to_result(&id)
 }
@@ -111,7 +111,7 @@ pub fn forward(
     core: AppCore,
     subscription: String,
     mut rx: mpsc::Receiver<WatchEvent>,
-    stream: OpenStream,
+    stream: ConfirmedStream,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         while let Some(event) = rx.recv().await {

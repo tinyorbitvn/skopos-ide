@@ -99,27 +99,30 @@ pub fn azure_token_provider(
 }
 
 /// An Entra token for `scope` from the pod's workload identity, asked from `tenant` (else the
-/// pod's `AZURE_TENANT_ID`), shared by every cluster that asks for the same tenant and scope.
+/// pod's `AZURE_TENANT_ID`, needed only then), shared by every cluster that asks for the same
+/// tenant and scope.
 pub fn entra_token(
     env: &CloudEnv,
     tenant: Option<&str>,
     scope: &str,
 ) -> CoreResult<Arc<dyn TokenProvider>> {
-    let (Some(client_id), Some(pod_tenant), Some(token_file)) = (
-        env.variable(CLIENT_ID),
-        env.variable(TENANT_ID),
-        env.variable(FEDERATED_TOKEN_FILE),
-    ) else {
+    let (Some(client_id), Some(token_file)) =
+        (env.variable(CLIENT_ID), env.variable(FEDERATED_TOKEN_FILE))
+    else {
         return Err(IpcError::new(ErrorCode::Unauthorized, NO_AZURE_IDENTITY));
     };
     ids::azure_id("client ID", client_id)
         .map_err(|_| IpcError::new(ErrorCode::InvalidInput, "AZURE_CLIENT_ID is not a GUID."))?;
+    // The pod's tenant is needed only when the entry names none.
     let tenant = match tenant {
         Some(tenant) => {
             ids::azure_id("tenant ID", tenant)?;
             tenant
         }
         None => {
+            let Some(pod_tenant) = env.variable(TENANT_ID) else {
+                return Err(IpcError::new(ErrorCode::Unauthorized, NO_AZURE_IDENTITY));
+            };
             ids::azure_id("tenant ID", pod_tenant).map_err(|_| {
                 IpcError::new(ErrorCode::InvalidInput, "AZURE_TENANT_ID is not a GUID.")
             })?;
@@ -628,6 +631,52 @@ mod tests {
             refused(azure_token_provider(&fields(), &tenant)).message,
             "AZURE_TENANT_ID is not a GUID."
         );
+        assert!(fake.seen().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_tenant_from_the_fields_needs_no_pod_tenant() {
+        let fake = FakeCloud::start().await;
+        let files = FakeFiles::new();
+        files.set(FEDERATED_PATH, "pod-federated-9Kd3\n");
+        let env = cloud_env(
+            &fake,
+            &[(CLIENT_ID, CLIENT), (FEDERATED_TOKEN_FILE, FEDERATED_PATH)],
+            files,
+            FixedClock::at(NOW),
+        );
+        fake.answer(200, JSON, entra_answer("entra-access-4Lm8", 3599));
+        let mut fields = fields();
+        fields.tenant_id = Some("ccccdddd-1111-2222-3333-444455556666".to_owned());
+
+        azure_token_provider(&fields, &env)
+            .unwrap()
+            .token()
+            .await
+            .unwrap();
+
+        let seen = fake.seen();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            seen[0].path,
+            "/ccccdddd-1111-2222-3333-444455556666/oauth2/v2.0/token"
+        );
+    }
+
+    #[tokio::test]
+    async fn without_a_tenant_in_the_fields_or_the_pod_no_identity_is_set_up() {
+        let fake = FakeCloud::start().await;
+        let env = cloud_env(
+            &fake,
+            &[(CLIENT_ID, CLIENT), (FEDERATED_TOKEN_FILE, FEDERATED_PATH)],
+            FakeFiles::new(),
+            FixedClock::at(NOW),
+        );
+
+        let error = refused(azure_token_provider(&fields(), &env));
+
+        assert_eq!(error.code, ErrorCode::Unauthorized);
+        assert_eq!(error.message, NO_AZURE_IDENTITY);
         assert!(fake.seen().is_empty());
     }
 

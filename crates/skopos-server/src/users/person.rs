@@ -12,16 +12,19 @@ use skopos_core::kubeconfig::ClusterId;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
+use super::settings::TimedSave;
 use super::PersonHash;
 use crate::commands::CommandFailure;
 use crate::config::LimitsConfig;
 use crate::sessions::SessionHash;
 
-/// A running core and the task that sends its events to the person's tabs.
+/// A running core, the task that sends its events to the person's tabs, and what the timed
+/// save knows of its settings files.
 pub(crate) struct RunningCore {
     pub(crate) core: AppCore,
     pub(crate) forwarder: JoinHandle<()>,
     pub(crate) list: SourceList,
+    pub(crate) settings: TimedSave,
 }
 
 struct PersonState {
@@ -177,8 +180,18 @@ impl Person {
         lock(&self.state).running.take()
     }
 
-    pub(crate) async fn lock_lifecycle(&self) -> tokio::sync::OwnedMutexGuard<()> {
+    /// Held while the core starts or stops, and while the timed save saves. Public so a test
+    /// can hold it and see the timed save skip the person.
+    pub async fn lock_lifecycle(&self) -> tokio::sync::OwnedMutexGuard<()> {
         Arc::clone(&self.lifecycle).lock_owned().await
+    }
+
+    /// Runs `work` on the running core's timed save; `None` when no core runs.
+    pub(crate) fn with_timed_save<R>(&self, work: impl FnOnce(&mut TimedSave) -> R) -> Option<R> {
+        lock(&self.state)
+            .running
+            .as_mut()
+            .map(|running| work(&mut running.settings))
     }
 
     /// The lifecycle lock if nothing holds it now.

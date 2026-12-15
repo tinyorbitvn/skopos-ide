@@ -37,6 +37,11 @@ pub struct Timings {
     /// Longest wait for a person's settings to be saved. The person's next core waits for
     /// the save, so a store that hangs must not hold it for ever.
     pub settings_save_timeout: Duration,
+    /// How long a person's settings files must stay unchanged before the timed save saves
+    /// them (spec 5.8: 5 s), on the server's clock.
+    pub settings_quiet: Duration,
+    /// How often the timed save looks at the settings files of every running core.
+    pub settings_check: Duration,
 }
 
 impl Default for Timings {
@@ -49,6 +54,8 @@ impl Default for Timings {
             rediscover: Duration::from_secs(3600),
             hook_timeout: Duration::from_secs(10),
             settings_save_timeout: Duration::from_secs(10),
+            settings_quiet: Duration::from_secs(5),
+            settings_check: Duration::from_secs(1),
         }
     }
 }

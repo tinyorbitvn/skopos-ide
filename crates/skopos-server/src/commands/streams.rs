@@ -1,15 +1,19 @@
-//! Channels (decision 11 of the F0 brief): the only way a handler gets one. A stream is
-//! counted under `limits.subscriptionsPerUser` while it lives and is confirmed against the
-//! tab's socket once core registered it. A session stream (`CommandSpec::audited_stream`)
-//! writes `stream_start` when confirmed and `stream_end` when it ends.
+//! Channels (decision 11 of the F0 brief, decision 1 of the F0b brief): the only way a handler
+//! gets one. A stream is counted under `limits.subscriptionsPerUser` while it lives. A handler
+//! opens it (`CallContext::open_stream`), registers it in core, then confirms it against the
+//! tab's socket (`OpenStream::confirm`). Only the `ConfirmedStream` that gives holds a channel,
+//! so nothing is sent to a tab that went away meanwhile, and only this file can build a
+//! `ChannelSender`. A session stream (`CommandSpec::audited_stream`) writes `stream_start`
+//! when confirmed and `stream_end` when its `ConfirmedStream` is dropped.
 
-use std::sync::OnceLock;
-
+use serde::Serialize;
 use serde_json::Value;
 use skopos_core::error::{ErrorCode, IpcError};
 
-use super::{CallContext, ChannelSender, CommandFailure};
+use super::{CallContext, CommandFailure};
 use crate::audit::StreamAudit;
+use crate::transport::frames::{self, Outbound};
+use crate::transport::tabs::TabSender;
 use crate::users::person::{PersonHandle, StreamPermit};
 use crate::wire;
 
@@ -27,17 +31,83 @@ pub fn channel_arg(args: &Value, key: &str) -> Result<u32, CommandFailure> {
     })
 }
 
-/// A channel to the calling tab, holding one stream's room under `subscriptionsPerUser`. Keep
-/// it for as long as the stream sends; dropping it frees the room and, for a confirmed session
-/// stream, writes its `stream_end` line.
+/// Sends the messages of one channel to its tab. Only a [`ConfirmedStream`] gives one.
+#[derive(Clone)]
+pub struct ChannelSender {
+    id: u32,
+    tab: TabSender,
+}
+
+impl ChannelSender {
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// Queues `{"c": id, "d": message}`. `false` when the tab is gone or its queue is full.
+    pub fn send<T: Serialize + ?Sized>(&self, message: &T) -> bool {
+        let Ok(payload) = serde_json::value::to_raw_value(message) else {
+            return false;
+        };
+        let Ok(frame) = frames::channel_frame(self.id, &payload) else {
+            return false;
+        };
+        self.tab.send(Outbound::Text(frame))
+    }
+
+    /// Queues a binary frame: the channel id, then `bytes`.
+    pub fn send_bytes(&self, bytes: &[u8]) -> bool {
+        self.tab
+            .send(Outbound::Binary(frames::binary_frame(self.id, bytes)))
+    }
+}
+
+/// A stream the handler opened and has not confirmed yet. It holds one stream's room under
+/// `subscriptionsPerUser` and gives no channel; dropping it frees the room.
 pub struct OpenStream {
-    channel: ChannelSender,
-    _permit: StreamPermit,
-    /// Set by `confirm` for a session stream.
-    session: OnceLock<StreamAudit>,
+    id: u32,
+    tab: TabSender,
+    permit: StreamPermit,
 }
 
 impl OpenStream {
+    /// Call once core registered the stream. When the tab's socket closed or was replaced
+    /// meanwhile, runs `stop`, frees the room and answers 409 `Tab not connected`. Otherwise
+    /// returns the confirmed stream; a session stream writes its `stream_start` line here.
+    pub fn confirm(
+        self,
+        context: &CallContext,
+        stop: impl FnOnce(),
+    ) -> Result<ConfirmedStream, CommandFailure> {
+        if !context.state.tabs.is_open(&context.window_label, &self.tab) {
+            stop();
+            return Err(CommandFailure::TabNotConnected);
+        }
+        let session = context
+            .session_stream
+            .as_ref()
+            .map(|target| context.audit.stream_start(target.clone()));
+        Ok(ConfirmedStream {
+            channel: ChannelSender {
+                id: self.id,
+                tab: self.tab,
+            },
+            _permit: self.permit,
+            _session: session,
+        })
+    }
+}
+
+/// A stream confirmed against its tab's socket. Keep it for as long as the stream sends:
+/// dropping it frees the stream's room and, for a session stream, writes its `stream_end`
+/// line.
+pub struct ConfirmedStream {
+    channel: ChannelSender,
+    // Fields drop in this order: the room is free before the end line is written.
+    _permit: StreamPermit,
+    _session: Option<StreamAudit>,
+}
+
+impl ConfirmedStream {
     pub fn channel(&self) -> &ChannelSender {
         &self.channel
     }
@@ -50,35 +120,12 @@ impl OpenStream {
             tab: self.channel.tab.clone(),
         })
     }
-
-    /// Call once core registered the stream: when the tab's socket closed or was replaced
-    /// meanwhile, runs `stop` and answers 409 `Tab not connected`. A confirmed session stream
-    /// writes its `stream_start` line here.
-    pub fn confirm(
-        &self,
-        context: &CallContext,
-        stop: impl FnOnce(),
-    ) -> Result<(), CommandFailure> {
-        if context
-            .state
-            .tabs
-            .is_open(&context.window_label, &self.channel.tab)
-        {
-            if let Some(target) = &context.session_stream {
-                let _ = self
-                    .session
-                    .get_or_init(|| context.audit.stream_start(target.clone()));
-            }
-            return Ok(());
-        }
-        stop();
-        Err(CommandFailure::TabNotConnected)
-    }
 }
 
 impl CallContext {
     /// The channel the argument `key` names, to this tab, counted under
-    /// `limits.subscriptionsPerUser`. Refused in a command not marked `.streaming()`.
+    /// `limits.subscriptionsPerUser`. Refused in a command not marked `.streaming()`. Confirm
+    /// it (`OpenStream::confirm`) once core registered the stream; only then can it send.
     pub fn open_stream(
         &self,
         person: &PersonHandle,
@@ -98,10 +145,6 @@ impl CallContext {
             .tabs
             .sender(&self.window_label)
             .ok_or(CommandFailure::TabNotConnected)?;
-        Ok(OpenStream {
-            channel: ChannelSender { id, tab },
-            _permit: permit,
-            session: OnceLock::new(),
-        })
+        Ok(OpenStream { id, tab, permit })
     }
 }
