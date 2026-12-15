@@ -196,3 +196,87 @@ test("the kind tests' groups are web-kind-up's, and the outsider is left out", (
 test("make test-kind runs the kind_web tests last, one at a time", () => {
   assert.equal(makeRecipe("test-kind").at(-1), "cargo test -p skopos-server --test kind_web -- --ignored --test-threads=1");
 });
+
+/** Runs one function of scripts/web-dev.sh (sourced, so main does not run) and parses its YAML. */
+function devConfig(call) {
+  const run = spawnSync("bash", ["-c", `source scripts/web-dev.sh && ${call}`], { cwd: ROOT, encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  return YAML.parse(run.stdout);
+}
+
+test("web-dev's server config is one origin on localhost, with the fake provider's client", { skip: noBash }, () => {
+  const config = devConfig("server_config /dev-dir 18080 http://127.0.0.1:9999 /repo/ui/dist-web");
+  assert.equal(config.listen, "127.0.0.1:18080");
+  const origin = new URL(config.publicUrl);
+  assert.deepEqual([origin.protocol, origin.hostname, origin.port, origin.pathname], ["http:", "localhost", "18080", "/"]);
+  const outDir = read("ui/vite.config.ts").match(/outDir: web \? "([^"]+)"/)[1];
+  assert.equal(config.uiDir, `/repo/ui/${outDir}`);
+  const fake = read("crates/skopos-fakeoidc/src/lib.rs");
+  const fakeConstant = (name) => fake.match(new RegExp(`^pub const ${name}: &str = "([^"]+)";$`, "m"))[1];
+  assert.deepEqual(config.oidc, {
+    issuerUrl: "http://127.0.0.1:9999",
+    clientId: fakeConstant("CLIENT_ID"),
+    clientSecretFile: "/dev-dir/secrets/oidc-client-secret",
+  });
+  assert.deepEqual(config.session, { cookieKeyFile: "/dev-dir/secrets/cookie-key" });
+  assert.ok(read("scripts/web-dev.sh").includes(`printf '%s\\n' ${fakeConstant("CLIENT_SECRET")} > "$dir/secrets/oidc-client-secret"`));
+});
+
+test("web-dev's registry entry is the kind cluster for its group, which web-kind-up lists", { skip: noBash }, () => {
+  const entry = devConfig("entry_config https://127.0.0.1:6443");
+  assert.deepEqual(entry, {
+    displayName: "kind",
+    server: "https://127.0.0.1:6443",
+    credential: { kind: "serviceAccountToken" },
+    groups: [{ name: "skopos-dev" }],
+  });
+  assert.ok(kindGroups().includes("oidc:skopos-dev"));
+  const script = read("scripts/web-dev.sh");
+  assert.match(script, /^dev_group=skopos-dev$/m);
+  assert.ok(script.includes('--group="oidc:$dev_group"'), "the developer's ClusterRoleBinding names the prefixed group");
+  const constants = read("crates/skopos-server/src/config.rs") + read("crates/skopos-server/src/production.rs");
+  for (const name of ["CONFIG_ENV", "DEV_REGISTRY_ENV", "USERS_ROOT_ENV"]) {
+    const variable = constants.match(new RegExp(`pub const ${name}: &str = "([^"]+)";`))[1];
+    assert.ok(script.includes(`${variable}="$dir/`), `${variable} is set`);
+  }
+});
+
+test("make web-dev and make test-web run what the web edition needs", () => {
+  assert.deepEqual(makeRecipe("web-dev"), [
+    "pnpm install --frozen-lockfile",
+    "scripts/kind-up.sh",
+    "scripts/web-kind-up.sh",
+    "scripts/web-dev.sh",
+  ]);
+  assert.deepEqual(makeRecipe("test-web"), [
+    "cargo test -p skopos-server",
+    "pnpm install --frozen-lockfile",
+    "pnpm -C ui build:web",
+    "pnpm -C ui exec vitest run src/ipc/transport src/platform",
+  ]);
+  for (const folder of ["ui/src/ipc/transport", "ui/src/platform"]) assert.ok(fs.statSync(path.join(ROOT, folder)).isDirectory(), folder);
+  assert.match(read("Makefile"), /^\.PHONY: .*\bweb-dev\b/m);
+  assert.match(read("Makefile"), /^\.PHONY: .*\btest-web\b/m);
+});
+
+test("web-dev's cleanup stops what it started and returns only once it has stopped", { skip: noBash }, () => {
+  // Scratch folders live under the git-ignored tmp/ of the checkout, not the system temp dir.
+  fs.mkdirSync(path.join(ROOT, "tmp"), { recursive: true });
+  const dir = fs.mkdtempSync(path.join(ROOT, "tmp", "web-dev-cleanup-"));
+  try {
+    // The child takes half a second to stop after TERM, as the server takes its own time.
+    const script = String.raw`
+source scripts/web-dev.sh
+bash -c 'trap "sleep 0.5; echo stopped > \"$2\"; exit 0" TERM; : > "$1"; while :; do sleep 0.1; done' child "$1/ready" "$1/stopped" &
+pids=("$!")
+until [ -f "$1/ready" ]; do sleep 0.05; done
+cleanup
+cat "$1/stopped"
+`;
+    const run = spawnSync("bash", ["-c", script, "cleanup-test", dir], { cwd: ROOT, encoding: "utf8", timeout: 20000 });
+    assert.equal(run.status, 0, `cleanup returned before the process had stopped: ${run.stderr}`);
+    assert.equal(run.stdout, "stopped\n");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
