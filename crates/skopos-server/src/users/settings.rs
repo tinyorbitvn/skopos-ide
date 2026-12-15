@@ -1,15 +1,28 @@
 //! A person's saved settings (spec 5.8). The store's copy is written into the person's config
-//! folder before their core starts and read back after it shut down. Package F2 adds the store
-//! in the pod's namespace, the timed save and the size limit.
+//! folder before their core starts and read back after it shut down; while it runs, the timed
+//! save saves the files five quiet seconds after they changed. Over 256 KiB nothing is saved.
+//! Package F2 adds the store in the pod's namespace.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime};
 
+use chrono::{DateTime, TimeDelta, Utc};
 use futures::future::BoxFuture;
 
 use super::PersonHash;
+
+/// The most a person's settings files may hold together; over it they are not saved.
+pub const SETTINGS_MAX_BYTES: usize = 256 * 1024;
+/// What the person's tabs are told, as `store://warning`, when the timed save finds their
+/// settings over [`SETTINGS_MAX_BYTES`] (contracts 8.5).
+pub const SETTINGS_TOO_LARGE_MESSAGE: &str = "Settings are larger than 256 KiB and were not saved";
+/// The `file` of that warning.
+pub const SETTINGS_WARNING_FILE: &str = "settings";
+/// Seconds the timed save waits after a save that failed or ran out of time.
+pub const SETTINGS_RETRY_SECONDS: i64 = 30;
 
 /// File name to content: the `*.json` files core keeps in the config folder.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -135,6 +148,127 @@ pub fn write_files(dir: &Path, files: &SettingsFiles) -> std::io::Result<()> {
     Ok(())
 }
 
+impl SettingsFiles {
+    /// The sum of the files' content lengths.
+    pub fn total_len(&self) -> usize {
+        self.0.values().map(Vec::len).sum()
+    }
+}
+
+/// Name, length and modified time of each settings file of a folder, sorted by name. Two
+/// fingerprints differ when a file was added, removed or written.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Fingerprint(Vec<(String, u64, Option<SystemTime>)>);
+
+impl Fingerprint {
+    /// The sum of the files' lengths.
+    pub fn total_len(&self) -> u64 {
+        self.0.iter().map(|(_, len, _)| len).sum()
+    }
+}
+
+/// The fingerprint of the settings files of `dir`; empty when it does not exist. Reads no
+/// content; run it off the Tokio workers.
+pub fn fingerprint(dir: &Path) -> std::io::Result<Fingerprint> {
+    let items = match std::fs::read_dir(dir) {
+        Ok(items) => items,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Fingerprint::default()),
+        Err(error) => return Err(error),
+    };
+    let mut files = Vec::new();
+    for item in items {
+        let item = item?;
+        let Some(name) = item.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if !is_settings_file(&name) {
+            continue;
+        }
+        let metadata = match item.metadata() {
+            Ok(metadata) => metadata,
+            // Removed since the folder was listed.
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if metadata.is_file() {
+            files.push((name, metadata.len(), metadata.modified().ok()));
+        }
+    }
+    files.sort();
+    Ok(Fingerprint(files))
+}
+
+/// What the timed save knows of one running core's settings files.
+pub(crate) struct TimedSave {
+    /// The files as last saved, or as restored when the core started.
+    saved: Fingerprint,
+    /// Files that differ from `saved`, and since when (server clock) they have looked so.
+    changed: Option<(Fingerprint, DateTime<Utc>)>,
+    /// The files over the cap the person was last warned about.
+    warned: Option<Fingerprint>,
+    /// No save is tried before this, after one that failed.
+    retry_at: Option<DateTime<Utc>>,
+}
+
+impl TimedSave {
+    pub(crate) fn new(saved: Fingerprint) -> TimedSave {
+        TimedSave {
+            saved,
+            changed: None,
+            warned: None,
+            retry_at: None,
+        }
+    }
+
+    /// Whether the files `seen` at `now` are to be saved: they differ from the last save, have
+    /// looked like this for `quiet` or longer, and no failed save waits for its retry.
+    pub(crate) fn is_due(
+        &mut self,
+        seen: &Fingerprint,
+        now: DateTime<Utc>,
+        quiet: Duration,
+    ) -> bool {
+        if *seen == self.saved {
+            self.changed = None;
+            return false;
+        }
+        let since = match &self.changed {
+            Some((last, since)) if last == seen => *since,
+            _ => {
+                self.changed = Some((seen.clone(), now));
+                return false;
+            }
+        };
+        let quiet_for = now
+            .signed_duration_since(since)
+            .to_std()
+            .is_ok_and(|elapsed| elapsed >= quiet);
+        quiet_for && self.retry_at.is_none_or(|at| now >= at)
+    }
+
+    /// `seen` was saved.
+    pub(crate) fn saved(&mut self, seen: Fingerprint) {
+        self.saved = seen;
+        self.changed = None;
+        self.warned = None;
+        self.retry_at = None;
+    }
+
+    /// A save failed at `now`: the next one is tried [`SETTINGS_RETRY_SECONDS`] later.
+    pub(crate) fn failed(&mut self, now: DateTime<Utc>) {
+        self.retry_at = now.checked_add_signed(TimeDelta::seconds(SETTINGS_RETRY_SECONDS));
+    }
+
+    /// Whether to warn that `seen` is over the cap: once per fingerprint.
+    pub(crate) fn warn_once(&mut self, seen: &Fingerprint) -> bool {
+        if self.warned.as_ref() == Some(seen) {
+            return false;
+        }
+        self.warned = Some(seen.clone());
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,6 +280,58 @@ mod tests {
                 .map(|(name, text)| (name.to_string(), text.as_bytes().to_vec()))
                 .collect(),
         )
+    }
+
+    fn seen(name: &str, len: u64) -> Fingerprint {
+        Fingerprint(vec![(name.to_string(), len, None)])
+    }
+
+    #[test]
+    fn the_timed_save_waits_for_quiet_files_and_after_a_failure() {
+        let at = |seconds: i64| DateTime::from_timestamp(seconds, 0).expect("a time");
+        let quiet = Duration::from_secs(5);
+        let mut save = TimedSave::new(Fingerprint::default());
+        assert!(
+            !save.is_due(&Fingerprint::default(), at(0), quiet),
+            "no change"
+        );
+        let one = seen("prefs.json", 1);
+        assert!(!save.is_due(&one, at(0), quiet), "first seen");
+        assert!(!save.is_due(&one, at(4), quiet));
+        assert!(save.is_due(&one, at(5), quiet));
+        save.failed(at(5));
+        assert!(!save.is_due(&one, at(34), quiet), "a failure waits 30 s");
+        assert!(save.is_due(&one, at(35), quiet));
+        save.saved(one.clone());
+        assert!(!save.is_due(&one, at(100), quiet), "saved");
+        let two = seen("prefs.json", 2);
+        assert!(save.warn_once(&two));
+        assert!(!save.warn_once(&two), "once per fingerprint");
+        assert!(save.warn_once(&seen("prefs.json", 3)));
+    }
+
+    #[test]
+    fn a_fingerprint_names_each_settings_file_and_its_length() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let config = dir.path().join("config");
+        assert_eq!(
+            fingerprint(&config).expect("a missing folder"),
+            Fingerprint::default()
+        );
+        write_files(
+            &config,
+            &files(&[("prefs.json", "{}"), ("ui-state.json", "[1]")]),
+        )
+        .expect("written");
+        std::fs::write(config.join(".tmpA1b2"), "x").expect("temp file");
+        let print = fingerprint(&config).expect("read");
+        assert_eq!(print.total_len(), 5);
+        let names: Vec<&str> = print.0.iter().map(|(name, _, _)| name.as_str()).collect();
+        assert_eq!(names, ["prefs.json", "ui-state.json"]);
+        assert_eq!(
+            files(&[("prefs.json", "{}"), ("ui-state.json", "[1]")]).total_len(),
+            5
+        );
     }
 
     #[test]

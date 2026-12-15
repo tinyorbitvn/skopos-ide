@@ -15,14 +15,15 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use chrono::TimeDelta;
-use futures::future::BoxFuture;
-use skopos_core::app_core::AppCore;
+use futures::future::{join_all, BoxFuture};
+use skopos_core::app_core::{AppCore, CoreEvent};
 use skopos_core::blocking::blocking;
 use skopos_core::catalog::source::{ClusterSource, SourceCluster, SourceList};
 use skopos_core::error::{ErrorCode, IpcError};
 use skopos_core::paths::AppPaths;
 use skopos_core::policy::SettingsPolicy;
 use skopos_core::secrets::{MemorySecretStore, SecretStore};
+use skopos_core::store::StoreWarning;
 
 use crate::clock::Clock;
 use crate::commands::CommandFailure;
@@ -36,7 +37,10 @@ use crate::transport::events;
 use crate::transport::tabs::{TabCloseHook, TabClosed, TabRegistry};
 use clusters::{person_clusters, Prefixes};
 use person::{Person, PersonHandle, RunningCore};
-use settings::{read_files, write_files, SettingsStore};
+use settings::{
+    fingerprint, read_files, write_files, Fingerprint, SettingsStore, TimedSave,
+    SETTINGS_MAX_BYTES, SETTINGS_TOO_LARGE_MESSAGE, SETTINGS_WARNING_FILE,
+};
 
 /// Where every person's folder `<root>/<person hash>/` is kept by default.
 pub const DEFAULT_USERS_ROOT: &str = "/var/lib/skopos/users";
@@ -79,6 +83,10 @@ pub struct UsersConfig {
     pub features: FeaturesConfig,
     pub limits: LimitsConfig,
     pub settings_save_timeout: Duration,
+    /// See `Timings::settings_quiet`.
+    pub settings_quiet: Duration,
+    /// See `Timings::settings_check`.
+    pub settings_check: Duration,
 }
 
 pub struct UsersParts {
@@ -408,6 +416,77 @@ impl Users {
         }
     }
 
+    /// One pass of the timed save (spec 5.8). For each person with a running core whose
+    /// settings files differ from the last save and have looked the same for
+    /// `Timings::settings_quiet`, saves them as a core's stop does. A person whose lifecycle
+    /// lock is held (a core that starts or stops, a command that checks its core) is skipped
+    /// until the next pass; the pass holds the lock while it saves that person's files. The
+    /// people are saved at the same time, so one slow store holds up no one else's save.
+    pub async fn save_changed_settings(&self) {
+        let people: Vec<Arc<Person>> = lock(&self.people).values().cloned().collect();
+        join_all(people.iter().map(|person| self.save_if_changed(person))).await;
+    }
+
+    async fn save_if_changed(&self, person: &Arc<Person>) {
+        let Some(_lifecycle) = person.try_lock_lifecycle() else {
+            return;
+        };
+        if person.running_core().is_none() {
+            return;
+        }
+        let config_dir = self.paths_of(person.hash()).config;
+        let dir = config_dir.clone();
+        let seen = match blocking(move || fingerprint(&dir).map_err(IpcError::from)).await {
+            Ok(seen) => seen,
+            Err(error) => {
+                tracing::warn!("a person's settings were not read: {}", error.message);
+                return;
+            }
+        };
+        let now = self.clock.now();
+        let quiet = self.config.settings_quiet;
+        if person.with_timed_save(|save| save.is_due(&seen, now, quiet)) != Some(true) {
+            return;
+        }
+        let size = seen.total_len();
+        if size > SETTINGS_MAX_BYTES as u64 {
+            self.too_large(person, &seen, size);
+            return;
+        }
+        let saved = save_settings(
+            person.hash(),
+            config_dir,
+            self.settings.as_ref(),
+            self.config.settings_save_timeout,
+        )
+        .await;
+        match saved {
+            Saved::Done => {
+                person.with_timed_save(|save| save.saved(seen));
+            }
+            Saved::TooLarge(size) => self.too_large(person, &seen, size as u64),
+            Saved::Failed => {
+                person.with_timed_save(|save| save.failed(now));
+            }
+        }
+    }
+
+    /// Settings over the cap at the timed save: one warn line and one `store://warning` to
+    /// the person's connected tabs, once per fingerprint.
+    fn too_large(&self, person: &Person, seen: &Fingerprint, size: u64) {
+        if person.with_timed_save(|save| save.warn_once(seen)) != Some(true) {
+            return;
+        }
+        warn_too_large(person.hash(), size);
+        let warning = CoreEvent::StoreWarning {
+            warning: StoreWarning {
+                file: SETTINGS_WARNING_FILE.to_string(),
+                message: SETTINGS_TOO_LARGE_MESSAGE.to_string(),
+            },
+        };
+        events::deliver(&warning, &person.sessions(), &self.tabs);
+    }
+
     /// Puts the person's clusters now in their running core's list.
     async fn refresh_person(&self, person: &Arc<Person>) {
         let _lifecycle = person.lock_lifecycle().await;
@@ -433,12 +512,16 @@ impl Users {
                 settings_unavailable()
             })?;
         let config_dir = paths.config.clone();
-        blocking(move || write_files(&config_dir, &files).map_err(IpcError::from))
-            .await
-            .map_err(|error| {
-                tracing::warn!("a person's settings were not written: {}", error.message);
-                settings_unavailable()
-            })?;
+        let restored = blocking(move || {
+            write_files(&config_dir, &files)
+                .and_then(|()| fingerprint(&config_dir))
+                .map_err(IpcError::from)
+        })
+        .await
+        .map_err(|error| {
+            tracing::warn!("a person's settings were not written: {}", error.message);
+            settings_unavailable()
+        })?;
         let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::default());
         let core = AppCore::start_with_source(
             paths,
@@ -458,6 +541,7 @@ impl Users {
             core: core.clone(),
             forwarder,
             list,
+            settings: TimedSave::new(restored),
         });
         Ok(core)
     }
@@ -516,22 +600,61 @@ fn stop_core(
     let person = Arc::clone(person);
     Some(async move {
         running.core.shutdown().await;
-        match blocking(move || read_files(&config_dir).map_err(IpcError::from)).await {
-            Ok(files) => {
-                let save = settings.save(person.hash(), files);
-                match tokio::time::timeout(save_timeout, save).await {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => {
-                        tracing::warn!("a person's settings were not saved: {error}")
-                    }
-                    Err(_) => {
-                        tracing::warn!("a person's settings were not saved within {save_timeout:?}")
-                    }
-                }
-            }
-            Err(error) => tracing::warn!("a person's settings were not read: {}", error.message),
+        let saved = save_settings(person.hash(), config_dir, settings.as_ref(), save_timeout).await;
+        if let Saved::TooLarge(size) = saved {
+            warn_too_large(person.hash(), size as u64);
         }
     })
+}
+
+/// How one save of a person's settings ended.
+enum Saved {
+    Done,
+    /// Over [`SETTINGS_MAX_BYTES`], with this many bytes; nothing was saved.
+    TooLarge(usize),
+    /// Not read, not saved, or not saved in time; the warn line is written.
+    Failed,
+}
+
+/// Reads the settings files of `config_dir` off the Tokio workers and saves them for `person`
+/// within `save_timeout`, unless they are over [`SETTINGS_MAX_BYTES`]. A core's stop and the
+/// timed save both save through it.
+async fn save_settings(
+    person: &PersonHash,
+    config_dir: PathBuf,
+    settings: &dyn SettingsStore,
+    save_timeout: Duration,
+) -> Saved {
+    let files = match blocking(move || read_files(&config_dir).map_err(IpcError::from)).await {
+        Ok(files) => files,
+        Err(error) => {
+            tracing::warn!("a person's settings were not read: {}", error.message);
+            return Saved::Failed;
+        }
+    };
+    let size = files.total_len();
+    if size > SETTINGS_MAX_BYTES {
+        return Saved::TooLarge(size);
+    }
+    match tokio::time::timeout(save_timeout, settings.save(person, files)).await {
+        Ok(Ok(())) => Saved::Done,
+        Ok(Err(error)) => {
+            tracing::warn!("a person's settings were not saved: {error}");
+            Saved::Failed
+        }
+        Err(_) => {
+            tracing::warn!("a person's settings were not saved within {save_timeout:?}");
+            Saved::Failed
+        }
+    }
+}
+
+/// The warn line of settings over the cap: the person's hash and the size, never content.
+fn warn_too_large(person: &PersonHash, size: u64) {
+    tracing::warn!(
+        "the settings of person {} were not saved: {size} bytes are over the limit of {SETTINGS_MAX_BYTES}",
+        person.as_str()
+    );
 }
 
 /// Where the tab close hook finds `Users`, which is made after the tab registry.

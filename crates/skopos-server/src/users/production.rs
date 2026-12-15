@@ -1,6 +1,7 @@
 //! The settings store in production. Package F2 replaces this body with the store in the pod's
-//! namespace, its timed save and its size limit (and adds its files under
-//! `users/production/`). Until then settings live in memory and end with the process.
+//! namespace (and adds its files under `users/production/`). Until then settings live in
+//! memory and end with the process. The timed save and the size limit are `Users`' own
+//! (`Users::save_changed_settings`), whatever the store.
 
 use std::sync::Arc;
 

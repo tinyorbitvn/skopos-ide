@@ -96,6 +96,8 @@ impl AppState {
                 features: config.features.clone(),
                 limits: config.limits.clone(),
                 settings_save_timeout: options.timings.settings_save_timeout,
+                settings_quiet: options.timings.settings_quiet,
+                settings_check: options.timings.settings_check,
             },
             clock: Arc::clone(&options.clock),
             cluster_store: options.cluster_store,

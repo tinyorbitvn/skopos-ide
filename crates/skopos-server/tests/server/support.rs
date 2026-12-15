@@ -103,6 +103,8 @@ impl Setup {
                 discovery_retry: Duration::from_millis(100),
                 provider_timeout: Duration::from_secs(2),
                 hook_timeout: Duration::from_secs(2),
+                // The timed save runs when a test calls `Users::save_changed_settings`.
+                settings_check: Duration::from_secs(3600),
                 ..Timings::default()
             },
             tab_close_hook: None,
