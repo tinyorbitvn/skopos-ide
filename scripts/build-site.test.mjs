@@ -26,7 +26,7 @@ const REPO_URL = "https://github.com/tinyorbitvn/skopos-ide";
 const SITE_URL = "https://skopos-ide.app/";
 // The pages link only to the repository and the maintainer's GitHub Sponsors page.
 const SITE_LINK =
-  /^https:\/\/(github\.com\/(tinyorbitvn\/skopos-ide($|[/#])|sponsors\/vanlongme$)|apps\.microsoft\.com\/detail\/[0-9A-Z]{12}$)/;
+  /^https:\/\/(github\.com\/(tinyorbitvn\/skopos-ide($|[/#])|sponsors\/vanlongme$)|apps\.microsoft\.com\/detail\/[0-9A-Z]{12}$|www\.producthunt\.com\/products\/skoposide\?embed=true&amp;utm_source=badge-featured&amp;utm_medium=badge&amp;utm_campaign=badge-skoposide$|api\.producthunt\.com\/widgets\/embed-image\/v1\/featured\.svg\?post_id=1362506&amp;theme=light$)/;
 const SIZES = {
   "amd64.AppImage": 93891064,
   "amd64.deb": 16582772,

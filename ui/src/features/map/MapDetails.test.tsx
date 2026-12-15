@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { describe, expect, it, vi } from "vitest";
+import { resetWindowLayoutForTest } from "../../stores/windowLayout";
 import {
   ARGO,
   DEMO,
@@ -14,6 +15,7 @@ import {
   rbacGraph,
   servedResource,
 } from "../../test/graph";
+import { focusedPath, tabPaths } from "../../test/tabs";
 import { MapDetails, type MapDetailsProps, placeLine } from "./MapDetails";
 import { buildModel } from "./model";
 
@@ -215,9 +217,23 @@ describe("MapDetails", () => {
     );
   });
 
+  it("opens the object in a new tab, and stays on the map", () => {
+    resetWindowLayoutForTest();
+    const before = tabPaths();
+    show(DEMO.podA);
+    fireEvent.click(screen.getByRole("button", { name: "Open in new tab" }));
+    const pod = "/cluster/c1/r/core/pods?object=shop%2Fweb-7d9-a";
+    expect(tabPaths()).toEqual([...before, pod]);
+    expect(focusedPath()).toBe(pod);
+    expect(screen.getByTestId("where").textContent).toBe("/cluster/c1/map");
+  });
+
   it("offers no list when discovery does not list the kind", () => {
     show(DEMO.configMap);
     expect(screen.queryByTestId("map-details-open")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Open in new tab" }),
+    ).toBeNull();
   });
 
   it("closes", () => {

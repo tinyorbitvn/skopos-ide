@@ -34,6 +34,7 @@ const ELSEWHERE: Record<ShortcutId, string> = {
   mapMove: "Arrow keys",
   mapZoom: "+ / -",
   mapFit: "0",
+  mapOpen: "Enter",
   mapClear: "Esc",
   splitRight: "Ctrl+\\",
   closeTab: "Ctrl+W",
@@ -66,6 +67,7 @@ const MAC: Record<ShortcutId, string> = {
   mapMove: "Arrow keys",
   mapZoom: "+ / -",
   mapFit: "0",
+  mapOpen: "Enter",
   mapClear: "Esc",
   splitRight: "⌘\\",
   closeTab: "⌘W",
@@ -112,6 +114,7 @@ test("the table holds the spec's rows in order", () => {
     ["Resource map", "mapMove", "Move to the nearest resource"],
     ["Resource map", "mapZoom", "Zoom in or out"],
     ["Resource map", "mapFit", "Fit to view"],
+    ["Resource map", "mapOpen", "Open the selected resource in a new tab"],
     ["Resource map", "mapClear", "Clear the selection"],
     [
       "Tabs and windows",

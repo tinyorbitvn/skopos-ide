@@ -10,6 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "../../design";
 import type { MapFormat } from "../../ipc/generated/MapFormat";
 import { resetGraphForTest } from "../../stores/graph";
+import { resetWindowLayoutForTest } from "../../stores/windowLayout";
+import { doubleClickAt } from "../../test/clicks";
 import {
   DEMO,
   demoSnapshot,
@@ -23,6 +25,7 @@ import {
 import { flush } from "../../test/ipc";
 import { exportButton, MAP_IMAGE, pickExport } from "../../test/mapExport";
 import { mockElementSize } from "../../test/size";
+import { focusedPath, tabPaths } from "../../test/tabs";
 import { renderMapPng } from "./exportMap";
 import { resetMovedForTest } from "./MapCanvas";
 import { MapRoute } from "./MapRoute";
@@ -464,4 +467,22 @@ describe("trailOf", () => {
     expect(trailOf({ trail: [1] })).toEqual([]);
     expect(trailOf("x")).toEqual([]);
   });
+});
+
+it("a double-click on the object map opens that object in a new tab", async () => {
+  resetWindowLayoutForTest();
+  const map = objectMapPath("c1", DEMO.podA);
+  await show(map);
+  await g.send(demoSnapshot());
+  const before = tabPaths();
+  doubleClickAt(
+    document.querySelector(
+      `[data-testid="map-node"][data-id="${DEMO.deployment}"]`,
+    ) as Element,
+  );
+  const deployment = "/cluster/c1/r/apps/deployments?object=shop%2Fweb";
+  expect(tabPaths()).toEqual([...before, deployment]);
+  expect(focusedPath()).toBe(deployment);
+  // This tab keeps its focus: no new object map.
+  expect(where()).toBe(map);
 });

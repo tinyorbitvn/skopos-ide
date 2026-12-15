@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { type ClickPoint, isSecondClick } from "../../app/tabs/navigation";
 import { IconButton } from "../../design/IconButton";
 import { Info, Scan, ZoomIn, ZoomOut } from "../../design/icons";
 import type { GraphNamespace } from "../../ipc/generated/GraphNamespace";
@@ -92,6 +93,8 @@ export interface MapCanvasProps {
   search?: string;
   selected: string | null;
   onSelect(id: string | null): void;
+  /** Opens a resource in a new tab: a double-click on it, or Enter on the selected one. */
+  onOpen?(id: string): void;
   /** Changing it forgets the moved positions and fits the view ("Reset layout"). */
   resetSignal?: number;
   /** Each new `n` centres the view on `id` at the current zoom (spec E §12.2). */
@@ -371,6 +374,7 @@ export function MapCanvas({
   search = "",
   selected,
   onSelect,
+  onOpen,
   resetSignal = 0,
   centre,
   compact = false,
@@ -573,6 +577,8 @@ export function MapCanvas({
   const userMoved = useRef(false);
   const drag = useRef<Drag | null>(null);
   const clickBlocked = useRef(false);
+  /** The last click on a node, and what a second one there opens. */
+  const firstClick = useRef<(ClickPoint & { open(): void }) | null>(null);
   const [legend, setLegend] = useState(false);
   // Each pick counts, so picking the selected node again plays its halo again.
   const [picks, setPicks] = useState(0);
@@ -793,14 +799,40 @@ export function MapCanvas({
     });
   };
 
-  const pick = (id: string) => {
+  const pick = (id: string, e: React.MouseEvent) => {
     if (clickBlocked.current) {
       clickBlocked.current = false;
       return;
     }
+    // A click that a script or a screen reader sends counts 0 and has no point.
+    if (onOpen && e.detail > 0) {
+      firstClick.current = {
+        x: e.clientX,
+        y: e.clientY,
+        at: e.timeStamp,
+        open: () => onOpen(id),
+      };
+    }
     setPicks((n) => n + 1);
     onSelect(id);
   };
+
+  // The first click selects at once, and the details it opens can move the node away. So the
+  // second click is taken wherever it lands, before anything under it, and opens the first
+  // one's node. Only the click is taken: a press there still starts a drag.
+  useEffect(() => {
+    const onWindowClick = (e: MouseEvent) => {
+      const first = firstClick.current;
+      firstClick.current = null;
+      if (first === null || clickBlocked.current || !isSecondClick(first, e))
+        return;
+      e.preventDefault();
+      e.stopPropagation();
+      first.open();
+    };
+    window.addEventListener("click", onWindowClick, true);
+    return () => window.removeEventListener("click", onWindowClick, true);
+  }, []);
 
   const moveSelection = (dir: "up" | "down" | "left" | "right") => {
     if (selected === null || !centres[selected]) {
@@ -847,6 +879,10 @@ export function MapCanvas({
     } else if (e.key === "Escape") {
       e.preventDefault();
       onSelect(null);
+    } else if (e.key === "Enter") {
+      if (selected === null || !onOpen || e.repeat) return;
+      e.preventDefault();
+      onOpen(selected);
     } else if (compact) {
       return;
     } else if (e.key === "+" || e.key === "=") {
@@ -1188,7 +1224,7 @@ export function MapCanvas({
   };
   const onClick = (e: React.MouseEvent) => {
     const id = hit(e.target, "[data-id]")?.getAttribute("data-id");
-    if (id) pick(id);
+    if (id) pick(id, e);
   };
 
   return (
@@ -1204,8 +1240,8 @@ export function MapCanvas({
         tabIndex={0}
         aria-label={
           compact
-            ? "Resource map. Select a resource to see its connections."
-            : "Resource map. Drag to pan, scroll to zoom, select a resource to see its connections."
+            ? "Resource map. Select a resource to see its connections. Double-click it or press Enter to open it in a new tab."
+            : "Resource map. Drag to pan, scroll to zoom, select a resource to see its connections. Double-click it or press Enter to open it in a new tab."
         }
         onKeyDown={onKeyDown}
         onPointerDown={onPointerDown}

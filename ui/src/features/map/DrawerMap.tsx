@@ -3,10 +3,11 @@ import { Link, useNavigate } from "react-router";
 import { Button } from "../../design/Button";
 import { Maximize2 } from "../../design/icons";
 import { StatusDot } from "../../design/StatusDot";
+import type { ApiResourceInfo } from "../../ipc/generated/ApiResourceInfo";
 import styles from "./DrawerMap.module.css";
 import { useFocusMap } from "./focusMap";
 import { MapCanvas } from "./MapCanvas";
-import { Connections, STATUS_TONE } from "./MapDetails";
+import { Connections, OpenInNewTab, STATUS_TONE } from "./MapDetails";
 import {
   goneText,
   MapEmpty,
@@ -17,6 +18,7 @@ import {
   tooManyFocusText,
 } from "./MapStates";
 import { missingText, nodeOf, statusLine, tooMany } from "./model";
+import { nodePath, useOpenNode } from "./openNode";
 import { mapPath, objectMapPath } from "./paths";
 
 /** The kinds the drawer offers a Resource map tab for, by API group (spec E §11). */
@@ -51,11 +53,13 @@ export function DrawerMap({
   kind,
   namespace,
   name,
+  resources,
 }: {
   clusterId: string;
   kind: string;
   namespace: string;
   name: string;
+  resources: ApiResourceInfo[];
 }) {
   const navigate = useNavigate();
   const focusId = `${kind}/${namespace}/${name}`;
@@ -67,6 +71,7 @@ export function DrawerMap({
   const [selected, setSelected] = useState<string | null>(null);
   const shown = selected !== null && ids.includes(selected) ? selected : null;
   const snapshot = graph.snapshot;
+  const openNode = useOpenNode(clusterId, model, resources);
 
   let body: React.ReactNode;
   if (graph.error !== null) {
@@ -105,6 +110,7 @@ export function DrawerMap({
           memoryKey={`${clusterId}|drawer|${focusId}`}
           selected={shown}
           onSelect={setSelected}
+          onOpen={openNode}
           compact
           namespaces={snapshot?.namespaces}
           missing={snapshot?.missing}
@@ -115,8 +121,15 @@ export function DrawerMap({
             data-testid="drawer-map-details"
             aria-label={`${node.kind} ${node.name}`}
           >
-            <span className={styles.kind}>{node.kind}</span>
-            <span className={styles.name}>{node.name}</span>
+            <div className={styles.head}>
+              <div className={styles.title}>
+                <span className={styles.kind}>{node.kind}</span>
+                <span className={styles.name}>{node.name}</span>
+              </div>
+              {nodePath(clusterId, node, resources) !== null ? (
+                <OpenInNewTab onOpen={() => openNode(node.id)} />
+              ) : null}
+            </div>
             <span className={styles.status}>
               <StatusDot
                 tone={STATUS_TONE[node.status]}

@@ -69,6 +69,7 @@ export type ShortcutId =
   | "mapMove"
   | "mapZoom"
   | "mapFit"
+  | "mapOpen"
   | "mapClear"
   | "splitRight"
   | "closeTab"
@@ -260,6 +261,12 @@ export const SHORTCUTS: readonly ShortcutRow[] = [
     group: "Resource map",
     action: "Fit to view",
     keys: one("0"),
+  },
+  {
+    id: "mapOpen",
+    group: "Resource map",
+    action: "Open the selected resource in a new tab",
+    keys: one("Enter"),
   },
   {
     id: "mapClear",

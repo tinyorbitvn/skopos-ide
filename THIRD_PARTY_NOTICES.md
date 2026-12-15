@@ -82,6 +82,21 @@ The project site shows it as `site/images/ms-store-badge.svg`, unchanged, only a
 SkoposIDE's Store listing. Microsoft and the Microsoft Store badge are trademarks of the Microsoft
 group of companies; their use here does not imply that Microsoft sponsors or endorses SkoposIDE.
 
+## Product Hunt badge
+
+- Source: https://api.producthunt.com/widgets/embed-image/v1/featured.svg, the "Find us on Product
+  Hunt" badge (light theme) that SkoposIDE's launch embeds page
+  (https://www.producthunt.com/posts/skoposide/embed) offers for a maker's own site, read on 2026-12-15
+- Terms: that page offers the badge to drive support for the launch, and Product Hunt's brand
+  guidelines (https://www.producthunt.com/branding) ask that its logo is not altered; neither states
+  a copyright license.
+
+The project site shows it in the first screen, loaded from Product Hunt's server and unchanged, only
+as the link to SkoposIDE's Product Hunt page. No copy is kept in this repository. The vote count in the
+badge comes from that server, so a visitor's browser requests it from api.producthunt.com. Product Hunt
+and its logo are trademarks of Product Hunt; their use here does not imply that Product Hunt sponsors or
+endorses SkoposIDE.
+
 ## Visual Studio Code
 
 - Source: https://github.com/microsoft/vscode (MIT)

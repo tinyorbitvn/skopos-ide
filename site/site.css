@@ -290,6 +290,13 @@ a:hover {
   color: var(--text-primary);
 }
 
+/* The link of an edition that is not out yet, with its badge. */
+.nav__edition {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .nav__actions {
   margin-left: auto;
   display: flex;
@@ -367,6 +374,21 @@ a:hover {
 
 .store-badge--sm img {
   height: 40px;
+}
+
+/* Product Hunt's own "Find us on Product Hunt" badge, unchanged and at its own size. It is
+   the one image the page loads from another host (api.producthunt.com): the vote count in it
+   comes from there. */
+.ph-badge {
+  display: inline-flex;
+  border-radius: 10px;
+}
+
+.ph-badge img {
+  display: block;
+  width: 250px;
+  max-width: 100%;
+  height: auto;
 }
 
 .actions {
@@ -1532,6 +1554,21 @@ html:has(.lightbox[open]) {
     var(--surface-card);
 }
 
+/* The overline of a milestone that carries a badge, such as Coming soon. */
+.milestone__over {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* The badge is taller than the overline. Without its extra height the titles of the cards in
+   one row stay level. */
+.milestone__over .badge {
+  margin-block: -3px;
+}
+
 .milestone__title {
   margin: 6px 0 0;
   font: var(--type-title-3);
@@ -1758,15 +1795,31 @@ html:has(.lightbox[open]) {
 
 /* Beside the section links the menu bar has room for Sponsor only on wide screens; the
    footer keeps it. Without the links (760 px and under) it fits again. */
-@media (min-width: 761px) and (max-width: 980px) {
+@media (min-width: 761px) and (max-width: 1072px) {
   .nav__sponsor {
     display: none;
   }
 }
 
 /* Just above that, Source makes way for the links too; the hero and the footer link the source. */
-@media (min-width: 761px) and (max-width: 880px) {
+@media (min-width: 761px) and (max-width: 980px) {
   .nav__source {
+    display: none;
+  }
+}
+
+/* Narrower still, the links move closer and the Enterprise link drops its badge; the card it
+   leads to says Coming soon. */
+@media (min-width: 761px) and (max-width: 896px) {
+  .nav__bar {
+    gap: 20px;
+  }
+
+  .nav__links {
+    gap: 13px;
+  }
+
+  .nav__edition .badge {
     display: none;
   }
 }
