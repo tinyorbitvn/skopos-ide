@@ -14,10 +14,11 @@ cancels the older run.
 | `linux-integration` | Linux | `make test-kind`, then `make e2e` on a kind cluster |
 | `smoke` | macOS 15, Windows 2022 | `make e2e-smoke` against the fake cluster |
 | `sbom` | Linux | `make sbom`; the SBOM is kept as the run's `sbom` artifact |
+| `web` | Linux | `cargo build -p skopos-server --locked`, `make web-image`, `scripts/web-image-smoke.sh` |
 
 Hosted macOS runners cannot run the kind cluster, so the kind and full end-to-end suites run on
 Linux only. The jobs share their toolchain and cache setup through `.github/actions/setup`; the
-`sbom` jobs skip its Linux build libraries, which `make sbom` does not use.
+`sbom` and `web` jobs skip its Linux build libraries, which neither uses.
 
 `.github/workflows/dependency-review.yml` runs on the same pushes and pull requests and checks
 the dependency advisories each change adds; see
@@ -312,6 +313,50 @@ Store signs the package. Pre-release tags skip the job.
   first submission. Files the Store copy creates under %APPDATA% and its HKCU writes stay in the
   package, so its settings are apart from `setup.exe`'s; `~/.kube` and other folders outside
   AppData are shared.
+
+## Web image and charts
+
+The web edition (a beta) ships as an image and two Helm charts on ghcr.io, from the same `v*`
+tag as the desktop app. The release's `web` job builds the image from `deploy/image/Dockerfile`
+for `linux/amd64` and `linux/arm64` (the arm64 server is cross-compiled on the amd64 runner,
+without emulation) and pushes:
+
+| What | Where |
+| --- | --- |
+| The image | `ghcr.io/tinyorbitvn/skopos-web:<version>` |
+| The web chart | `oci://ghcr.io/tinyorbitvn/charts/skopos-web`, chart version `<version>` |
+| The target chart | `oci://ghcr.io/tinyorbitvn/charts/skopos-web-target`, chart version `<version>` |
+
+`<version>` is the tag without its `v`: `v0.21.0-rc.1` pushes `0.21.0-rc.1`. Both charts are
+packaged with that version as their version and appVersion, so the web chart of a version runs
+the image of the same version. Nothing is tagged `latest`.
+
+- The job signs in to ghcr.io with the workflow's own token, which may write packages in that
+  job only. No secret is needed.
+- `publish` and `store` do not wait for `web` while the web edition is a beta, so a failed push
+  leaves the desktop release alone. The run still ends as failed, and the project site
+  redeploys only after a successful `release` run (see [Project site](#project-site)): run the
+  `web` job again by itself from the run's page, and once it passes the site redeploys. If
+  `web` cannot be fixed at once, run the `pages` workflow by hand (Run workflow): it builds the
+  site from the latest published release, so the site shows the new desktop release while the
+  image waits. The CI `web` job (the server alone, `make web-image` and the smoke check) is
+  part of the `ci` job that `draft` waits for, like every other CI job.
+- Before the first push, the owner confirms the names `ghcr.io/tinyorbitvn/skopos-web` and
+  `oci://ghcr.io/tinyorbitvn/charts` (a rename changes the job, the chart's `image.repository`
+  and this section together). The first push is a trial on an rc tag, because the arm64 image
+  is first built there. After it, the owner opens the organization's packages, sets `skopos-web`, `charts/skopos-web` and
+  `charts/skopos-web-target` to Public, and checks that each one is linked to this repository
+  (the image carries `org.opencontainers.image.source`). Never push one of these packages by
+  hand first: a package made outside the workflow is not linked to the repository, and the
+  workflow cannot push to it.
+- Moving a tag (see [When a release fails](#when-a-release-fails)) runs `web` again and
+  replaces the image and the charts of that version. A published version is never moved:
+  pushing its tag again would still run `web`, which does not wait for `draft`, and replace the
+  image and the charts that installs already run.
+- On a development machine, `make web-image` builds `skopos-web:dev` for that machine's
+  platform, and `scripts/web-image-smoke.sh` starts it the way the chart runs it (read-only, as
+  user 65532, with the chart's mounts) and checks `/healthz`, `/readyz`, the page and the CA
+  bundle.
 
 ## Project site
 

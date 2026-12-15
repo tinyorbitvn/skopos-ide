@@ -97,3 +97,24 @@ test("the web job signs in with the job's token and uses no action but checkout"
   assert.ok(signIn.run.includes('docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin'));
   assert.ok(signIn.run.includes('helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin'));
 });
+
+test("docs/releasing.md names what the web jobs run and push", () => {
+  const docs = read("docs/releasing.md");
+  const start = docs.indexOf("\n## Web image and charts\n");
+  assert.ok(start >= 0, "the section");
+  const section = docs.slice(start, docs.indexOf("\n## ", start + 1));
+  for (const name of [
+    "`ghcr.io/tinyorbitvn/skopos-web:<version>`",
+    "`oci://ghcr.io/tinyorbitvn/charts/skopos-web`",
+    "`oci://ghcr.io/tinyorbitvn/charts/skopos-web-target`",
+    "`linux/amd64`",
+    "`linux/arm64`",
+    "`latest`",
+    "`make web-image`",
+    "`scripts/web-image-smoke.sh`",
+  ]) {
+    assert.ok(section.includes(name), name);
+  }
+  assert.ok(docs.includes("| `web` | Linux | `cargo build -p skopos-server --locked`, `make web-image`, `scripts/web-image-smoke.sh` |"));
+  assert.ok(docs.indexOf("\n## Web image and charts\n") < docs.indexOf("\n## Project site\n"));
+});
