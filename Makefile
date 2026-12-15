@@ -1,4 +1,4 @@
-.PHONY: check ui-build build dev fmt e2e-build e2e e2e-smoke e2e-screens test-kind test-argocd test-metrics release site site-screens site-social audit sbom
+.PHONY: check ui-build build dev fmt e2e-build e2e e2e-smoke e2e-screens test-kind test-argocd test-metrics release site site-screens site-social audit sbom web-image
 ifeq ($(shell uname -s),Linux)
 XVFB := xvfb-run -a --server-args="-screen 0 1600x1000x24"
 XVFB_SCREENS := xvfb-run -a --server-args="-screen 0 2048x1280x24"
@@ -58,6 +58,8 @@ test-metrics:
 	cargo test -p skopos-core --test 'metrics_*' -- --ignored --test-threads=1; \
 	  status=$$?; scripts/metrics-down.sh; exit $$status
 
+web-image:
+	docker buildx build --load --file deploy/image/Dockerfile --tag skopos-web:dev .
 e2e-smoke: e2e-build
 	cargo build -p skopos-fakekube
 	cargo build -p skopos-core --bin skopos-fakeagent
