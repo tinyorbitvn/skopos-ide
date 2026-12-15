@@ -43,7 +43,9 @@ async fn echo(_context: CallContext, args: Value) -> CommandResult {
 
 async fn stream(context: CallContext, args: Value) -> CommandResult {
     let person = context.person().await?;
-    let stream = context.open_stream(&person, &args, "onEvent")?;
+    let stream = context
+        .open_stream(&person, &args, "onEvent")?
+        .confirm(&context, || {})?;
     if !stream
         .channel()
         .send(&json!({ "kind": "added", "row": "{}" }))

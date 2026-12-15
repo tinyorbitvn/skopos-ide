@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{json, Value};
 use skopos_server::commands::{CallContext, CommandResult, CommandSpec, CommandTable};
@@ -12,7 +12,8 @@ use crate::wire_fixtures::fixture_answer;
 
 const TAB: &str = "tab-0001";
 
-static RACE_STOPPED: AtomicBool = AtomicBool::new(false);
+/// How often the racing stream's `stop` ran.
+static RACE_STOPS: AtomicUsize = AtomicUsize::new(0);
 
 /// Opens a stream, then closes the tab's socket before confirming it: a tab that goes away
 /// while its stream registers.
@@ -23,7 +24,9 @@ async fn racing_stream(context: CallContext, args: Value) -> CommandResult {
         .state
         .tabs
         .close_session(&context.session.hash, CLOSE_SESSION_ENDED);
-    stream.confirm(&context, || RACE_STOPPED.store(true, Ordering::SeqCst))?;
+    let _confirmed = stream.confirm(&context, || {
+        RACE_STOPS.fetch_add(1, Ordering::SeqCst);
+    })?;
     Ok(Value::Null)
 }
 
@@ -37,7 +40,9 @@ async fn unmarked_stream(context: CallContext, args: Value) -> CommandResult {
 /// Sends one message on each of two channels, as a terminal sends data and its exit.
 async fn two_channels(context: CallContext, args: Value) -> CommandResult {
     let person = context.person().await?;
-    let stream = context.open_stream(&person, &args, "onData")?;
+    let stream = context
+        .open_stream(&person, &args, "onData")?
+        .confirm(&context, || {})?;
     let exit = stream.also(&args, "onExit")?;
     stream.channel().send(&json!("data"));
     exit.send(&json!("exit"));
@@ -157,9 +162,10 @@ async fn a_tab_that_goes_away_while_its_stream_registers_gets_409() {
         (answer.status, answer.json()),
         fixture_answer("tabNotConnected")
     );
-    assert!(
-        RACE_STOPPED.load(Ordering::SeqCst),
-        "the stream was stopped"
+    assert_eq!(
+        RACE_STOPS.load(Ordering::SeqCst),
+        1,
+        "the stream was stopped once"
     );
     assert_eq!(server.stream_count("alice"), 0);
 }

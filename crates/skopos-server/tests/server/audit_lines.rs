@@ -1,5 +1,7 @@
 //! Audit lines of commands and session streams (spec 5.16).
 
+use std::sync::Mutex;
+
 use serde::Deserialize;
 use serde_json::{json, Value};
 use skopos_core::resources::ResourceRef;
@@ -7,6 +9,7 @@ use skopos_fakekube::{FakeKube, FakeKubeConfig};
 use skopos_server::audit::{AuditTarget, AUDIT_FIELD_MAX, RESULT_FAILED, RESULT_OK};
 use skopos_server::commands::args::{parse_args, to_result};
 use skopos_server::commands::resources::{forward, FORWARD_BACKLOG};
+use skopos_server::commands::streams::ConfirmedStream;
 use skopos_server::commands::{
     CallContext, CommandFailure, CommandResult, CommandSpec, CommandTable,
 };
@@ -45,7 +48,7 @@ async fn session_watch(context: CallContext, args: Value) -> CommandResult {
         )
         .await
         .map_err(CommandFailure::Error)?;
-    stream.confirm(&context, || core.resources_unsubscribe(&id))?;
+    let stream = stream.confirm(&context, || core.resources_unsubscribe(&id))?;
     forward(core, id.clone(), rx, stream);
     to_result(&id)
 }
@@ -54,6 +57,19 @@ fn session_target(args: &Value) -> AuditTarget {
     AuditTarget::verb("exec")
         .cluster_at(args, "/clusterId")
         .kind_at(args, "/resource/kind")
+}
+
+/// The confirmed session streams `held_session` keeps until a test drops them.
+static HELD: Mutex<Vec<ConfirmedStream>> = Mutex::new(Vec::new());
+
+/// Confirms an audited session stream and keeps it, so the test decides when it ends.
+async fn held_session(context: CallContext, args: Value) -> CommandResult {
+    let person = context.person().await?;
+    let stream = context
+        .open_stream(&person, &args, "onEvent")?
+        .confirm(&context, || {})?;
+    HELD.lock().expect("the held streams").push(stream);
+    Ok(Value::Null)
 }
 
 /// Changes two objects, as `resource_apply` does for a YAML stream of two documents: one line
@@ -93,6 +109,10 @@ fn with_test_commands(mut setup: Setup) -> Setup {
     table.register(
         "test_two_changes",
         CommandSpec::new(two_changes).audited(two_changes_target),
+    );
+    table.register(
+        "test_held_session",
+        CommandSpec::new(held_session).audited_stream(session_target),
     );
     setup.commands = table;
     setup
@@ -443,4 +463,38 @@ async fn a_session_stream_writes_a_start_and_an_end_line_however_it_ends() {
         .iter()
         .all(|line| !line.contains("is disconnected")));
     other.close(None).await.expect("the socket closes");
+}
+
+#[tokio::test]
+async fn a_confirmed_session_stream_writes_its_end_line_when_it_is_dropped() {
+    let server = TestServer::start(with_test_commands(Setup::new())).await;
+    let (alice, _) = server.create_session("alice", &["team-a"]).await;
+    let _socket = server.connect(&alice, TAB).await;
+    let answer = server
+        .call(
+            &alice,
+            TAB,
+            "test_held_session",
+            r#"{"clusterId":"alpha","resource":{"kind":"Pod"},"onEvent":{"__channel":5}}"#,
+        )
+        .await;
+    assert_eq!(answer.json(), json!({ "ok": null }), "{}", answer.body);
+    assert_eq!(lines_of(&server, "stream_start").len(), 1);
+    assert!(
+        lines_of(&server, "stream_end").is_empty(),
+        "the stream is still held"
+    );
+    assert_eq!(server.stream_count("alice"), 1);
+
+    let held = std::mem::take(&mut *HELD.lock().expect("the held streams"));
+    drop(held);
+    assert_eq!(lines_of(&server, "stream_start").len(), 1, "one start line");
+    assert_eq!(lines_of(&server, "stream_end").len(), 1, "one end line");
+    assert_eq!(server.stream_count("alice"), 0, "the room is free");
+    assert!(
+        lines_of(&server, "command")
+            .iter()
+            .all(|line| line["command"] != json!("test_held_session")),
+        "a session stream that started writes no command line"
+    );
 }
