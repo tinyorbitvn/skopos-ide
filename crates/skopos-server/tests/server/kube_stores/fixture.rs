@@ -1,5 +1,6 @@
 //! The fake API server as the pod's own, the stores built on it, and test records.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
@@ -7,10 +8,13 @@ use k8s_openapi::api::core::v1::Secret;
 use kube::api::Api;
 use skopos_fakekube::{FakeKube, FakeKubeConfig};
 use skopos_server::credentials::in_cluster::InClusterEnv;
+use skopos_server::readiness::{Readiness, GATE_SESSIONS};
 use skopos_server::secret::SecretString;
 use skopos_server::sessions::production::pod_client::{build_pod_client, StoreTimings};
 use skopos_server::sessions::production::secrets::SecretSessionStore;
 use skopos_server::sessions::{SessionId, SessionRecord};
+use tokio::sync::broadcast;
+use tokio::task::JoinHandle;
 
 use crate::clusters::test_ca;
 
@@ -103,5 +107,37 @@ impl Fixture {
     /// The Secrets as a test reads them, past the store.
     pub fn secrets(&self) -> Api<Secret> {
         Api::namespaced(self.client(), NAMESPACE)
+    }
+}
+
+/// Waits up to 10 s for `condition`, checking every 20 ms. Real clock: for what the fake and
+/// the stores' tasks make true at once.
+pub async fn eventually(mut condition: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !condition() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the condition did not hold within 10 s"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The next record on `removed`, within 10 s (real clock).
+pub async fn next_removed(removed: &mut broadcast::Receiver<SessionRecord>) -> SessionRecord {
+    tokio::time::timeout(Duration::from_secs(10), removed.recv())
+        .await
+        .expect("a report within 10 s")
+        .expect("a record")
+}
+
+impl Fixture {
+    /// A Secret store whose watch runs and has listed once.
+    pub async fn watched_sessions(&self) -> (Arc<SecretSessionStore>, JoinHandle<()>) {
+        let readiness = Readiness::new();
+        let store = Arc::new(self.sessions());
+        let watch = tokio::spawn(store.watch(readiness.gate(GATE_SESSIONS)));
+        eventually(|| readiness.pending().is_empty()).await;
+        (store, watch)
     }
 }
