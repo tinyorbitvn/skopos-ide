@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use skopos_fakekube::FakeKube;
 use skopos_server::sessions::SessionRecord;
 
-use crate::clusters::{entry_files, fake};
+use crate::clusters::{catalog_ids, entry_files, fake};
 use crate::support::{Setup, Socket, TestServer};
 
 /// The tab every test of the F3b modules uses.
@@ -185,4 +185,243 @@ async fn polled_cluster_reads_leave_the_idle_time_alone() {
         idle_ends_at(&server, &alice).await,
         json!("2026-12-11T09:40:00Z")
     );
+}
+
+/// One command of each F3b file about the cluster `other`, which the caller does not have,
+/// with core's error code and message for it. `folder` is a folder of the caller's own.
+fn refused_about(other: &str, folder: &str) -> Vec<(&'static str, Value, &'static str, String)> {
+    let size = json!({ "cols": 80, "rows": 24 });
+    let no_cluster = format!("no cluster {other}");
+    let not_connected = format!("cluster {other} is not connected");
+    let target = json!({ "kind": "pod", "namespace": "shop", "pod": "web-0", "container": "main" });
+    let options =
+        json!({ "follow": true, "previous": false, "tailLines": null, "sinceSeconds": null });
+    vec![
+        (
+            "cluster_connect",
+            json!({ "id": other }),
+            "NotFound",
+            no_cluster.clone(),
+        ),
+        (
+            "cluster_control_plane",
+            json!({ "id": other }),
+            "Unreachable",
+            not_connected.clone(),
+        ),
+        (
+            "catalog_cluster_place",
+            json!({ "cluster": other, "folder": folder }),
+            "NotFound",
+            no_cluster,
+        ),
+        (
+            "logs_start",
+            json!({ "clusterId": other, "target": target, "options": options, "onEvent": { "__channel": 1 } }),
+            "Unreachable",
+            not_connected.clone(),
+        ),
+        (
+            "pod_exec_start",
+            json!({
+                "clusterId": other, "namespace": "shop", "pod": "web-0", "container": null,
+                "size": size, "onData": { "__channel": 2 }, "onEvent": { "__channel": 3 },
+            }),
+            "Unreachable",
+            not_connected.clone(),
+        ),
+        (
+            "pod_attach_start",
+            json!({
+                "clusterId": other, "namespace": "shop", "pod": "web-0", "container": null,
+                "size": size, "onData": { "__channel": 4 }, "onEvent": { "__channel": 5 },
+            }),
+            "Unreachable",
+            not_connected.clone(),
+        ),
+        (
+            "node_shell_start",
+            json!({
+                "clusterId": other, "node": "worker", "size": size,
+                "onData": { "__channel": 6 }, "onEvent": { "__channel": 7 },
+            }),
+            "Forbidden",
+            "Node shells are turned off for this cluster.".to_string(),
+        ),
+        (
+            "metrics_provider",
+            json!({ "clusterId": other, "refresh": false }),
+            "Unreachable",
+            not_connected.clone(),
+        ),
+        (
+            "metrics_query",
+            json!({ "clusterId": other, "target": { "kind": "cluster" }, "range": "1h" }),
+            "Unreachable",
+            not_connected.clone(),
+        ),
+        (
+            "metrics_usage",
+            json!({ "clusterId": other, "of": "nodes" }),
+            "Unreachable",
+            not_connected.clone(),
+        ),
+        (
+            "nodes_disk_usage",
+            json!({ "id": other, "names": ["worker"] }),
+            "Unreachable",
+            not_connected.clone(),
+        ),
+        (
+            "volumes_usage",
+            json!({ "id": other, "nodes": ["worker"] }),
+            "Unreachable",
+            not_connected.clone(),
+        ),
+        (
+            "metrics_node_pods_usage",
+            json!({ "id": other, "node": "worker" }),
+            "Unreachable",
+            not_connected,
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn a_person_reaches_only_their_own_clusters_through_every_command_file() {
+    let kube_a = fake().await;
+    let kube_b = fake().await;
+    kube_a.accept_token("alpha", "system:serviceaccount:skopos:alpha", "alpha-token");
+    kube_b.accept_token("beta", "system:serviceaccount:skopos:beta", "beta-token");
+    let mut setup = Setup::new();
+    setup.clusters = vec![
+        (
+            "alpha".to_string(),
+            entry_files("Alpha", &kube_a.url(), "alpha-token", "[{name: team-a}]"),
+        ),
+        (
+            "beta".to_string(),
+            entry_files("Beta", &kube_b.url(), "beta-token", "[{name: team-b}]"),
+        ),
+    ];
+    let server = TestServer::start(setup).await;
+    let people = [
+        ("alice", "team-a", "alpha", "beta"),
+        ("bob", "team-b", "beta", "alpha"),
+    ];
+    let mut sessions = Vec::new();
+    for (user, group, own, _) in people {
+        let (cookie, _) = server.create_session(user, &[group]).await;
+        let socket = server.connect(&cookie, TAB).await;
+        let catalog = server.call(&cookie, TAB, "catalog_list", "{}").await;
+        assert_eq!(catalog_ids(&catalog), [own], "{user}: {}", catalog.body);
+        let connected = call_ok(&server, &cookie, "cluster_connect", json!({ "id": own })).await;
+        assert_eq!(
+            connected["status"],
+            json!("connected"),
+            "{user}: {connected}"
+        );
+        sessions.push((cookie, socket));
+    }
+
+    let mut bodies = Vec::new();
+    for ((user, _, own, other), (cookie, _socket)) in people.iter().zip(&sessions) {
+        let folder = call_ok(
+            &server,
+            cookie,
+            "catalog_folder_create",
+            json!({ "parent": null, "name": "Mine" }),
+        )
+        .await;
+        let folder = folder["id"].as_str().unwrap_or_default().to_string();
+        for (command, body, code, message) in refused_about(other, &folder) {
+            let answer = server.call(cookie, TAB, command, &body.to_string()).await;
+            let error = answer.json()["error"].clone();
+            assert_eq!(
+                (error["code"].clone(), error["message"].clone()),
+                (json!(code), json!(message)),
+                "{user} {command}: {}",
+                answer.body
+            );
+            bodies.push(answer.body);
+        }
+        // The reads give core's answer for a cluster the caller does not have.
+        assert_eq!(
+            call_ok(&server, cookie, "cluster_state", json!({ "id": other })).await,
+            json!({ "status": "disconnected" })
+        );
+        assert_eq!(
+            call_ok(&server, cookie, "cluster_log", json!({ "id": other })).await,
+            json!([])
+        );
+        // Settings and the hotbar touch only the caller's own store.
+        let settings =
+            json!({ "id": other, "settings": { "displayName": format!("{user} was here") } });
+        call_ok(&server, cookie, "cluster_settings_set", settings).await;
+        call_ok(
+            &server,
+            cookie,
+            "hotbar_set",
+            json!({ "ids": [own, other] }),
+        )
+        .await;
+        assert_eq!(
+            call_ok(&server, cookie, "hotbar_get", json!({})).await,
+            json!([own])
+        );
+    }
+    for ((user, _, own, _), (cookie, _socket)) in people.iter().zip(&sessions) {
+        let settings = call_ok(
+            &server,
+            cookie,
+            "cluster_settings_get",
+            json!({ "id": own }),
+        )
+        .await;
+        assert_eq!(settings["displayName"], Value::Null, "{user}: {settings}");
+    }
+
+    for (kube, label, user, group) in [
+        (&kube_a, "alpha", "oidc:alice", "oidc:team-a"),
+        (&kube_b, "beta", "oidc:bob", "oidc:team-b"),
+    ] {
+        let requests = kube.requests();
+        assert!(!requests.is_empty(), "{label} was reached");
+        for request in requests {
+            assert_eq!(
+                request.token_label.as_deref(),
+                Some(label),
+                "{}",
+                request.path
+            );
+            assert_eq!(
+                request.impersonate_user.as_deref(),
+                Some(user),
+                "{}",
+                request.path
+            );
+            assert_eq!(request.impersonate_groups, [group], "{}", request.path);
+        }
+    }
+
+    let mut secrets: Vec<String> = [
+        "alpha-token",
+        "beta-token",
+        "refresh-token-value",
+        "id-token-value",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+    for (cookie, _socket) in &sessions {
+        if let Some((_, value)) = cookie.split_once('=') {
+            secrets.push(value.to_string());
+        }
+    }
+    let lines = server.audit.lines();
+    for text in bodies.iter().chain(lines.iter()) {
+        for secret in &secrets {
+            assert!(!text.contains(secret.as_str()), "a secret in: {text}");
+        }
+    }
 }
