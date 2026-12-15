@@ -2,9 +2,11 @@
 
 use serde_json::{json, Value};
 
+use super::resources::assert_complete;
 use super::resources::{error_of, Fixture, TAB};
 use crate::clusters::next_channel_event;
 use crate::support::wait_until;
+use skopos_server::commands::topology;
 
 fn subscribe_args(cluster: &str, channel: u32) -> Value {
     json!({ "clusterId": cluster, "onEvent": { "__channel": channel } })
@@ -85,4 +87,15 @@ async fn a_cluster_outside_the_list_is_never_reached() {
         "the refused stream holds no room"
     );
     fixture.assert_beta_never_reached();
+}
+
+#[test]
+fn every_desktop_command_of_topology_is_registered_or_left_out() {
+    assert_complete(
+        "topology",
+        include_str!("../../../../skopos-app/src/commands/topology.rs"),
+        topology::register,
+        topology::LEFT_OUT,
+        topology::WEB_ONLY,
+    );
 }

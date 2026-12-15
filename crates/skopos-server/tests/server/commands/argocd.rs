@@ -3,7 +3,9 @@
 use serde_json::{json, Value};
 use skopos_fakekube::FakeResource;
 
+use super::resources::assert_complete;
 use super::resources::{error_of, Fixture};
+use skopos_server::commands::argocd;
 
 fn argo_kinds() -> Vec<FakeResource> {
     vec![
@@ -171,4 +173,15 @@ async fn a_cluster_outside_the_list_is_never_reached() {
         "argocd_refresh: {refreshed}"
     );
     fixture.assert_beta_never_reached();
+}
+
+#[test]
+fn every_desktop_command_of_argocd_is_registered_or_left_out() {
+    assert_complete(
+        "argocd",
+        include_str!("../../../../skopos-app/src/commands/argocd.rs"),
+        argocd::register,
+        argocd::LEFT_OUT,
+        argocd::WEB_ONLY,
+    );
 }

@@ -4,6 +4,7 @@
 
 use serde_json::{json, Value};
 use skopos_fakekube::{FakeKube, FakeResource};
+use skopos_server::commands::{self, CommandTable};
 use skopos_server::sessions::SessionRecord;
 
 use crate::clusters::{entry_files, fake, next_channel_event};
@@ -620,4 +621,74 @@ async fn object_and_node_pod_watches_reach_their_tab_and_end_when_the_socket_clo
             "{command} changes nothing and writes no line"
         );
     }
+}
+
+/// The name of each `#[tauri::command]` of a desktop command file, split as the server's
+/// mirror test splits it.
+pub(crate) fn desktop_command_names(source: &str) -> Vec<String> {
+    source
+        .split("#[tauri::command]")
+        .skip(1)
+        .filter_map(|chunk| {
+            let after = &chunk[chunk.find("fn ")? + 3..];
+            Some(after[..after.find('(')?].trim().to_string())
+        })
+        .collect()
+}
+
+/// Each desktop command of `file` is registered by the web's file or in its `LEFT_OUT`, and
+/// the web's file registers nothing else but its `WEB_ONLY`.
+pub(crate) fn assert_complete(
+    file: &str,
+    desktop: &str,
+    register: fn(&mut CommandTable),
+    left_out: &[&str],
+    web_only: &[&str],
+) {
+    let mut table = CommandTable::new();
+    register(&mut table);
+    let registered = table.names();
+    let desktop = desktop_command_names(desktop);
+    assert!(!desktop.is_empty(), "the desktop's {file}.rs has commands");
+    for name in &desktop {
+        assert!(
+            registered.contains(name) || left_out.contains(&name.as_str()),
+            "{name} of the desktop's {file}.rs is neither registered nor left out"
+        );
+    }
+    let mut expected: Vec<String> = desktop
+        .iter()
+        .filter(|name| !left_out.contains(&name.as_str()))
+        .cloned()
+        .chain(web_only.iter().map(|name| name.to_string()))
+        .collect();
+    expected.sort();
+    assert_eq!(
+        registered, expected,
+        "{file}.rs registers the desktop's commands but those left out, and its WEB_ONLY"
+    );
+}
+
+#[test]
+fn every_desktop_command_of_resources_is_registered_or_left_out() {
+    assert_complete(
+        "resources",
+        include_str!("../../../../skopos-app/src/commands/resources.rs"),
+        commands::resources::register,
+        commands::resources::LEFT_OUT,
+        commands::resources::WEB_ONLY,
+    );
+}
+
+#[test]
+#[should_panic(expected = "neither registered nor left out")]
+fn a_forgotten_desktop_command_fails_the_check() {
+    let desktop = "#[tauri::command]\npub async fn resources_forgotten(id: String) -> Result<(), ()> {\n    Ok(())\n}\n";
+    assert_complete(
+        "resources",
+        desktop,
+        commands::resources::register,
+        commands::resources::LEFT_OUT,
+        commands::resources::WEB_ONLY,
+    );
 }

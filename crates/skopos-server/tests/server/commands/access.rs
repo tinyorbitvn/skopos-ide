@@ -5,7 +5,9 @@ use base64::Engine;
 use serde_json::{json, Value};
 use skopos_fakekube::FakeResource;
 
+use super::resources::assert_complete;
 use super::resources::{error_of, Fixture};
+use skopos_server::commands::access;
 
 const RBAC: &str = "rbac.authorization.k8s.io";
 const SIGNER: &str = "kubernetes.io/kube-apiserver-client";
@@ -257,4 +259,15 @@ async fn a_cluster_outside_the_list_is_never_reached() {
         "csr_review: {review}"
     );
     fixture.assert_beta_never_reached();
+}
+
+#[test]
+fn every_desktop_command_of_access_is_registered_or_left_out() {
+    assert_complete(
+        "access",
+        include_str!("../../../../skopos-app/src/commands/access.rs"),
+        access::register,
+        access::LEFT_OUT,
+        access::WEB_ONLY,
+    );
 }

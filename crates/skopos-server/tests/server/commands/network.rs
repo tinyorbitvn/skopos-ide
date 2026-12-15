@@ -3,9 +3,11 @@
 use serde_json::{json, Value};
 use skopos_fakekube::FakeResource;
 
+use super::resources::assert_complete;
 use super::resources::{error_of, Fixture, TAB};
 use crate::clusters::next_channel_event;
 use crate::support::wait_until;
+use skopos_server::commands::network;
 
 /// The kinds the reachability watches, beyond the fake's own.
 fn reach_kinds() -> Vec<FakeResource> {
@@ -97,4 +99,15 @@ async fn a_cluster_outside_the_list_is_never_reached() {
         "the refused stream holds no room"
     );
     fixture.assert_beta_never_reached();
+}
+
+#[test]
+fn every_desktop_command_of_network_is_registered_or_left_out() {
+    assert_complete(
+        "network",
+        include_str!("../../../../skopos-app/src/commands/network.rs"),
+        network::register,
+        network::LEFT_OUT,
+        network::WEB_ONLY,
+    );
 }

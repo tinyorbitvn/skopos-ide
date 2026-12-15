@@ -10,9 +10,11 @@ use base64::Engine;
 use serde_json::{json, Value};
 use skopos_fakekube::FakeResource;
 
+use super::resources::assert_complete;
 use super::resources::{configmaps, error_of, secrets, Fixture, MARKER, TAB};
 use crate::clusters::next_channel_event;
 use crate::support::wait_until;
+use skopos_server::commands::actions;
 
 fn action_kinds() -> Vec<FakeResource> {
     vec![
@@ -702,5 +704,16 @@ async fn with_its_switch_off_the_kubeconfig_is_refused_with_cores_message() {
                 "result": "Forbidden",
             }),
         )]
+    );
+}
+
+#[test]
+fn every_desktop_command_of_actions_is_registered_or_left_out() {
+    assert_complete(
+        "actions",
+        include_str!("../../../../skopos-app/src/commands/actions.rs"),
+        actions::register,
+        actions::LEFT_OUT,
+        actions::WEB_ONLY,
     );
 }
