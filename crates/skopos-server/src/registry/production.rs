@@ -1,6 +1,7 @@
-//! The registry's store in production. Package F1 replaces this body with the Secret store of
-//! the pod's namespace (and adds its files under `registry/production/`). Until then a pod has
-//! an empty registry, and a run outside a pod may read a folder.
+//! The registry's store in production: in a pod, the labelled Secrets of the pod's namespace
+//! (spec 5.10); elsewhere the folder of `SKOPOS_SERVER_DEV_REGISTRY`, read once, or nothing.
+
+pub mod pod_client;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
