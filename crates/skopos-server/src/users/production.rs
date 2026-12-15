@@ -4,6 +4,7 @@
 //! (`Users::save_changed_settings`), whatever the store.
 
 pub mod configmap;
+pub mod store;
 
 use std::sync::Arc;
 

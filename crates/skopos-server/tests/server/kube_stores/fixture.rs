@@ -4,15 +4,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, TimeDelta, Utc};
-use k8s_openapi::api::core::v1::Secret;
+use k8s_openapi::api::core::v1::{ConfigMap, Secret};
 use kube::api::Api;
 use skopos_fakekube::{FakeKube, FakeKubeConfig};
 use skopos_server::credentials::in_cluster::InClusterEnv;
-use skopos_server::readiness::{Readiness, GATE_SESSIONS};
+use skopos_server::readiness::{Readiness, GATE_SESSIONS, GATE_SETTINGS};
 use skopos_server::secret::SecretString;
 use skopos_server::sessions::production::pod_client::{build_pod_client, StoreTimings};
 use skopos_server::sessions::production::secrets::SecretSessionStore;
 use skopos_server::sessions::{SessionId, SessionRecord};
+use skopos_server::users::production::store::ConfigMapSettingsStore;
+use skopos_server::users::settings::SettingsFiles;
+use skopos_server::users::PersonHash;
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
@@ -139,5 +142,43 @@ impl Fixture {
         let watch = tokio::spawn(store.watch(readiness.gate(GATE_SESSIONS)));
         eventually(|| readiness.pending().is_empty()).await;
         (store, watch)
+    }
+}
+
+pub const CONFIG_MAPS_PATH: &str = "/api/v1/namespaces/skopos/configmaps";
+
+pub fn config_map_path(name: &str) -> String {
+    format!("{CONFIG_MAPS_PATH}/{name}")
+}
+
+/// The person of the settings tests.
+pub fn person() -> PersonHash {
+    PersonHash::of(ISSUER, "alice")
+}
+
+/// Settings files from names and texts.
+pub fn files(items: &[(&str, &str)]) -> SettingsFiles {
+    SettingsFiles(
+        items
+            .iter()
+            .map(|(name, text)| (name.to_string(), text.as_bytes().to_vec()))
+            .collect(),
+    )
+}
+
+impl Fixture {
+    /// A ConfigMap store with a gate of its own.
+    pub fn settings(&self) -> ConfigMapSettingsStore {
+        ConfigMapSettingsStore::new(
+            self.client(),
+            NAMESPACE,
+            test_timings(),
+            Readiness::new().gate(GATE_SETTINGS),
+        )
+    }
+
+    /// The ConfigMaps as a test reads and writes them, past the store.
+    pub fn config_maps(&self) -> Api<ConfigMap> {
+        Api::namespaced(self.client(), NAMESPACE)
     }
 }
