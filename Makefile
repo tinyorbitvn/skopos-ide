@@ -47,6 +47,7 @@ test-kind:
 	scripts/web-kind-up.sh
 	cargo test -p skopos-core --test 'kind_*' -- --ignored --test-threads=1
 	TS_RS_EXPORT_DIR=$(CURDIR)/tmp/ts-rs-nodesktop cargo test -p skopos-core --no-default-features --test kind_impersonation -- --ignored --test-threads=1
+	cargo test -p skopos-server --test kind_web -- --ignored --test-threads=1
 test-argocd:
 	scripts/kind-up.sh
 	scripts/argocd-up.sh

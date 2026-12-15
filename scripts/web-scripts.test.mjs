@@ -179,3 +179,20 @@ test("the target chart lets the server impersonate any user and exactly web-kind
 test("make test-kind installs the target chart right after it makes the kind cluster", () => {
   assert.deepEqual(makeRecipe("test-kind").slice(0, 2), ["scripts/kind-up.sh", "scripts/web-kind-up.sh"]);
 });
+
+test("the kind tests' groups are web-kind-up's, and the outsider is left out", () => {
+  const cluster = read("crates/skopos-server/tests/kind_web/cluster.rs");
+  const constant = (name) => {
+    const match = cluster.match(new RegExp(`^pub const ${name}: &str = "([^"]+)";$`, "m"));
+    assert.ok(match, `cluster.rs has ${name}`);
+    return match[1];
+  };
+  const prefix = constant("PREFIX");
+  assert.ok(kindGroups().includes(prefix + constant("VIEWERS")));
+  assert.ok(kindGroups().includes(prefix + constant("NOBODY")));
+  assert.ok(!kindGroups().includes(prefix + constant("OUTSIDER")));
+});
+
+test("make test-kind runs the kind_web tests last, one at a time", () => {
+  assert.equal(makeRecipe("test-kind").at(-1), "cargo test -p skopos-server --test kind_web -- --ignored --test-threads=1");
+});
