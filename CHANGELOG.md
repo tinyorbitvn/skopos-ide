@@ -6,6 +6,8 @@ release notes (see `docs/releasing.md`).
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-15
+
 - **Open a resource from the map in a new tab:** double-click a resource in the resource map and a new tab opens on
   that object, with its list and its details. It works on the cluster's map, an object's map and the map in the
   details drawer, in every layout. Enter does the same for the selected resource, and so does Open in new tab in its
