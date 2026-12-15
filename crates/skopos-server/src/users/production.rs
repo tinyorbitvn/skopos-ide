@@ -3,6 +3,8 @@
 //! memory and end with the process. The timed save and the size limit are `Users`' own
 //! (`Users::save_changed_settings`), whatever the store.
 
+pub mod configmap;
+
 use std::sync::Arc;
 
 use super::settings::{MemorySettingsStore, SettingsStore};
