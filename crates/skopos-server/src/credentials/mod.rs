@@ -48,6 +48,11 @@ pub trait CredentialSource: Send + Sync + 'static {
     /// passes on what is not a connection input: package F1 hands a renewed token to the
     /// entry's live token provider here, so a renewal changes no `Arc` and drops no stream.
     fn seen(&self, _entry: &RegistryEntry) {}
+
+    /// A connection to this entry's cluster failed as unreachable: drop what was looked up for
+    /// it (an address, a CA), so the next `connection` looks it up again. Package F1's source
+    /// forwards it to `EndpointLookup::forget`.
+    fn forget(&self, _entry: &RegistryEntry) {}
 }
 
 /// `serviceAccountToken` and `inCluster`.

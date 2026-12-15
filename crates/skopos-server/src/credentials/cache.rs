@@ -82,6 +82,10 @@ enum State {
 struct Slot {
     inputs: ConnectionInputs,
     state: State,
+    /// When `recheck` last looked this entry up again.
+    rechecked_at: Option<DateTime<Utc>>,
+    /// The ask id of the recheck that runs, if one does.
+    rechecking: Option<u64>,
 }
 
 /// How an ask's outcome is stored.
@@ -90,6 +94,8 @@ enum Rule {
     First,
     /// The retry path's ask: stored while its slot is `Retrying` with this id.
     Retry,
+    /// A recheck of the cached connection `held` (`ProviderCache::recheck`).
+    Recheck { held: Arc<ClusterConnection> },
 }
 
 /// What an ask's task needs to store its outcome.
@@ -126,6 +132,10 @@ impl Inner {
     /// `recovered` when the running cores lack the connection, and logs a failure that
     /// differs from the one before.
     fn settle(&self, end: &AskEnd, outcome: &Outcome) {
+        if let Rule::Recheck { held } = &end.rule {
+            self.settle_recheck(end, held, outcome);
+            return;
+        }
         let refusal = {
             let mut slots = lock(&self.slots);
             let Some(slot) = slots.get_mut(&end.name) else {
@@ -160,6 +170,41 @@ impl Inner {
         };
         if let Some(refusal) = refusal {
             tracing::warn!("{refusal}");
+        }
+    }
+
+    /// The end of a recheck: the same `server` and `ca_pem` keep the cached `Arc`, so no
+    /// person's connection changes; another one replaces it, if the slot still holds the very
+    /// connection the recheck started from, and sets `recovered`; a failure keeps it and logs
+    /// one line (the entry and the error, never a token).
+    fn settle_recheck(&self, end: &AskEnd, held: &Arc<ClusterConnection>, outcome: &Outcome) {
+        {
+            let mut slots = lock(&self.slots);
+            if let Some(slot) = slots.get_mut(&end.name) {
+                if slot.rechecking == Some(end.id) {
+                    slot.rechecking = None;
+                }
+                if let Ok(made) = outcome {
+                    let moved = made.server != held.server || made.ca_pem != held.ca_pem;
+                    let still_held = matches!(
+                        &slot.state,
+                        State::Known { outcome: Ok(connection), .. } if Arc::ptr_eq(connection, held)
+                    );
+                    if moved && still_held {
+                        slot.state = State::Known {
+                            outcome: Ok(Arc::clone(made)),
+                            asked_at: end.asked_at,
+                        };
+                        self.recovered.store(true, Ordering::SeqCst);
+                    }
+                }
+            }
+        }
+        if let Err(error) = outcome {
+            tracing::warn!(
+                "the connection of registry entry {:?} was looked up again and failed: {error}",
+                end.name
+            );
         }
     }
 }
@@ -338,6 +383,8 @@ impl ProviderCache {
                             Slot {
                                 inputs,
                                 state: State::First(asking),
+                                rechecked_at: None,
+                                rechecking: None,
                             },
                         );
                     }
@@ -441,6 +488,47 @@ impl ProviderCache {
             } => Some(Arc::clone(connection)),
             _ => None,
         }
+    }
+
+    /// A person's core found the cluster of `entry` unreachable: its address or CA may have
+    /// moved. Does nothing unless the entry has a connection for its current inputs that was
+    /// not rechecked in the last [`RETRY_AFTER_SECONDS`] and no recheck of it runs. Otherwise
+    /// drops what the source looked up for it (`CredentialSource::forget`) and asks again on a
+    /// task of its own, which stores by the recheck's rule (`Inner::settle_recheck`) whether
+    /// or not this call still waits; waits for it.
+    pub async fn recheck(&self, entry: &RegistryEntry) {
+        let inputs = ConnectionInputs::of(entry);
+        let now = self.inner.clock.now();
+        let (done, start) = {
+            let mut slots = lock(&self.inner.slots);
+            let Some(slot) = slots.get_mut(&entry.name) else {
+                return;
+            };
+            if slot.inputs != inputs || slot.rechecking.is_some() {
+                return;
+            }
+            let State::Known {
+                outcome: Ok(connection),
+                ..
+            } = &slot.state
+            else {
+                return;
+            };
+            let recent = slot.rechecked_at.is_some_and(|at| {
+                now.signed_duration_since(at) < TimeDelta::seconds(RETRY_AFTER_SECONDS)
+            });
+            if recent {
+                return;
+            }
+            let held = Arc::clone(connection);
+            let (asking, start) = self.prepare(entry, Rule::Recheck { held });
+            slot.rechecked_at = Some(now);
+            slot.rechecking = Some(asking.id);
+            (asking.done, start)
+        };
+        self.inner.source.forget(entry);
+        start.spawn();
+        outcome_of(done).await;
     }
 
     /// A new ask for `entry`, made under the lock: the slot's side (`Asking`) and the task's
@@ -633,6 +721,63 @@ mod tests {
 
         fn seen(&self, entry: &RegistryEntry) {
             lock(&self.seen).push(entry.name.clone());
+        }
+    }
+
+    /// Gives the address `server` holds when its ask passes its gate (`gate_key`, open until
+    /// the test closes it), as a cloud entry's look-up gives its cluster's address. Counts the
+    /// asks and the `forget` calls; `fail` makes the asks fail.
+    struct Moving {
+        server: Mutex<String>,
+        fail: AtomicBool,
+        asks: AtomicUsize,
+        forgets: AtomicUsize,
+        gates: Gates,
+    }
+
+    impl Moving {
+        fn new() -> Arc<Moving> {
+            Arc::new(Moving {
+                server: Mutex::new("https://10.0.0.1:6443".to_string()),
+                fail: AtomicBool::new(false),
+                asks: AtomicUsize::new(0),
+                forgets: AtomicUsize::new(0),
+                gates: Gates::new(true),
+            })
+        }
+
+        /// The asks, then the `forget` calls.
+        fn counts(&self) -> (usize, usize) {
+            (
+                self.asks.load(Ordering::SeqCst),
+                self.forgets.load(Ordering::SeqCst),
+            )
+        }
+    }
+
+    impl CredentialSource for Moving {
+        fn connection<'a>(
+            &'a self,
+            entry: &'a RegistryEntry,
+        ) -> BoxFuture<'a, Result<ClusterConnection, CredentialError>> {
+            Box::pin(async move {
+                self.asks.fetch_add(1, Ordering::SeqCst);
+                self.gates.pass(entry).await;
+                if self.fail.load(Ordering::SeqCst) {
+                    return Err(CredentialError::Unavailable(
+                        "the cloud did not answer".to_string(),
+                    ));
+                }
+                Ok(ClusterConnection {
+                    server: lock(&self.server).clone(),
+                    ca_pem: entry.ca_pem.clone(),
+                    token: Arc::new(StaticToken::new("token")),
+                })
+            })
+        }
+
+        fn forget(&self, _entry: &RegistryEntry) {
+            self.forgets.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -1054,5 +1199,151 @@ mod tests {
         assert_eq!(source.started("prod"), 2);
         assert!(cache.take_recovered());
         assert_eq!(cache.connections(&entries).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_entry_is_looked_up_again_once_per_interval() {
+        let source = Moving::new();
+        let clock = clock();
+        let cache = ProviderCache::new(source.clone(), clock.clone());
+        let prod = entry("prod", "Production", "t1");
+        let before = cache.connections(std::slice::from_ref(&prod)).await;
+        cache.recheck(&prod).await;
+        assert_eq!(source.counts(), (2, 1), "one forget, one ask");
+        let kept = cache.cached("prod").await.expect("a connection");
+        assert!(
+            Arc::ptr_eq(&kept, &before["prod"]),
+            "the same address and CA keep the same Arc"
+        );
+        assert!(!cache.has_recovered());
+
+        clock.advance(TimeDelta::seconds(RETRY_AFTER_SECONDS - 1));
+        cache.recheck(&prod).await;
+        assert_eq!(
+            source.counts(),
+            (2, 1),
+            "a second failure within 30 s asks nothing"
+        );
+
+        clock.advance(TimeDelta::seconds(1));
+        cache.recheck(&prod).await;
+        assert_eq!(source.counts(), (3, 2));
+    }
+
+    #[tokio::test]
+    async fn a_moved_address_replaces_the_connection_and_marks_it_recovered() {
+        let source = Moving::new();
+        let cache = ProviderCache::new(source.clone(), clock());
+        let prod = entry("prod", "Production", "t1");
+        let before = cache.connections(std::slice::from_ref(&prod)).await;
+        *lock(&source.server) = "https://10.0.0.2:6443".to_string();
+        cache.recheck(&prod).await;
+        let moved = cache.cached("prod").await.expect("a connection");
+        assert_eq!(moved.server, "https://10.0.0.2:6443");
+        assert!(!Arc::ptr_eq(&moved, &before["prod"]));
+        assert!(
+            cache.take_recovered(),
+            "every running core gets its list again"
+        );
+        let listed = cache.connections(&[prod]).await;
+        assert!(Arc::ptr_eq(&listed["prod"], &moved));
+        assert_eq!(source.counts(), (2, 1), "the list path asks nothing more");
+    }
+
+    #[tokio::test]
+    async fn a_failed_look_up_keeps_the_connection() {
+        let source = Moving::new();
+        let cache = ProviderCache::new(source.clone(), clock());
+        let prod = entry("prod", "Production", "t1");
+        let before = cache.connections(std::slice::from_ref(&prod)).await;
+        source.fail.store(true, Ordering::SeqCst);
+        cache.recheck(&prod).await;
+        assert_eq!(source.counts(), (2, 1));
+        let kept = cache.cached("prod").await.expect("the old connection");
+        assert!(Arc::ptr_eq(&kept, &before["prod"]));
+        assert!(!cache.has_recovered());
+    }
+
+    #[tokio::test]
+    async fn only_a_connection_for_the_current_inputs_is_looked_up_again() {
+        let failing = Moving::new();
+        failing.fail.store(true, Ordering::SeqCst);
+        let cache = ProviderCache::new(failing.clone(), clock());
+        let prod = entry("prod", "Production", "t1");
+        assert!(cache
+            .connections(std::slice::from_ref(&prod))
+            .await
+            .is_empty());
+        cache.recheck(&prod).await;
+        assert_eq!(
+            failing.counts(),
+            (1, 0),
+            "a failed entry waits for the retry path"
+        );
+
+        let source = Moving::new();
+        let cache = ProviderCache::new(source.clone(), clock());
+        cache.connections(&[prod]).await;
+        cache.recheck(&entry("prod", "Production", "t2")).await;
+        assert_eq!(source.counts(), (1, 0), "a connection for other inputs");
+        cache.recheck(&entry("gone", "Gone", "t1")).await;
+        assert_eq!(source.counts(), (1, 0), "an entry the cache does not know");
+    }
+
+    #[tokio::test]
+    async fn a_recheck_replaces_nothing_when_the_inputs_changed_while_it_asked() {
+        let source = Moving::new();
+        let cache = Arc::new(ProviderCache::new(source.clone(), clock()));
+        let old = entry("prod", "Production", "t1");
+        cache.connections(std::slice::from_ref(&old)).await;
+        *lock(&source.server) = "https://10.0.0.2:6443".to_string();
+        source.gates.set("prod:t1", false);
+        let rechecking = {
+            let cache = Arc::clone(&cache);
+            let old = old.clone();
+            tokio::spawn(async move { cache.recheck(&old).await })
+        };
+        wait_until(|| source.counts() == (2, 1)).await;
+        let listed = cache
+            .connections(&[entry("prod", "Production", "t2")])
+            .await;
+        let new = Arc::clone(&listed["prod"]);
+
+        source.gates.set("prod:t1", true);
+        rechecking.await.expect("the recheck");
+        let kept = cached_now(&cache, "prod").expect("the new inputs' connection");
+        assert!(Arc::ptr_eq(&kept, &new), "the recheck replaced nothing");
+        assert!(!cache.has_recovered());
+    }
+
+    #[tokio::test]
+    async fn a_recheck_whose_caller_went_away_still_replaces_a_moved_address() {
+        let source = Moving::new();
+        let cache = Arc::new(ProviderCache::new(source.clone(), clock()));
+        let prod = entry("prod", "Production", "t1");
+        let before = cache.connections(std::slice::from_ref(&prod)).await;
+        *lock(&source.server) = "https://10.0.0.2:6443".to_string();
+        source.gates.set("prod:t1", false);
+        let rechecking = {
+            let cache = Arc::clone(&cache);
+            let prod = prod.clone();
+            tokio::spawn(async move { cache.recheck(&prod).await })
+        };
+        wait_until(|| source.counts() == (2, 1)).await;
+        rechecking.abort();
+        assert!(rechecking.await.is_err(), "the recheck's caller went away");
+
+        source.gates.set("prod:t1", true);
+        wait_until(|| {
+            cached_now(&cache, "prod")
+                .is_some_and(|connection| connection.server == "https://10.0.0.2:6443")
+        })
+        .await;
+        let moved = cached_now(&cache, "prod").expect("a connection");
+        assert!(!Arc::ptr_eq(&moved, &before["prod"]));
+        assert!(
+            cache.take_recovered(),
+            "the next tick gives every running core its list again"
+        );
     }
 }

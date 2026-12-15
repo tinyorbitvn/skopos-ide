@@ -3,8 +3,11 @@
 //! connected tab of the person; a window layout only to its own tab. `tools://progress` stays
 //! on the desktop. A receiver that lags resyncs with the events the desktop sends then.
 
+use std::sync::Arc;
+
 use serde_json::Value;
 use skopos_core::app_core::{AppCore, CoreEvent};
+use skopos_core::cluster::{ConnectionState, FailureKind};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -170,18 +173,43 @@ pub fn resync_events(core: &AppCore) -> Vec<CoreEvent> {
     shared.into_iter().chain(layouts).collect()
 }
 
+/// Called with a cluster id each time a person's core reports that cluster as failed with
+/// `FailureKind::Unreachable`. `Users` looks the cluster's registry entry up again.
+pub type UnreachableHook = Arc<dyn Fn(String) + Send + Sync>;
+
+/// The cluster `event` reports as unreachable, if it does. No other failure kind names one:
+/// a refused token or a missing permission is not cured by a new address.
+pub fn unreachable_cluster(event: &CoreEvent) -> Option<&str> {
+    match event {
+        CoreEvent::ClusterState {
+            id,
+            state:
+                ConnectionState::Failed {
+                    kind: FailureKind::Unreachable,
+                    ..
+                },
+        } => Some(id.as_str()),
+        _ => None,
+    }
+}
+
 /// Sends `core`'s events to the connected tabs of the sessions `sessions` holds, until the
-/// core's broadcast closes or the task is aborted.
+/// core's broadcast closes or the task is aborted. Calls `unreachable` for each cluster the
+/// core reports as unreachable, before the event goes out.
 pub fn spawn_forwarder(
     core: AppCore,
     sessions: watch::Receiver<Vec<SessionHash>>,
     tabs: TabRegistry,
+    unreachable: UnreachableHook,
 ) -> JoinHandle<()> {
     let mut events = core.subscribe();
     tokio::spawn(async move {
         loop {
             match events.recv().await {
                 Ok(event) => {
+                    if let Some(cluster) = unreachable_cluster(&event) {
+                        unreachable(cluster.to_string());
+                    }
                     let current = sessions.borrow().clone();
                     deliver(&event, &current, &tabs);
                 }
@@ -366,7 +394,12 @@ mod tests {
             .connect(window_label(&alice, "tab-1"), alice.clone())
             .await;
         let (_sessions, receiver) = watch::channel(vec![alice.clone()]);
-        let forwarder = spawn_forwarder(core.clone(), receiver, tabs.clone());
+        let forwarder = spawn_forwarder(
+            core.clone(),
+            receiver,
+            tabs.clone(),
+            Arc::new(|_cluster: String| {}),
+        );
         list.replace(vec![SourceCluster {
             id: "alpha".to_string(),
             name: "Alpha".to_string(),
@@ -392,5 +425,37 @@ mod tests {
         assert_eq!(got, Ok(true), "catalog://changed within 5 s");
         forwarder.abort();
         core.shutdown().await;
+    }
+
+    #[test]
+    fn only_an_unreachable_failure_names_its_cluster() {
+        let failed = |kind: FailureKind| CoreEvent::ClusterState {
+            id: "alpha".to_string(),
+            state: ConnectionState::Failed {
+                kind,
+                message: "no route to host".to_string(),
+            },
+        };
+        assert_eq!(
+            unreachable_cluster(&failed(FailureKind::Unreachable)),
+            Some("alpha")
+        );
+        for kind in [
+            FailureKind::Unauthorized,
+            FailureKind::Forbidden,
+            FailureKind::ConfigInvalid,
+            FailureKind::SignInRequired,
+            FailureKind::Other,
+            FailureKind::ExecNotAllowed,
+            FailureKind::Tunnel,
+        ] {
+            assert_eq!(unreachable_cluster(&failed(kind)), None, "{kind:?}");
+        }
+        let disconnected = CoreEvent::ClusterState {
+            id: "alpha".to_string(),
+            state: ConnectionState::Disconnected,
+        };
+        assert_eq!(unreachable_cluster(&disconnected), None);
+        assert_eq!(unreachable_cluster(&CoreEvent::CatalogChanged), None);
     }
 }

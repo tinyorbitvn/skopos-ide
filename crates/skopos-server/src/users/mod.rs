@@ -124,6 +124,19 @@ pub fn stop_owned(core: &AppCore, label: &str) {
     core.subscriptions_stop_owned(label);
 }
 
+/// What a person's event forwarder calls for a cluster the core reports as unreachable: a
+/// recheck in a task of its own, so the forwarder never waits for a source.
+fn unreachable_hook(users: Weak<Users>) -> events::UnreachableHook {
+    Arc::new(move |cluster: String| {
+        let Some(users) = users.upgrade() else {
+            return;
+        };
+        tokio::spawn(async move {
+            users.recheck_cluster(&cluster).await;
+        });
+    })
+}
+
 impl Users {
     pub fn new(parts: UsersParts) -> Users {
         Users {
@@ -176,7 +189,7 @@ impl Users {
 
     /// The caller's person with their running core, which starts now if it does not run.
     pub async fn ensure_core(
-        &self,
+        self: &Arc<Self>,
         record: &SessionRecord,
         label: &str,
     ) -> Result<PersonHandle, CommandFailure> {
@@ -312,6 +325,20 @@ impl Users {
         }
     }
 
+    /// A person's core reported the cluster `id` (its registry entry's name) as unreachable:
+    /// the entry is looked up again (`ProviderCache::recheck`), and every running core gets
+    /// its person's list again when its connection changed.
+    pub async fn recheck_cluster(&self, id: &str) {
+        let entries = self.registry.entries();
+        let Some(entry) = entries.iter().find(|entry| entry.name == id) else {
+            return;
+        };
+        self.providers.recheck(entry).await;
+        if self.providers.take_recovered() {
+            self.refresh_all().await;
+        }
+    }
+
     /// Asks again for the connections that failed and are due; it is the only path that does.
     /// When a connection the running cores lack has been stored since the last call (a failed
     /// one works again, or an ask whose callers went away ended), every running core gets its
@@ -393,7 +420,7 @@ impl Users {
         }
     }
 
-    async fn start_core(&self, person: &Arc<Person>) -> Result<AppCore, CommandFailure> {
+    async fn start_core(self: &Arc<Self>, person: &Arc<Person>) -> Result<AppCore, CommandFailure> {
         let list =
             SourceList::new(self.clusters_of(person).await).map_err(CommandFailure::Error)?;
         let paths = self.paths_of(person.hash());
@@ -421,8 +448,12 @@ impl Users {
         )
         .await
         .map_err(CommandFailure::Error)?;
-        let forwarder =
-            events::spawn_forwarder(core.clone(), person.subscribe_sessions(), self.tabs.clone());
+        let forwarder = events::spawn_forwarder(
+            core.clone(),
+            person.subscribe_sessions(),
+            self.tabs.clone(),
+            unreachable_hook(Arc::downgrade(self)),
+        );
         person.set_running(RunningCore {
             core: core.clone(),
             forwarder,
