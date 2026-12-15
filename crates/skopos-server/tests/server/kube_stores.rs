@@ -6,5 +6,6 @@ mod fixture;
 mod logs;
 mod mirror;
 mod secrets;
+mod through_server;
 mod watch;
 mod wiring;
