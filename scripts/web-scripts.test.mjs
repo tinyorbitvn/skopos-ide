@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -10,6 +11,35 @@ const SCRIPTS = path.join(ROOT, "scripts");
 const read = (relative) => fs.readFileSync(path.join(ROOT, relative), "utf8");
 // On Windows `bash` may be WSL's; these scripts run on Linux and macOS.
 const noBash = process.platform === "win32" && "runs bash on Linux and macOS only";
+
+const YAML = createRequire(path.join(ROOT, "ui", "package.json"))("yaml");
+
+// Helm gets its own folders and an empty kubeconfig, so nothing in the home folder is read
+// or written and no cluster can be reached (as in scripts/charts.test.mjs).
+fs.mkdirSync(path.join(ROOT, "tmp"), { recursive: true });
+const SCRATCH = fs.mkdtempSync(path.join(ROOT, "tmp", "web-scripts-"));
+process.on("exit", () => fs.rmSync(SCRATCH, { recursive: true, force: true }));
+const HELM = process.env.HELM || "helm";
+const EMPTY_KUBECONFIG = path.join(SCRATCH, "kubeconfig");
+fs.writeFileSync(EMPTY_KUBECONFIG, "apiVersion: v1\nkind: Config\n");
+const HELM_ENV = {
+  ...process.env,
+  HELM_CACHE_HOME: path.join(SCRATCH, "helm", "cache"),
+  HELM_CONFIG_HOME: path.join(SCRATCH, "helm", "config"),
+  HELM_DATA_HOME: path.join(SCRATCH, "helm", "data"),
+  KUBECONFIG: EMPTY_KUBECONFIG,
+};
+const noHelm =
+  spawnSync(HELM, ["version", "--short"], { encoding: "utf8", env: HELM_ENV }).status === 0
+    ? false
+    : `no working Helm: set HELM to the program or put helm on PATH (tried "${HELM}")`;
+
+/** The groups scripts/web-kind-up.sh installs the target chart with. */
+function kindGroups() {
+  const match = read("scripts/web-kind-up.sh").match(/^groups='([^']*)'$/m);
+  assert.ok(match, "web-kind-up.sh sets groups");
+  return match[1].split(",");
+}
 
 /** Every `scripts/web-*.sh`, by file name. */
 function webScripts() {
@@ -111,4 +141,41 @@ test("the smoke check runs the image as the chart does", () => {
 test("make web-image builds skopos-web:dev from the image's Dockerfile", () => {
   assert.deepEqual(makeRecipe("web-image"), ["docker buildx build --load --file deploy/image/Dockerfile --tag skopos-web:dev ."]);
   assert.match(read("Makefile"), /^\.PHONY: .*\bweb-image\b/m);
+});
+
+test("web-kind-up installs the target chart with groups that carry the server's default prefix", () => {
+  const prefix = read("crates/skopos-server/src/config.rs").match(/fn default_prefix\(\) -> String \{\s*"([^"]*)"\.to_string\(\)/)[1];
+  assert.equal(prefix, "oidc:");
+  assert.ok(kindGroups().length > 0);
+  for (const group of kindGroups()) {
+    assert.ok(group.startsWith(prefix), group);
+    assert.doesNotMatch(group.slice(prefix.length), /system:|[\s{}'"]/, group);
+  }
+  assert.ok(
+    commandLines(read("scripts/web-kind-up.sh")).includes(
+      'helm upgrade --install skopos-web-target deploy/charts/skopos-web-target --kubeconfig "$config" --namespace default --set "groups={$groups}" >/dev/null',
+    ),
+  );
+});
+
+test("the target chart lets the server impersonate any user and exactly web-kind-up's groups", { skip: noHelm }, () => {
+  const run = spawnSync(
+    HELM,
+    ["template", "skopos-web-target", "deploy/charts/skopos-web-target", "--namespace", "default", "--set", `groups={${kindGroups().join(",")}}`],
+    { cwd: ROOT, encoding: "utf8", env: HELM_ENV },
+  );
+  assert.equal(run.status, 0, run.stderr);
+  const objects = YAML.parseAllDocuments(run.stdout).map((doc) => doc.toJSON()).filter(Boolean);
+  const role = objects.find((object) => object.kind === "ClusterRole");
+  assert.ok(role, "a ClusterRole");
+  const groups = role.rules.find((rule) => rule.resources.includes("groups"));
+  assert.deepEqual(groups.resourceNames, kindGroups());
+  const users = role.rules.find((rule) => rule.resources.includes("users"));
+  assert.equal(users.resourceNames, undefined, "any user may be impersonated");
+  const account = objects.find((object) => object.kind === "ServiceAccount");
+  assert.deepEqual([account.metadata.namespace, account.metadata.name], ["skopos-web", "skopos-web"]);
+});
+
+test("make test-kind installs the target chart right after it makes the kind cluster", () => {
+  assert.deepEqual(makeRecipe("test-kind").slice(0, 2), ["scripts/kind-up.sh", "scripts/web-kind-up.sh"]);
 });

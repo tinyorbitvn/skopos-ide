@@ -44,6 +44,7 @@ e2e: e2e-build
 	SKOPOS_E2E_SPEC_SET=full $(XVFB) pnpm -C e2e exec wdio run wdio.conf.ts
 test-kind:
 	scripts/kind-up.sh
+	scripts/web-kind-up.sh
 	cargo test -p skopos-core --test 'kind_*' -- --ignored --test-threads=1
 	TS_RS_EXPORT_DIR=$(CURDIR)/tmp/ts-rs-nodesktop cargo test -p skopos-core --no-default-features --test kind_impersonation -- --ignored --test-threads=1
 test-argocd:
