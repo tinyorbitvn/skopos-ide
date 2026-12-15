@@ -4,6 +4,7 @@
 
 pub mod pod_client;
 pub mod record;
+pub mod tracker;
 
 use std::sync::Arc;
 
