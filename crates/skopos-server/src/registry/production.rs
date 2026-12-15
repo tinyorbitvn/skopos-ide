@@ -1,10 +1,13 @@
-//! The registry's store in production. Package F1 replaces this body with the Secret store of
-//! the pod's namespace (and adds its files under `registry/production/`). Until then a pod has
-//! an empty registry, and a run outside a pod may read a folder.
+//! The registry's store in production: in a pod, the labelled Secrets of the pod's namespace
+//! (spec 5.10); elsewhere the folder of `SKOPOS_SERVER_DEV_REGISTRY`, read once, or nothing.
+
+pub mod pod_client;
+pub mod secret_store;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use self::secret_store::{KubeClusterStore, Relist};
 use super::dev_folder::read_dev_folder;
 use super::memory::MemoryClusterStore;
 use super::ClusterStore;
@@ -13,7 +16,20 @@ use crate::readiness::GATE_REGISTRY;
 
 pub async fn cluster_store(env: &ProductionEnv) -> Result<Arc<dyn ClusterStore>, StartError> {
     let gate = env.readiness.gate(GATE_REGISTRY);
-    // Read once, before the server listens.
+    if let (Some(namespace), Some(in_cluster)) = (&env.namespace, &env.in_cluster) {
+        if env.dev_registry.is_some() {
+            tracing::warn!("{DEV_REGISTRY_ENV} is ignored in a pod");
+        }
+        let client = pod_client::pod_client(in_cluster, namespace)
+            .await
+            .map_err(|message| StartError::new(GATE_REGISTRY, message))?;
+        let store =
+            KubeClusterStore::start(client, namespace, gate, &env.background, Relist::PRODUCTION)
+                .await;
+        return Ok(store);
+    }
+    // Read once, before the server listens. A pod without the in-cluster variables keeps an
+    // empty registry.
     let entries = match (&env.namespace, &env.dev_registry) {
         (None, Some(folder)) => read_dev_folder(folder).map_err(|error| {
             StartError::new(
