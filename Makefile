@@ -18,10 +18,12 @@ check: ui-build
 	cargo test --workspace
 	cargo clippy -p skopos-core --no-default-features --all-targets -- -D warnings
 	TS_RS_EXPORT_DIR=$(CURDIR)/tmp/ts-rs-nodesktop cargo test -p skopos-core --no-default-features
+	scripts/web-desktop-gate.sh
 	git diff --exit-code -- ui/src/ipc/generated && test -z "$$(git ls-files --others --exclude-standard -- ui/src/ipc/generated)"
 	pnpm -C ui typecheck
 	pnpm -C ui lint
 	pnpm -C ui test
+	pnpm -C ui build:web
 	node --test scripts/*.test.mjs e2e/helpers/*.test.ts
 	scripts/check-provenance.sh
 build:
