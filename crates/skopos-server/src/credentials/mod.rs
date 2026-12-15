@@ -42,6 +42,12 @@ pub trait CredentialSource: Send + Sync + 'static {
         &'a self,
         entry: &'a RegistryEntry,
     ) -> BoxFuture<'a, Result<ClusterConnection, CredentialError>>;
+
+    /// Called for every entry on every `ProviderCache::connections` call, also when the cached
+    /// connection is kept, before the cache's lock is taken. It must not block or do I/O. It
+    /// passes on what is not a connection input: package F1 hands a renewed token to the
+    /// entry's live token provider here, so a renewal changes no `Arc` and drops no stream.
+    fn seen(&self, _entry: &RegistryEntry) {}
 }
 
 /// `serviceAccountToken` and `inCluster`.

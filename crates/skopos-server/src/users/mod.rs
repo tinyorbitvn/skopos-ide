@@ -312,8 +312,9 @@ impl Users {
         }
     }
 
-    /// Asks again for the connections that failed and are due. When one that failed has been
-    /// made since the last call, by this or by any person's list, every running core gets its
+    /// Asks again for the connections that failed and are due; it is the only path that does.
+    /// When a connection the running cores lack has been stored since the last call (a failed
+    /// one works again, or an ask whose callers went away ended), every running core gets its
     /// person's list again. Runs as its own task: a credential source may be slow.
     pub fn retry_failed_connections(self: &Arc<Self>) {
         let due = self.providers.retry_due();
@@ -324,7 +325,7 @@ impl Users {
         tokio::spawn(async move {
             if due {
                 let entries = users.registry.entries();
-                users.providers.connections(&entries).await;
+                users.providers.retry_failed(&entries).await;
             }
             if users.providers.take_recovered() {
                 users.refresh_all().await;
