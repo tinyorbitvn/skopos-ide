@@ -100,11 +100,14 @@ impl RunningServer {
         &self.state
     }
 
-    /// Stops the background tasks and the listener, waits up to 5 s for open requests, then
-    /// shuts every person's core down and saves their settings, for up to 20 s.
+    /// Stops the server in this order: closes the tabs; aborts the server's own tasks
+    /// (maintenance, the follow tasks with the timed save, discovery, the session forwarders)
+    /// and the late jobs; stops the listener and waits up to 5 s for open requests; stops
+    /// every person's core at the same time and saves their settings, for up to 20 s in all;
+    /// then aborts the production parts' tasks, which a store may need for those last saves.
     pub async fn shutdown(mut self) -> std::io::Result<()> {
         self.state.tabs.close_all(CLOSE_GOING_AWAY);
-        self.stop_background();
+        self.stop_own_tasks();
         if let Some(shutdown) = self.shutdown.take() {
             let _ = shutdown.send(());
         }
@@ -129,20 +132,24 @@ impl RunningServer {
         {
             tracing::warn!("the people's cores did not shut down within 20 s");
         }
+        self.state.background.abort_all();
         served
     }
 
-    fn stop_background(&mut self) {
+    /// The server's own tasks and the late jobs: nothing that changes a person runs while the
+    /// cores stop.
+    fn stop_own_tasks(&mut self) {
         for task in self.background.drain(..) {
             task.abort();
         }
-        self.state.background.abort_all();
+        self.state.background.stop_late();
     }
 }
 
 impl Drop for RunningServer {
     fn drop(&mut self) {
-        self.stop_background();
+        self.stop_own_tasks();
+        self.state.background.abort_all();
         if let Some(serve) = self.serve.take() {
             serve.abort();
         }

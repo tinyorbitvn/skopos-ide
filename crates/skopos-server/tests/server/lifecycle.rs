@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::TimeDelta;
@@ -9,9 +9,11 @@ use skopos_server::maintenance::run_maintenance_once;
 use skopos_server::production::{BackgroundTasks, LateParts};
 use skopos_server::sessions::{EndCause, SessionChanged};
 use skopos_server::transport::tabs::window_label;
-use skopos_server::users::settings::{SettingsError, SettingsFiles, SettingsStore};
+use skopos_server::users::settings::{
+    MemorySettingsStore, SettingsError, SettingsFiles, SettingsStore,
+};
 use skopos_server::users::{PersonHash, Users};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot, Barrier};
 
 use crate::clusters::{entry_files, fake, next_channel_event, pods_subscribe_body};
 use crate::support::{wait_until, Setup, TestServer};
@@ -438,4 +440,189 @@ async fn a_late_job_gets_the_servers_users_and_stops_with_the_server() {
         after_rx.await.is_err(),
         "a job registered after the stop never runs"
     );
+}
+
+/// One save asked of a store's own writer task.
+type SaveRequest = (PersonHash, SettingsFiles, oneshot::Sender<()>);
+
+/// Saves through a task of the production parts, as a store that writes on a task of its own
+/// does.
+struct RelayStore {
+    requests: mpsc::UnboundedSender<SaveRequest>,
+}
+
+impl SettingsStore for RelayStore {
+    fn restore<'a>(
+        &'a self,
+        _person: &'a PersonHash,
+    ) -> BoxFuture<'a, Result<SettingsFiles, SettingsError>> {
+        Box::pin(async { Ok(SettingsFiles::default()) })
+    }
+
+    fn save<'a>(
+        &'a self,
+        person: &'a PersonHash,
+        files: SettingsFiles,
+    ) -> BoxFuture<'a, Result<(), SettingsError>> {
+        Box::pin(async move {
+            let gone = || SettingsError::Unavailable("the writer task is gone".to_string());
+            let (done, answer) = oneshot::channel();
+            self.requests
+                .send((person.clone(), files, done))
+                .map_err(|_| gone())?;
+            answer.await.map_err(|_| gone())
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_store_whose_saves_run_on_a_background_task_still_saves_at_shutdown() {
+    let saved = Arc::new(MemorySettingsStore::new());
+    let (requests, mut incoming) = mpsc::unbounded_channel::<SaveRequest>();
+    let background = BackgroundTasks::new();
+    let writer = Arc::clone(&saved);
+    background.spawn(async move {
+        while let Some((person, files, done)) = incoming.recv().await {
+            writer.insert(&person, files);
+            let _ = done.send(());
+        }
+    });
+    let store = Arc::new(RelayStore { requests });
+    let mut setup = Setup::new();
+    setup.adjust = Some(Box::new(move |options| {
+        options.background = background;
+        options.settings_store = store;
+    }));
+    let server = TestServer::start(setup).await;
+    let (alice, _) = server.create_session("alice", &["team-a"]).await;
+    assert_eq!(
+        server.call(&alice, TAB, "catalog_list", "").await.status,
+        200
+    );
+    let hash = server.person_hash("alice");
+    let config = server.users_root.join(hash.as_str()).join("config");
+    std::fs::write(config.join("probe.json"), b"{\"probe\":4}").expect("written");
+    let TestServer {
+        server: running, ..
+    } = server;
+    running.shutdown().await.expect("the server stops");
+    let files = saved.get(&hash).expect("saved through the writer task");
+    assert_eq!(
+        files.0.get("probe.json").map(Vec::as_slice),
+        Some(&b"{\"probe\":4}"[..])
+    );
+}
+
+/// Each save waits until another save waits too: only saves that run at the same time end.
+struct BarrierStore {
+    barrier: Barrier,
+    saved: MemorySettingsStore,
+}
+
+impl SettingsStore for BarrierStore {
+    fn restore<'a>(
+        &'a self,
+        _person: &'a PersonHash,
+    ) -> BoxFuture<'a, Result<SettingsFiles, SettingsError>> {
+        Box::pin(async { Ok(SettingsFiles::default()) })
+    }
+
+    fn save<'a>(
+        &'a self,
+        person: &'a PersonHash,
+        files: SettingsFiles,
+    ) -> BoxFuture<'a, Result<(), SettingsError>> {
+        Box::pin(async move {
+            self.barrier.wait().await;
+            self.saved.insert(person, files);
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn the_people_are_stopped_at_the_same_time() {
+    let store = Arc::new(BarrierStore {
+        barrier: Barrier::new(2),
+        saved: MemorySettingsStore::new(),
+    });
+    let adjusted = Arc::clone(&store);
+    let mut setup = Setup::new();
+    setup.adjust = Some(Box::new(move |options| options.settings_store = adjusted));
+    let server = TestServer::start(setup).await;
+    for user in ["alice", "bob"] {
+        let (cookie, _) = server.create_session(user, &["team-a"]).await;
+        assert_eq!(
+            server.call(&cookie, TAB, "catalog_list", "").await.status,
+            200
+        );
+    }
+    let people = [server.person_hash("alice"), server.person_hash("bob")];
+    let TestServer {
+        server: running, ..
+    } = server;
+    running.shutdown().await.expect("the server stops");
+    for person in &people {
+        assert!(
+            store.saved.get(person).is_some(),
+            "both saves ran at the same time"
+        );
+    }
+}
+
+/// Saves every person but the one in `hangs`, whose saves never end.
+struct OneHangs {
+    hangs: Mutex<Option<PersonHash>>,
+    saved: MemorySettingsStore,
+}
+
+impl SettingsStore for OneHangs {
+    fn restore<'a>(
+        &'a self,
+        _person: &'a PersonHash,
+    ) -> BoxFuture<'a, Result<SettingsFiles, SettingsError>> {
+        Box::pin(async { Ok(SettingsFiles::default()) })
+    }
+
+    fn save<'a>(
+        &'a self,
+        person: &'a PersonHash,
+        files: SettingsFiles,
+    ) -> BoxFuture<'a, Result<(), SettingsError>> {
+        let hangs = self.hangs.lock().expect("the hanging person").as_ref() == Some(person);
+        if hangs {
+            return Box::pin(std::future::pending());
+        }
+        Box::pin(async move {
+            self.saved.insert(person, files);
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_save_that_never_ends_does_not_hold_up_another_persons_save() {
+    let store = Arc::new(OneHangs {
+        hangs: Mutex::new(None),
+        saved: MemorySettingsStore::new(),
+    });
+    let adjusted = Arc::clone(&store);
+    let mut setup = Setup::new();
+    setup.adjust = Some(Box::new(move |options| options.settings_store = adjusted));
+    let server = TestServer::start(setup).await;
+    for user in ["alice", "bob"] {
+        let (cookie, _) = server.create_session(user, &["team-a"]).await;
+        assert_eq!(
+            server.call(&cookie, TAB, "catalog_list", "").await.status,
+            200
+        );
+    }
+    *store.hangs.lock().expect("the hanging person") = Some(server.person_hash("alice"));
+    let bob = server.person_hash("bob");
+    let TestServer {
+        server: running, ..
+    } = server;
+    let stopping = tokio::spawn(running.shutdown());
+    wait_until(|| store.saved.get(&bob).is_some()).await;
+    stopping.abort();
 }

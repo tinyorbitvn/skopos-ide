@@ -405,15 +405,17 @@ impl Users {
         }
     }
 
-    /// At the server's stop: every core shuts down and every person's settings are saved.
+    /// At the server's stop: every core shuts down and every person's settings are saved, all
+    /// people at the same time, so a store that hangs for one holds up no one else.
     pub async fn shutdown_all(&self) {
         let people: Vec<Arc<Person>> = lock(&self.people).values().cloned().collect();
-        for person in people {
+        join_all(people.iter().map(|person| async move {
             let _lifecycle = person.lock_lifecycle().await;
-            if let Some(stopping) = self.stop_core(&person) {
+            if let Some(stopping) = self.stop_core(person) {
                 stopping.await;
             }
-        }
+        }))
+        .await;
     }
 
     /// One pass of the timed save (spec 5.8). For each person with a running core whose
