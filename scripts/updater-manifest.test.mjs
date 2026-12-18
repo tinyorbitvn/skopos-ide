@@ -20,9 +20,13 @@ const UPDATER_FILES = [
   `SkoposIDE_${VERSION}_amd64.AppImage`,
   `SkoposIDE_${VERSION}_amd64.deb`,
   `SkoposIDE-${VERSION}-1.x86_64.rpm`,
+  `SkoposIDE_${VERSION}_aarch64.AppImage`,
+  `SkoposIDE_${VERSION}_arm64.deb`,
+  `SkoposIDE-${VERSION}-1.aarch64.rpm`,
   `SkoposIDE_${VERSION}_x64-setup.exe`,
+  `SkoposIDE_${VERSION}_arm64-setup.exe`,
 ];
-// What a draft holds after the four builds.
+// What a draft holds after the six builds.
 const ASSETS = [
   ...UPDATER_FILES,
   ...UPDATER_FILES.map((name) => `${name}.sig`),
@@ -81,6 +85,22 @@ describe("buildManifest", () => {
         signature: `sig-of-SkoposIDE-${VERSION}-1.x86_64.rpm`,
         url: download(`SkoposIDE-${VERSION}-1.x86_64.rpm`),
       },
+      "linux-aarch64-appimage": {
+        signature: `sig-of-SkoposIDE_${VERSION}_aarch64.AppImage`,
+        url: download(`SkoposIDE_${VERSION}_aarch64.AppImage`),
+      },
+      "linux-aarch64": {
+        signature: `sig-of-SkoposIDE_${VERSION}_aarch64.AppImage`,
+        url: download(`SkoposIDE_${VERSION}_aarch64.AppImage`),
+      },
+      "linux-aarch64-deb": {
+        signature: `sig-of-SkoposIDE_${VERSION}_arm64.deb`,
+        url: download(`SkoposIDE_${VERSION}_arm64.deb`),
+      },
+      "linux-aarch64-rpm": {
+        signature: `sig-of-SkoposIDE-${VERSION}-1.aarch64.rpm`,
+        url: download(`SkoposIDE-${VERSION}-1.aarch64.rpm`),
+      },
       "windows-x86_64-nsis": {
         signature: `sig-of-SkoposIDE_${VERSION}_x64-setup.exe`,
         url: download(`SkoposIDE_${VERSION}_x64-setup.exe`),
@@ -88,6 +108,14 @@ describe("buildManifest", () => {
       "windows-x86_64": {
         signature: `sig-of-SkoposIDE_${VERSION}_x64-setup.exe`,
         url: download(`SkoposIDE_${VERSION}_x64-setup.exe`),
+      },
+      "windows-aarch64-nsis": {
+        signature: `sig-of-SkoposIDE_${VERSION}_arm64-setup.exe`,
+        url: download(`SkoposIDE_${VERSION}_arm64-setup.exe`),
+      },
+      "windows-aarch64": {
+        signature: `sig-of-SkoposIDE_${VERSION}_arm64-setup.exe`,
+        url: download(`SkoposIDE_${VERSION}_arm64-setup.exe`),
       },
     });
     assert.deepEqual(
@@ -128,7 +156,7 @@ describe("buildManifest", () => {
     );
   });
 
-  test("a pre-release has no rpm, since an RPM version cannot hold a hyphen", () => {
+  test("a pre-release has no rpms, since an RPM version cannot hold a hyphen", () => {
     const version = "0.10.0-rc.1";
     const files = UPDATER_FILES.filter((name) => !name.endsWith(".rpm")).map(
       (name) => name.replace(VERSION, version),
@@ -143,15 +171,29 @@ describe("buildManifest", () => {
       }),
     );
     assert.equal(manifest.platforms["linux-x86_64-rpm"], undefined);
-    assert.equal(Object.keys(manifest.platforms).length, PLATFORMS.length - 1);
+    assert.equal(manifest.platforms["linux-aarch64-rpm"], undefined);
+    assert.equal(Object.keys(manifest.platforms).length, PLATFORMS.length - 2);
   });
 
-  test("a stable release still needs its rpm", () => {
+  test("a stable release still needs both rpms", () => {
     const assets = ASSETS.filter((name) => !name.includes(".rpm"));
     assert.throws(
       () => buildManifest(input({ assets })),
-      /linux-x86_64-rpm: no file ending in \.x86_64\.rpm/,
+      (err) =>
+        err.message.includes(
+          "linux-x86_64-rpm: no file ending in .x86_64.rpm",
+        ) &&
+        err.message.includes(
+          "linux-aarch64-rpm: no file ending in .aarch64.rpm",
+        ),
     );
+  });
+
+  test("the arm64 files never stand in for the x64 ones, nor the other way round", () => {
+    for (const [key, suffix] of PLATFORMS) {
+      const matching = UPDATER_FILES.filter((name) => name.endsWith(suffix));
+      assert.equal(matching.length, 1, `${key}: ${matching.join(", ")}`);
+    }
   });
 
   test("the version must be x.y.z, with an optional pre-release", () => {

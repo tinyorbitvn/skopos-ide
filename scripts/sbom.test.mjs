@@ -70,7 +70,7 @@ function rustBom(target, components) {
   };
 }
 
-function fourTargets(overrides = {}) {
+function everyTarget(overrides = {}) {
   return TARGETS.map((target) => ({
     target,
     bom: overrides[target] ?? rustBom(target, [serde, cc]),
@@ -155,7 +155,7 @@ const LIST = [
 
 test("the Rust BOMs join into one component per crate, tagged with its targets", () => {
   const rust = joinRust(
-    fourTargets({
+    everyTarget({
       "x86_64-pc-windows-msvc": rustBom("x86_64-pc-windows-msvc", [serde, cc, windowsSys]),
     }),
   );
@@ -177,7 +177,7 @@ test("the Rust BOMs join into one component per crate, tagged with its targets",
 
 test("a crate one target only builds with and another ships is shipped", () => {
   const rust = joinRust(
-    fourTargets({
+    everyTarget({
       "x86_64-pc-windows-msvc": rustBom("x86_64-pc-windows-msvc", [
         serde,
         { ...cc, scope: "required" },
@@ -187,21 +187,21 @@ test("a crate one target only builds with and another ships is shipped", () => {
   const joined = rust.components.find((c) => c.name === "cc");
   assert.equal(joined.scope, "required");
   assert.deepEqual(targetsOf(joined), TARGETS);
-  const buildOnly = joinRust(fourTargets()).components.find((c) => c.name === "cc");
+  const buildOnly = joinRust(everyTarget()).components.find((c) => c.name === "cc");
   assert.equal(buildOnly.scope, "excluded");
 });
 
 test("the Rust BOMs must be one per release target and describe the same app", () => {
-  assert.throws(() => joinRust(fourTargets().slice(0, 3)), /one BOM for each of/);
-  const twice = fourTargets();
+  assert.throws(() => joinRust(everyTarget().slice(0, 3)), /one BOM for each of/);
+  const twice = everyTarget();
   twice[3] = { ...twice[3], target: TARGETS[0] };
   assert.throws(() => joinRust(twice), /one BOM for each of/);
   const other = rustBom(TARGETS[1], [serde]);
   other.metadata.component = { ...other.metadata.component, "bom-ref": "path+file:///w/x#1" };
-  assert.throws(() => joinRust(fourTargets({ [TARGETS[1]]: other })), /describes/);
+  assert.throws(() => joinRust(everyTarget({ [TARGETS[1]]: other })), /describes/);
   const changed = rustBom(TARGETS[2], [{ ...serde, description: "changed" }, cc]);
   assert.throws(
-    () => joinRust(fourTargets({ [TARGETS[2]]: changed })),
+    () => joinRust(everyTarget({ [TARGETS[2]]: changed })),
     /differs between targets/,
   );
 });
@@ -291,7 +291,7 @@ test("npm components carry group, purl, licenses, hash and tarball", () => {
 });
 
 test("the SBOM joins both parts under the app and every reference resolves", () => {
-  const rust = joinRust(fourTargets());
+  const rust = joinRust(everyTarget());
   const ui = uiPackages(LIST);
   const bom = buildSbom({
     rust,
@@ -328,7 +328,7 @@ test("a repeated bom-ref or a dependency on a missing component is refused", () 
 
 test("merge writes the SBOM from files and names what it wrote", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sbom-"));
-  const rustArgs = fourTargets().flatMap(({ target, bom }) => {
+  const rustArgs = everyTarget().flatMap(({ target, bom }) => {
     const file = path.join(dir, `${target}.json`);
     fs.writeFileSync(file, JSON.stringify(bom));
     return ["--rust", `${target}=${file}`];

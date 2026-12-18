@@ -84,14 +84,35 @@ test("publish builds latest.json, uploads it to the draft, checks the draft, pub
   ]);
 });
 
-test("the draft must hold every updater file and latest.json before it is published", () => {
+test("the build matrix makes the six targets, arm64 on arm64 runners", () => {
+  const build = job("build");
+  inOrder(build, [
+    "- os: ubuntu-24.04\n            target: linux\n",
+    "- os: ubuntu-24.04-arm\n            target: linux-arm64\n",
+    "- os: macos-15\n            target: macos-arm64\n",
+    "- os: macos-15\n            target: macos-x64\n",
+    "- os: windows-2022\n            target: windows\n",
+    "- os: windows-11-arm\n            target: windows-arm64\n            rust-targets: aarch64-pc-windows-msvc\n            args: --target aarch64-pc-windows-msvc\n",
+  ]);
+  assert.equal(build.match(/^ {10}- os: /gm).length, 6);
+});
+
+test("the draft must hold every installer, updater file and latest.json before it is published", () => {
   const publish = job("publish");
+  assert.ok(
+    publish.includes(
+      "for suffix in amd64.AppImage amd64.deb aarch64.AppImage arm64.deb aarch64.dmg x64.dmg x64-setup.exe arm64-setup.exe; do",
+    ),
+  );
   for (const name of [
     '"SkoposIDE_${version}_amd64.AppImage.sig"',
     '"SkoposIDE_${version}_amd64.deb.sig"',
-    'rpm="SkoposIDE-${version}-1.x86_64.rpm"',
+    '"SkoposIDE_${version}_aarch64.AppImage.sig"',
+    '"SkoposIDE_${version}_arm64.deb.sig"',
+    'rpms=("SkoposIDE-${version}-1.x86_64.rpm" "SkoposIDE-${version}-1.aarch64.rpm")',
     '"${rpm}.sig"',
     '"SkoposIDE_${version}_x64-setup.exe.sig"',
+    '"SkoposIDE_${version}_arm64-setup.exe.sig"',
     '"SkoposIDE_aarch64.app.tar.gz"',
     '"SkoposIDE_aarch64.app.tar.gz.sig"',
     '"SkoposIDE_x64.app.tar.gz"',
@@ -103,7 +124,7 @@ test("the draft must hold every updater file and latest.json before it is publis
   }
 });
 
-test("the Linux build installs its rpm on Fedora and AlmaLinux after building it", () => {
+test("each Linux build installs its rpm on Fedora and AlmaLinux after building it", () => {
   const build = job("build");
   inOrder(build, [
     "uses: tauri-apps/tauri-action@",
@@ -122,13 +143,16 @@ test("a pre-release builds no rpm, since an RPM version cannot hold a hyphen", (
   assert.match(build, /^ {4}needs: \[verify, draft\]$/m);
   inOrder(build, [
     "uses: tauri-apps/tauri-action@",
-    "args: ${{ matrix.args }} ${{ matrix.target == 'linux' && needs.verify.outputs.prerelease == 'true' && '--bundles appimage,deb' || '' }} --config",
+    "args: ${{ matrix.args }} ${{ runner.os == 'Linux' && needs.verify.outputs.prerelease == 'true' && '--bundles appimage,deb' || '' }} --config",
   ]);
+  assert.doesNotMatch(build, /matrix\.target == 'linux'/);
   inOrder(job("publish"), [
-    'rpm="SkoposIDE-${version}-1.x86_64.rpm"',
+    "rpms=(",
     'if [ "$PRERELEASE" != true ]; then',
+    'for rpm in "${rpms[@]}"; do',
     'grep -qxF "$rpm" <<<"$names" || missing+=("$rpm")',
     'updater+=("${rpm}.sig")',
+    "done",
     "fi",
     'for name in "${updater[@]}"; do',
   ]);
@@ -365,9 +389,9 @@ test("the scrub step deletes the .p8 and empties the Apple values", { skip: noBa
   assert.deepEqual(Object.values(result.exported), ["", "", "", "", "", "", ""]);
 });
 
-test("the Windows build hands its exe to the store job", () => {
+test("the x64 Windows build alone hands its exe to the store job", () => {
   const build = job("build");
-  assert.match(build, /- name: Keep the exe for the Microsoft Store\n {8}if: runner\.os == 'Windows'\n {8}uses: actions\/upload-artifact@v4\n {8}with:\n {10}name: windows-app\n {10}path: target\/release\/skopos-app\.exe\n/);
+  assert.match(build, /- name: Keep the exe for the Microsoft Store\n {8}if: matrix\.target == 'windows'\n {8}uses: actions\/upload-artifact@v4\n {8}with:\n {10}name: windows-app\n {10}path: target\/release\/skopos-app\.exe\n/);
 });
 
 test("the store job runs after publish, for stable tags only, in its own environment", () => {
