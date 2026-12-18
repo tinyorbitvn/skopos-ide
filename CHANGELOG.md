@@ -9,6 +9,11 @@ release notes (see `docs/releasing.md`).
 - **Actions on the map in the details drawer:** select a resource on the drawer's Resource map tab and its card shows
   the drawer's actions at the top right, before Open in new tab: Edit YAML, the kind's own actions, Delete and More
   actions. They show once the object is read, and a load balancer or an object your account cannot read has none.
+- **Arm64 builds for Linux and Windows:** each release has an AppImage, a deb and an rpm for 64-bit Arm Linux and an
+  installer for Windows on Arm, beside the x64 files, and in-app updates keep each copy on its own arch. The project
+  site offers a visitor on Arm the arm64 files. The Microsoft Store copy stays x64, which Windows 11 on Arm runs
+  under emulation. The Intel Mac, arm64 Linux and arm64 Windows apps are now started by the tests before each
+  release.
 
 ## [0.21.0] - 2026-12-15
 

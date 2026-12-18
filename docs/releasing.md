@@ -13,11 +13,17 @@ cancels the older run.
 | `check` | Linux, macOS 15, Windows 2022 | `make check` |
 | `linux-integration` | Linux | `make test-kind`, then `make e2e` on a kind cluster |
 | `smoke` | macOS 15, Windows 2022 | `make e2e-smoke` against the fake cluster |
+| `smoke-arch` | macOS 15 Intel, Linux arm64, Windows 11 arm64 | `make e2e-smoke`, not on pull requests |
 | `sbom` | Linux | `make sbom`; the SBOM is kept as the run's `sbom` artifact |
 | `web` | Linux | `cargo build -p skopos-server --locked`, `make web-image`, `scripts/web-image-smoke.sh` |
 
 Hosted macOS runners cannot run the kind cluster, so the kind and full end-to-end suites run on
-Linux only. The jobs share their toolchain and cache setup through `.github/actions/setup`; the
+Linux only. `smoke-arch` runs the release's other arches before a release: the `macos-15` runner
+is Apple silicon and the others are x64, so without it nothing ever starts the Intel Mac, arm64
+Linux or arm64 Windows app. It first checks that Rust builds for the runner's own arch. Pull
+requests skip it because Intel Mac runners are few; pushes to `main`, the release's own CI run
+and runs by hand include it. GitHub retires its last Intel Mac image, `macos-15-intel`, around
+fall 2027; the Intel row goes with it. The jobs share their toolchain and cache setup through `.github/actions/setup`; the
 `sbom` and `web` jobs skip its Linux build libraries, which neither uses.
 
 `.github/workflows/dependency-review.yml` runs on the same pushes and pull requests and checks
@@ -44,24 +50,29 @@ the dependency advisories each change adds; see
       `CHANGELOG.md` has notes for that version.
    2. **ci:** the whole CI runs on the tagged commit. Nothing is built if it fails.
    3. **draft:** a draft release is made with those notes.
-   4. **build:** Linux, macOS arm64, macOS x64 and Windows builds are added to the draft. Each
+   4. **build:** Linux x64 and arm64, macOS arm64 and x64, and Windows x64 and arm64 builds are
+      added to the draft. The arm64 Linux and Windows builds run on the `ubuntu-24.04-arm` and
+      `windows-11-arm` runners; the macOS x64 build is cross-compiled on `macos-15`. Each
       macOS build is signed with the Developer ID certificate and notarized by Apple: Tauri
       signs, notarizes and staples the app and signs the dmg, then `scripts/macos-trust.mjs`
       notarizes and staples the dmg, checks the dmg, the app inside it and the app in the
       updater archive, and replaces the dmg in the draft (see
       [macOS signing and notarization](#macos-signing-and-notarization)). Each build signs its
-      updater files with the updater key: the AppImage, the deb, the rpm and the Windows setup exe
+      updater files with the updater key: each arch's AppImage, deb, rpm and Windows setup exe
       get a `.sig`, and each macOS build adds `SkoposIDE_aarch64.app.tar.gz` or
       `SkoposIDE_x64.app.tar.gz` and its `.sig`. A build stops at once when the updater key's
-      secret, or on macOS an Apple secret, is not set. The Linux build then installs its rpm in
-      Fedora and AlmaLinux 10 containers with `scripts/check-rpm.sh` (see [RPM](#rpm)).
+      secret, or on macOS an Apple secret, is not set. Each Linux build then installs its rpm in
+      Fedora and AlmaLinux 10 containers of its own arch with `scripts/check-rpm.sh` (see
+      [RPM](#rpm)).
    5. **sbom:** once the draft exists, `make sbom` builds the SBOM and uploads it to the draft as
       `SkoposIDE_<version>.cdx.json` (see [SBOM](#sbom)).
-   6. **publish:** once all four builds and the SBOM pass, `scripts/updater-manifest.mjs` builds
+   6. **publish:** once all six builds and the SBOM pass, `scripts/updater-manifest.mjs` builds
       `latest.json` from the draft's updater files and signatures and uploads it to the draft.
-      The draft must then hold the six installers (AppImage, deb, rpm, arm64 and x64 dmg,
-      Windows setup exe), the updater files, `latest.json` and the SBOM; then it is published and marked
-      Latest.
+      The draft must then hold the ten installers (the x64 and arm64 AppImage, deb, rpm and
+      Windows setup exe, and the arm64 and x64 dmg), the updater files, `latest.json` and the
+      SBOM; then it is published and marked Latest. `latest.json` names each arch: `darwin-aarch64`,
+      `darwin-x86_64`, `linux-x86_64`, `linux-aarch64`, `windows-x86_64` and `windows-aarch64`,
+      with an `-app`, `-appimage`, `-deb`, `-rpm` or `-nsis` key per installer kind.
       A tag with a pre-release suffix, such as `v0.7.0-rc.1`, is published as a pre-release,
       which installed copies are not offered. For a stable release, the job then checks that
       `releases/latest/download/latest.json` offers the new version and that each of its
@@ -160,7 +171,7 @@ Do this for the first release that includes the updater, and again whenever the 
 release workflow changes.
 
 1. Install the release by hand on macOS (arm64, and x64 where possible), Windows, the AppImage,
-   the deb and the rpm.
+   the deb and the rpm, and on Windows on Arm and arm64 Linux where possible.
 2. Publish the next release.
 3. In each copy, choose Help > Check for Updates…, then Install and Restart. Check that the app
    restarts into the new version with its windows and tabs as they were.
@@ -172,9 +183,10 @@ release workflow changes.
 
 ## RPM
 
-The Linux build makes `SkoposIDE-<version>-1.x86_64.rpm`, named by Tauri unlike the other
-installers, with its updater `.sig`; `latest.json` offers it as `linux-x86_64-rpm`. A
-pre-release (`vX.Y.Z-rc.N`) has no rpm, because an RPM version cannot contain `-`. It needs
+The x64 Linux build makes `SkoposIDE-<version>-1.x86_64.rpm` and the arm64 one
+`SkoposIDE-<version>-1.aarch64.rpm`, named by Tauri unlike the other installers, each with its
+updater `.sig`; `latest.json` offers them as `linux-x86_64-rpm` and `linux-aarch64-rpm`. A
+pre-release (`vX.Y.Z-rc.N`) has no rpms, because an RPM version cannot contain `-`. Each needs
 WebKitGTK 4.1 (`libwebkit2gtk-4.1.so.0`), the tray library (`libayatana-appindicator3.so.1`)
 and the glibc of the Ubuntu 24.04 runner, 2.39. Fedora has all three. RHEL 10, Rocky Linux 10
 and AlmaLinux 10 have the glibc and take the two libraries from EPEL; without EPEL, `dnf` refuses
@@ -182,7 +194,8 @@ the rpm. RHEL 9 has neither WebKitGTK 4.1 nor the glibc, so it is not supported.
 
 `scripts/check-rpm.sh <rpm>` installs the rpm in a Fedora container and in an AlmaLinux 10
 container with EPEL, and fails when the install fails or a binary in `/usr/bin` links a library
-that is not installed. It needs Docker; the release's Linux build runs it on its rpm. Run it by
+that is not installed. It needs Docker; each Linux build of the release runs it on its own rpm,
+so the arm64 rpm is checked in arm64 containers. Run it by
 hand after changing the bundle settings:
 
 ```sh
@@ -191,14 +204,16 @@ scripts/check-rpm.sh target/release/bundle/rpm/*.rpm
 ```
 
 The site shows the rpm in the Linux card only while the latest release has it
-(`OPTIONAL_ASSETS` in `scripts/build-site.mjs`), since 0.16.0 and earlier have none.
+(`OPTIONAL_ASSETS` in `scripts/build-site.mjs`), since 0.16.0 and earlier have none. The arm64
+AppImage, deb, rpm and Windows installer are optional the same way, since 0.21.0 and earlier
+have none.
 
 ## SBOM
 
 Each release carries `SkoposIDE_<version>.cdx.json`, a CycloneDX 1.6 software bill of materials
 of what the installers ship:
 
-- The crates compiled into `skopos-app` for the four release targets, from `cargo cyclonedx`, one
+- The crates compiled into `skopos-app` for the six release targets, from `cargo cyclonedx`, one
   run per target. Each crate has a `skopos:target` property for every target that compiles it.
   Build dependencies are listed with `scope: "excluded"`, since they do not ship.
   `cargo cyclonedx` reads `cargo metadata`, which turns features on across the whole workspace
@@ -270,6 +285,10 @@ start, the `install channel: microsoft-store` log line in the package's copy of 
 runtime import), keeps the unsigned `.msix` as the workflow artifact `msix` for 30 days, and,
 when the repository variable `STORE_SUBMIT` is `true`, submits it with `msstore publish`. The
 Store signs the package. Pre-release tags skip the job.
+
+The package is x64 only: `build (windows-arm64)` keeps no exe for the Store, and Windows 11 on Arm
+runs the x64 package under emulation. An arm64 package would need both in one submission (an
+`.msixbundle`), which is not done yet.
 
 - Before `msstore` runs, `scripts/store-app-check.mjs` asks the submission API for the app and
   prints its HTTP status and error code, because `msstore` reports every refusal as "Could not
