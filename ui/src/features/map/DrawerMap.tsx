@@ -8,6 +8,7 @@ import styles from "./DrawerMap.module.css";
 import { useFocusMap } from "./focusMap";
 import { MapCanvas } from "./MapCanvas";
 import { Connections, OpenInNewTab, STATUS_TONE } from "./MapDetails";
+import { MapNodeActions } from "./MapNodeActions";
 import {
   goneText,
   MapEmpty,
@@ -126,6 +127,12 @@ export function DrawerMap({
                 <span className={styles.kind}>{node.kind}</span>
                 <span className={styles.name}>{node.name}</span>
               </div>
+              <MapNodeActions
+                key={node.id}
+                clusterId={clusterId}
+                node={node}
+                resources={resources}
+              />
               {nodePath(clusterId, node, resources) !== null ? (
                 <OpenInNewTab onOpen={() => openNode(node.id)} />
               ) : null}

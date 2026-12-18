@@ -6,6 +6,10 @@ release notes (see `docs/releasing.md`).
 
 ## [Unreleased]
 
+- **Actions on the map in the details drawer:** select a resource on the drawer's Resource map tab and its card shows
+  the drawer's actions at the top right, before Open in new tab: Edit YAML, the kind's own actions, Delete and More
+  actions. They show once the object is read, and a load balancer or an object your account cannot read has none.
+
 ## [0.21.0] - 2026-12-15
 
 - **Open a resource from the map in a new tab:** double-click a resource in the resource map and a new tab opens on

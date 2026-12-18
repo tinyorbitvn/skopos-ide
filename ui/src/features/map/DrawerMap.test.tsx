@@ -1,6 +1,7 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetAgentChatForTest, useAgentChat } from "../../stores/agentChat";
 import { resetGraphForTest } from "../../stores/graph";
 import { resetWindowLayoutForTest } from "../../stores/windowLayout";
 import { doubleClickAt } from "../../test/clicks";
@@ -27,8 +28,13 @@ function Where() {
 
 let g: GraphBackend;
 
-async function show(kind: string, namespace: string, name: string) {
-  g = graphBackend();
+async function show(
+  kind: string,
+  namespace: string,
+  name: string,
+  extra: Parameters<typeof graphBackend>[0] = {},
+) {
+  g = graphBackend(extra);
   render(
     <MemoryRouter initialEntries={["/cluster/c1/deployments"]}>
       <DrawerMap
@@ -58,7 +64,30 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  resetAgentChatForTest();
 });
+
+const POD_RESOURCE = servedResource("Pod", "", "pods").resource;
+
+/** A Pod of the demo graph, as `resource_get` answers it. */
+function podObject(name: string) {
+  return {
+    apiVersion: "v1",
+    kind: "Pod",
+    metadata: {
+      name,
+      namespace: "shop",
+      uid: `uid-${name}`,
+      resourceVersion: "7",
+    },
+    spec: { containers: [{ name: "web", image: "web:1" }] },
+    status: { phase: "Running" },
+  };
+}
+
+const readsPods = {
+  resource_get: (a: { name: string }) => podObject(a.name),
+};
 
 describe("DrawerMap", () => {
   it("draws the object's 2-hop neighbourhood, compact, with a link to the object map", async () => {
@@ -125,6 +154,89 @@ describe("DrawerMap", () => {
     expect(
       screen.queryByRole("button", { name: "Open in new tab" }),
     ).toBeNull();
+  });
+
+  it("shows the selected object's actions at the top of its card, before Open in new tab", async () => {
+    await show("Deployment", "shop", "web", readsPods);
+    await g.send(demoSnapshot());
+    fireEvent.click(node(DEMO.podA));
+    await act(flush);
+    expect(g.backend.callsTo("resource_get")).toEqual([
+      {
+        clusterId: "c1",
+        resource: POD_RESOURCE,
+        namespace: "shop",
+        name: "web-7d9-a",
+      },
+    ]);
+    const details = screen.getByTestId("drawer-map-details");
+    const head = details.firstElementChild as HTMLElement;
+    const bar = within(head).getByTestId("map-card-actions");
+    expect(within(bar).getByRole("button", { name: "Edit YAML" })).toBeTruthy();
+    expect(within(bar).getByRole("button", { name: "Delete" })).toBeTruthy();
+    expect(within(bar).getByTestId("map-card-more-actions")).toBeTruthy();
+    const open = within(head).getByTestId("map-open-new-tab");
+    expect(
+      bar.compareDocumentPosition(open) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.queryByTestId("detail-actions")).toBeNull();
+  });
+
+  it("reads the object again when its status changes, and keeps the bar meanwhile", async () => {
+    await show("Deployment", "shop", "web", readsPods);
+    const snapshot = demoSnapshot();
+    await g.send(snapshot);
+    fireEvent.click(node(DEMO.podA));
+    await act(flush);
+    await g.send({
+      ...snapshot,
+      nodes: snapshot.nodes.map((n) =>
+        n.id === DEMO.podA
+          ? { ...n, status: "warning", statusText: "CrashLoopBackOff" }
+          : n,
+      ),
+    });
+    expect(screen.getByTestId("map-card-actions")).toBeTruthy();
+    await act(flush);
+    expect(g.backend.callsTo("resource_get")).toHaveLength(2);
+    expect(screen.getByTestId("map-card-actions")).toBeTruthy();
+  });
+
+  it("offers no actions for an object it cannot read or a kind it does not list", async () => {
+    await show("Deployment", "shop", "web", {
+      resource_get: () => {
+        throw new Error("pods is forbidden");
+      },
+    });
+    await g.send(demoSnapshot());
+    fireEvent.click(node(DEMO.podA));
+    await act(flush);
+    expect(g.backend.callsTo("resource_get")).toHaveLength(1);
+    expect(screen.queryByTestId("map-card-actions")).toBeNull();
+    // A Service is not served here and a load balancer is no object: nothing is read.
+    fireEvent.click(node(DEMO.service));
+    await act(flush);
+    expect(screen.queryByTestId("map-card-actions")).toBeNull();
+    fireEvent.click(node(DEMO.ingressLb));
+    await act(flush);
+    expect(screen.queryByTestId("map-card-actions")).toBeNull();
+    expect(g.backend.callsTo("resource_get")).toHaveLength(1);
+  });
+
+  it("leaves the drawer's own object to the agent", async () => {
+    const drawers = {
+      cluster: "c1",
+      kind: "Deployment",
+      namespace: "shop",
+      name: "web",
+    };
+    useAgentChat.getState().setDrawerObject(drawers);
+    await show("Deployment", "shop", "web", readsPods);
+    await g.send(demoSnapshot());
+    fireEvent.click(node(DEMO.podA));
+    await act(flush);
+    expect(screen.getByTestId("map-card-actions")).toBeTruthy();
+    expect(useAgentChat.getState().drawerObject).toEqual(drawers);
   });
 
   it("draws Grouped with the snapshot's namespace roles", async () => {

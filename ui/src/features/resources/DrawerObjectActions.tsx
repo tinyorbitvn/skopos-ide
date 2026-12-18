@@ -15,6 +15,9 @@ export function DrawerObjectActions(props: {
   clusterId: string;
   info: ApiResourceInfo;
   object: KubeObject;
+  /** See `ObjectActionBar`. */
+  attachAsk?: boolean;
+  testId?: string;
 }): ReactElement {
   const { clusterId, info, object } = props;
   const { resource } = info;
@@ -38,6 +41,8 @@ export function DrawerObjectActions(props: {
           namespace: object.metadata.namespace ?? null,
           name: object.metadata.name,
         }}
+        attachAsk={props.attachAsk}
+        testId={props.testId}
       />
       {deleting ? (
         <KindDeleteDialog

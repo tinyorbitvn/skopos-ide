@@ -145,3 +145,40 @@ test("More actions ends with Ask the agent, which opens the panel on the object"
   expect(useAgentChat.getState().drawerObject).toBeNull();
   resetAgentChatForTest();
 });
+
+test("a second bar in the drawer has its own test ids and leaves the drawer's object to the agent", () => {
+  const drawers = {
+    cluster: "a",
+    kind: "Deployment",
+    namespace: "ns",
+    name: "web",
+  };
+  const mapped = { cluster: "a", kind: "Pod", namespace: "ns", name: "web-1" };
+  resetAgentChatForTest();
+  useAgentChat.getState().setDrawerObject(drawers);
+  const { unmount } = render(
+    <ObjectActionBar
+      items={[
+        item("edit", { label: "Edit YAML", icon: Pen, top: true }),
+        remove(),
+      ]}
+      ask={mapped}
+      attachAsk={false}
+      testId="map-card"
+    />,
+  );
+  expect(screen.getByTestId("map-card-actions")).toBeTruthy();
+  expect(screen.getByTestId("map-card-action-edit")).toBeTruthy();
+  expect(screen.getByTestId("map-card-action-delete")).toBeTruthy();
+  expect(screen.queryByTestId("detail-actions")).toBeNull();
+  expect(useAgentChat.getState().drawerObject).toEqual(drawers);
+  fireEvent.keyDown(screen.getByTestId("map-card-more-actions"), {
+    key: "Enter",
+  });
+  expect(screen.getAllByRole("menuitem").at(-1)?.textContent).toContain(
+    "Ask the agent about this Pod",
+  );
+  unmount();
+  expect(useAgentChat.getState().drawerObject).toEqual(drawers);
+  resetAgentChatForTest();
+});
