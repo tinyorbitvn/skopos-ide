@@ -400,6 +400,20 @@ pub async fn next_message(socket: &mut Socket) -> tungstenite::Message {
     }
 }
 
+/// True when the server ended the TCP connection (its end or a reset) within `wait`. It peeks at
+/// the raw socket, so it neither reads a frame nor sends the reply to a close frame.
+pub async fn connection_ends_within(socket: &Socket, wait: Duration) -> bool {
+    let tokio_tungstenite::MaybeTlsStream::Plain(tcp) = socket.get_ref() else {
+        panic!("the test socket is plain TCP");
+    };
+    let mut byte = [0u8; 1];
+    match tokio::time::timeout(wait, tcp.peek(&mut byte)).await {
+        Err(_) => false,
+        Ok(Ok(0)) | Ok(Err(_)) => true,
+        Ok(Ok(_)) => panic!("the server sent more after its close frame"),
+    }
+}
+
 /// The close code the server sent.
 pub async fn close_code(socket: &mut Socket) -> u16 {
     loop {

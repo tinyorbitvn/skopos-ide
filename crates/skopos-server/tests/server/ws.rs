@@ -3,13 +3,16 @@ use std::time::{Duration, Instant};
 
 use chrono::TimeDelta;
 use futures::future::BoxFuture;
+use futures::StreamExt;
 use serde_json::Value;
 use skopos_server::sessions::EndCause;
 use skopos_server::transport::frames::{self, Outbound};
 use skopos_server::transport::tabs::{window_label, TabCloseHook, TabClosed};
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{self, Message};
 
-use crate::support::{close_code, next_message, wait_until, Setup, TestServer, PUBLIC_URL};
+use crate::support::{
+    close_code, connection_ends_within, next_message, wait_until, Setup, TestServer, PUBLIC_URL,
+};
 use crate::wire_fixtures::fixtures;
 
 const TAB: &str = "tab-0001";
@@ -192,6 +195,41 @@ async fn a_record_removed_elsewhere_closes_its_sockets() {
     let mut socket = server.connect(&cookie, TAB).await;
     assert!(server.store.remove_externally(&record.hash));
     assert_eq!(close_code(&mut socket).await, 4401);
+}
+
+#[tokio::test]
+async fn the_server_holds_the_connection_until_the_page_answers_its_close() {
+    let server = TestServer::start(Setup::new()).await;
+    let (cookie, record) = server.create_session("alice", &[]).await;
+    let mut socket = server.connect(&cookie, TAB).await;
+    assert!(server.store.remove_externally(&record.hash));
+    assert_eq!(close_code(&mut socket).await, 4401);
+    // A socket let go with unread data is reset, and Windows then drops the close frame the page
+    // has not read yet. So the server reads on until the page answers its close.
+    assert!(
+        !connection_ends_within(&socket, Duration::from_millis(300)).await,
+        "the server let go before the page answered its close"
+    );
+    let rest = tokio::time::timeout(Duration::from_secs(5), socket.next())
+        .await
+        .expect("the socket ends within 5 s once the page answers");
+    assert!(
+        matches!(rest, None | Some(Err(tungstenite::Error::ConnectionClosed))),
+        "the socket ends cleanly, not with {rest:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_page_that_never_answers_the_close_is_let_go() {
+    let server = TestServer::start(Setup::new()).await;
+    let (cookie, record) = server.create_session("alice", &[]).await;
+    let mut socket = server.connect(&cookie, TAB).await;
+    assert!(server.store.remove_externally(&record.hash));
+    assert_eq!(close_code(&mut socket).await, 4401);
+    assert!(
+        connection_ends_within(&socket, Duration::from_secs(5)).await,
+        "the server lets go of a page that never answers its close"
+    );
 }
 
 #[tokio::test]

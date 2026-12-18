@@ -9,7 +9,7 @@ use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgr
 use axum::extract::{RawQuery, State};
 use axum::http::{header, HeaderMap};
 use axum::response::{IntoResponse, Response};
-use futures::{Sink, SinkExt, StreamExt};
+use futures::{Sink, SinkExt, Stream, StreamExt};
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
 
@@ -158,6 +158,7 @@ async fn run_socket(
     };
     // Before the close frame and the hook: a stream command from now on gets 409 (contracts 2.5).
     lease.mark_closing();
+    let closed_by_server = matches!(ending, Ending::Close(_));
     if let Ending::Close(code) = ending {
         let frame = CloseFrame {
             code,
@@ -167,4 +168,68 @@ async fn run_socket(
     }
     let _ = tokio::time::timeout(limit, sink.close()).await;
     lease.finish().await;
+    // After the hook, so the tab's next socket does not wait for this one's peer.
+    if closed_by_server {
+        read_until_peer_close(
+            &mut stream,
+            |message| matches!(message, Message::Close(_)),
+            CLOSE_REPLY_WAIT,
+        )
+        .await;
+    }
+}
+
+/// How long a socket the server closed reads on, waiting for the peer to answer the close frame.
+pub(crate) const CLOSE_REPLY_WAIT: Duration = Duration::from_secs(1);
+
+/// Reads and drops what the peer still sends after the server's close frame, until the peer's own
+/// close, the end of the stream, an error or `bound`. A socket dropped with unread data is reset,
+/// and Windows then discards the close frame the peer has not read yet, so the page sees a broken
+/// connection instead of the close code. Not for a socket whose peer closed or failed first.
+pub(crate) async fn read_until_peer_close<S, M, E>(
+    stream: &mut S,
+    is_close: impl Fn(&M) -> bool,
+    bound: Duration,
+) where
+    S: Stream<Item = Result<M, E>> + Unpin,
+{
+    let _ = tokio::time::timeout(bound, async {
+        while let Some(Ok(message)) = stream.next().await {
+            if is_close(&message) {
+                break;
+            }
+        }
+    })
+    .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use futures::stream;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn reading_on_stops_at_the_peers_close() {
+        let mut peer = stream::iter([Ok::<u8, ()>(1), Ok(0), Ok(2)]);
+        read_until_peer_close(&mut peer, |message| *message == 0, Duration::from_secs(5)).await;
+        assert_eq!(peer.next().await, Some(Ok(2)));
+    }
+
+    #[tokio::test]
+    async fn reading_on_stops_at_an_error() {
+        let mut peer = stream::iter([Ok::<u8, ()>(1), Err(()), Ok(2)]);
+        read_until_peer_close(&mut peer, |_| false, Duration::from_secs(5)).await;
+        assert_eq!(peer.next().await, Some(Ok(2)));
+    }
+
+    #[tokio::test]
+    async fn reading_on_ends_at_its_bound() {
+        let mut peer = stream::pending::<Result<u8, ()>>();
+        let started = Instant::now();
+        read_until_peer_close(&mut peer, |_| false, Duration::from_millis(50)).await;
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
 }
