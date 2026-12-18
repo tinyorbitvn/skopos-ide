@@ -88,11 +88,23 @@
   min-width: 0;
 }
 
+/* The name keeps its whole width; only a name wider than the column ends in an ellipsis. */
 .nameText {
-  flex: 0 1 auto;
-  min-width: 0;
+  flex: none;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* The match chips take what the name leaves and hide when that is too little to read. */
+.chips {
+  flex: 1 1 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  overflow: hidden;
+  container: match-chips / inline-size;
 }
 
 .chip {
@@ -126,8 +138,32 @@
   white-space: nowrap;
 }
 
-.more {
+.more,
+.moreNarrow {
   flex: none;
   color: var(--text-tertiary);
   font: var(--type-caption);
+}
+
+.moreNarrow {
+  display: none;
+}
+
+/* Two chips need about 170px to stay readable; a narrower cell shows one and counts the rest. */
+@container match-chips (width < 170px) {
+  .chip + .chip,
+  .more {
+    display: none;
+  }
+
+  .moreNarrow {
+    display: inline;
+  }
+}
+
+@container match-chips (width < 72px) {
+  .chip,
+  .moreNarrow {
+    visibility: hidden;
+  }
 }

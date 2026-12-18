@@ -547,13 +547,17 @@ export function ResourceRoute() {
 /** A chip shows this many characters of `‹key›=‹value›`, then an ellipsis (spec M20). */
 const CHIP_CHARS = 44;
 
-/** The first two match chips of a row, then `+‹n›` for the rest (spec M20). */
+/**
+ * The first two match chips of a row, then `+‹n›` for the rest (spec M20). In a Name cell too
+ * narrow for two chips, the CSS shows the first chip and the narrow count, which counts the others.
+ */
 function MatchChips({ chips }: { chips: MatchChip[] }) {
   if (chips.length === 0) return null;
   const whole = (c: MatchChip) => `${c.kind} ${chipText(c)}`;
   const rest = chips.slice(2);
+  const others = chips.slice(1);
   return (
-    <>
+    <span className={styles.chips}>
       {chips.slice(0, 2).map((c) => (
         <span
           key={whole(c)}
@@ -576,6 +580,15 @@ function MatchChips({ chips }: { chips: MatchChip[] }) {
           +{rest.length}
         </span>
       ) : null}
-    </>
+      {others.length > 0 ? (
+        <span
+          className={styles.moreNarrow}
+          title={others.map(whole).join(", ")}
+          data-testid="filter-chip-more-narrow"
+        >
+          +{others.length}
+        </span>
+      ) : null}
+    </span>
   );
 }

@@ -487,6 +487,24 @@ test("tokens narrow the rows, the row shows the chips it matched by, two at most
   const more = within(web).getByTestId("filter-chip-more");
   expect(more.textContent).toBe("+1");
   expect(more.title).toBe("label zone=east");
+  // A Name cell too narrow for two chips shows the first and this count of the others.
+  const narrow = within(web).getByTestId("filter-chip-more-narrow");
+  expect(narrow.textContent).toBe("+2");
+  expect(narrow.title).toBe("label team=a-team, label zone=east");
+});
+
+test("the name and its match chips sit apart, so the chips cannot take the name's room", async () => {
+  const fake = fakeBackend();
+  await show(fake, [labelled("web", { app: "web" })]);
+  addToken("label:app = web");
+  const chip = within(row("ns", "web") as HTMLElement).getByTestId(
+    "filter-chip",
+  );
+  const name = within(row("ns", "web") as HTMLElement).getByText("web");
+  expect(chip.parentElement?.contains(name)).toBe(false);
+  expect(chip.parentElement?.parentElement?.contains(name)).toBe(true);
+  // One chip has no others to count.
+  expect(screen.queryByTestId("filter-chip-more-narrow")).toBeNull();
 });
 
 test("a chip cuts its text after 44 characters and keeps the whole as its title", async () => {

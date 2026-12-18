@@ -9,6 +9,9 @@ release notes (see `docs/releasing.md`).
 - **Actions on the map in the details drawer:** select a resource on the drawer's Resource map tab and its card shows
   the drawer's actions at the top right, before Open in new tab: Edit YAML, the kind's own actions, Delete and More
   actions. They show once the object is read, and a load balancer or an object your account cannot read has none.
+- **Names stay readable while you search:** the label and column chips that a search adds to a list's Name cell no
+  longer cut the name short. The name keeps its whole width and the chips take what is left. A narrow column shows one
+  chip and a count of the others, and no chips when there is no room.
 
 ## [0.21.0] - 2026-12-15
 
