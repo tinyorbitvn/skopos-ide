@@ -745,9 +745,13 @@
             <a class="store-badge store-badge--sm" href="https://apps.microsoft.com/detail/9PC8GNRRQB5Q"><img src="images/ms-store-badge.svg" alt="Download from the Microsoft Store" width="161" height="44"></a>
           </li>
           <li class="file">
-            <span class="file__text"><span class="file__label">64-bit installer</span><span class="file__meta">{{asset:x64-setup.exe:name}} · {{asset:x64-setup.exe:size}}</span></span>
+            <span class="file__text"><span class="file__label">x64 installer</span><span class="file__meta">{{asset:x64-setup.exe:name}} · {{asset:x64-setup.exe:size}}</span></span>
             <a class="button button--line button--sm" href="{{asset:x64-setup.exe:url}}" data-asset="x64-setup.exe" data-name="{{asset:x64-setup.exe:name}}" data-size="{{asset:x64-setup.exe:size}}" aria-label="Download {{asset:x64-setup.exe:name}}"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-download"/></svg>Download</a>
           </li>
+          {{#asset:arm64-setup.exe}}<li class="file">
+            <span class="file__text"><span class="file__label">Arm64 installer</span><span class="file__meta">{{asset:arm64-setup.exe:name}} · {{asset:arm64-setup.exe:size}}</span></span>
+            <a class="button button--line button--sm" href="{{asset:arm64-setup.exe:url}}" data-asset="arm64-setup.exe" data-name="{{asset:arm64-setup.exe:name}}" data-size="{{asset:arm64-setup.exe:size}}" aria-label="Download {{asset:arm64-setup.exe:name}}"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-download"/></svg>Download</a>
+          </li>{{/asset:arm64-setup.exe}}
         </ul>
         <div class="first-run">
           <p><strong>First run.</strong> The Microsoft Store build opens with no prompt. For the installer, in SmartScreen choose More info, then Run anyway.</p>
@@ -760,17 +764,29 @@
         </div>
         <ul class="files">
           <li class="file">
-            <span class="file__text"><span class="file__label">AppImage</span><span class="file__meta">{{asset:amd64.AppImage:name}} · {{asset:amd64.AppImage:size}}</span></span>
+            <span class="file__text"><span class="file__label">x64 AppImage</span><span class="file__meta">{{asset:amd64.AppImage:name}} · {{asset:amd64.AppImage:size}}</span></span>
             <a class="button button--line button--sm" href="{{asset:amd64.AppImage:url}}" data-asset="amd64.AppImage" data-name="{{asset:amd64.AppImage:name}}" data-size="{{asset:amd64.AppImage:size}}" aria-label="Download {{asset:amd64.AppImage:name}}"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-download"/></svg>Download</a>
           </li>
           <li class="file">
-            <span class="file__text"><span class="file__label">Debian and Ubuntu package</span><span class="file__meta">{{asset:amd64.deb:name}} · {{asset:amd64.deb:size}}</span></span>
+            <span class="file__text"><span class="file__label">x64 Debian and Ubuntu package</span><span class="file__meta">{{asset:amd64.deb:name}} · {{asset:amd64.deb:size}}</span></span>
             <a class="button button--line button--sm" href="{{asset:amd64.deb:url}}" data-asset="amd64.deb" data-name="{{asset:amd64.deb:name}}" data-size="{{asset:amd64.deb:size}}" aria-label="Download {{asset:amd64.deb:name}}"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-download"/></svg>Download</a>
           </li>
           {{#asset:x86_64.rpm}}<li class="file">
-            <span class="file__text"><span class="file__label">Fedora and RHEL package</span><span class="file__meta">{{asset:x86_64.rpm:name}} · {{asset:x86_64.rpm:size}}</span></span>
+            <span class="file__text"><span class="file__label">x64 Fedora and RHEL package</span><span class="file__meta">{{asset:x86_64.rpm:name}} · {{asset:x86_64.rpm:size}}</span></span>
             <a class="button button--line button--sm" href="{{asset:x86_64.rpm:url}}" data-asset="x86_64.rpm" data-name="{{asset:x86_64.rpm:name}}" data-size="{{asset:x86_64.rpm:size}}" aria-label="Download {{asset:x86_64.rpm:name}}"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-download"/></svg>Download</a>
           </li>{{/asset:x86_64.rpm}}
+          {{#asset:aarch64.AppImage}}<li class="file">
+            <span class="file__text"><span class="file__label">Arm64 AppImage</span><span class="file__meta">{{asset:aarch64.AppImage:name}} · {{asset:aarch64.AppImage:size}}</span></span>
+            <a class="button button--line button--sm" href="{{asset:aarch64.AppImage:url}}" data-asset="aarch64.AppImage" data-name="{{asset:aarch64.AppImage:name}}" data-size="{{asset:aarch64.AppImage:size}}" aria-label="Download {{asset:aarch64.AppImage:name}}"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-download"/></svg>Download</a>
+          </li>{{/asset:aarch64.AppImage}}
+          {{#asset:arm64.deb}}<li class="file">
+            <span class="file__text"><span class="file__label">Arm64 Debian and Ubuntu package</span><span class="file__meta">{{asset:arm64.deb:name}} · {{asset:arm64.deb:size}}</span></span>
+            <a class="button button--line button--sm" href="{{asset:arm64.deb:url}}" data-asset="arm64.deb" data-name="{{asset:arm64.deb:name}}" data-size="{{asset:arm64.deb:size}}" aria-label="Download {{asset:arm64.deb:name}}"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-download"/></svg>Download</a>
+          </li>{{/asset:arm64.deb}}
+          {{#asset:aarch64.rpm}}<li class="file">
+            <span class="file__text"><span class="file__label">Arm64 Fedora and RHEL package</span><span class="file__meta">{{asset:aarch64.rpm:name}} · {{asset:aarch64.rpm:size}}</span></span>
+            <a class="button button--line button--sm" href="{{asset:aarch64.rpm:url}}" data-asset="aarch64.rpm" data-name="{{asset:aarch64.rpm:name}}" data-size="{{asset:aarch64.rpm:size}}" aria-label="Download {{asset:aarch64.rpm:name}}"><svg class="icon icon--sm" aria-hidden="true"><use href="#i-download"/></svg>Download</a>
+          </li>{{/asset:aarch64.rpm}}
         </ul>
         <div class="first-run">
           <p><strong>First run.</strong> Mark the AppImage executable, then run it:</p>

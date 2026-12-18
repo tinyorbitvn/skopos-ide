@@ -43,10 +43,15 @@ export const ASSET_SUFFIXES = [
 /**
  * Installers that only later releases publish, and their file names. A page puts each one's
  * row in a `{{#asset:<suffix>}}…{{/asset:<suffix>}}` block, which the build drops while the
- * latest release lacks the file. The rpm came after 0.16.0; Tauri names it unlike the others.
+ * latest release lacks the file. The rpm came after 0.16.0 and the arm64 Linux and Windows
+ * installers after 0.21.0; Tauri names the rpms unlike the others.
  */
 export const OPTIONAL_ASSETS = {
   "x86_64.rpm": (version) => `SkoposIDE-${version}-1.x86_64.rpm`,
+  "aarch64.AppImage": (version) => `SkoposIDE_${version}_aarch64.AppImage`,
+  "arm64.deb": (version) => `SkoposIDE_${version}_arm64.deb`,
+  "aarch64.rpm": (version) => `SkoposIDE-${version}-1.aarch64.rpm`,
+  "arm64-setup.exe": (version) => `SkoposIDE_${version}_arm64-setup.exe`,
 };
 
 const MONTHS = [

@@ -29,16 +29,18 @@
     return null;
   }
 
-  // Resolves to "arm", "x86" or null. Chromium browsers report the architecture through
+  // Resolves to "arm", "arm32", "x86" or null. Chromium browsers report the architecture through
   // userAgentData; the others only through the user agent, where macOS always says Intel.
+  // No build runs on 32-bit Arm ("arm32"), such as a Raspberry Pi with a 32-bit system.
   function detectArch(nav) {
     const data = nav?.userAgentData;
     if (data && typeof data.getHighEntropyValues === "function") {
       return Promise.resolve()
-        .then(() => data.getHighEntropyValues(["architecture"]))
+        .then(() => data.getHighEntropyValues(["architecture", "bitness"]))
         .then(
           (values) => {
             const arch = values?.architecture;
+            if (arch === "arm" && values?.bitness === "32") return "arm32";
             return arch === "arm" || arch === "x86" ? arch : null;
           },
           () => null,
@@ -46,7 +48,8 @@
     }
     const ua = String(nav?.userAgent ?? "");
     if (/Macintosh/.test(ua)) return Promise.resolve(null);
-    if (/aarch64|arm64|armv\d/i.test(ua)) return Promise.resolve("arm");
+    if (/aarch64|arm64/i.test(ua)) return Promise.resolve("arm");
+    if (/armv\d/i.test(ua)) return Promise.resolve("arm32");
     if (/x86_64|x64|amd64|Win64|WOW64|i686/i.test(ua)) return Promise.resolve("x86");
     return Promise.resolve(null);
   }
@@ -65,13 +68,25 @@
             alt: { text: "Intel Mac? ", link: "Download the x64 dmg", asset: "x64.dmg" },
           };
     }
-    if (os === "windows") return { label: "Windows", primary: "x64-setup.exe", alt: null };
-    if (os === "linux" && arch !== "arm") {
-      return {
-        label: "Linux",
-        primary: "amd64.AppImage",
-        alt: { text: "Debian or Ubuntu? ", link: "Download the .deb", asset: "amd64.deb" },
-      };
+    // Windows 11 on Arm also runs the x64 installer, which a release before the arm64 one offers.
+    if (os === "windows") {
+      return arch === "arm"
+        ? { label: "Windows", primary: "arm64-setup.exe", fallback: "x64-setup.exe", alt: null }
+        : { label: "Windows", primary: "x64-setup.exe", alt: null };
+    }
+    if (os === "linux") {
+      if (arch === "arm32") return null;
+      return arch === "arm"
+        ? {
+            label: "Linux",
+            primary: "aarch64.AppImage",
+            alt: { text: "Debian or Ubuntu? ", link: "Download the .deb", asset: "arm64.deb" },
+          }
+        : {
+            label: "Linux",
+            primary: "amd64.AppImage",
+            alt: { text: "Debian or Ubuntu? ", link: "Download the .deb", asset: "amd64.deb" },
+          };
     }
     return null;
   }
@@ -104,7 +119,7 @@
       const pick = pickDownload(os, arch);
       const link = (suffix) => doc.querySelector(`#download a[data-asset="${suffix}"]`);
       if (os === "windows") showStore(doc);
-      const target = pick && link(pick.primary);
+      const target = pick && (link(pick.primary) || (pick.fallback ? link(pick.fallback) : null));
       if (!target) return null;
       for (const each of [doc.getElementById("hero-download"), doc.getElementById("cta-download")]) {
         if (!each) continue;

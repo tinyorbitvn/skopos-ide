@@ -47,6 +47,25 @@ function withRpm(json) {
   return json;
 }
 
+// The arm64 Linux and Windows installers, which releases after 0.21.0 publish.
+const ARM64 = {
+  "aarch64.AppImage": ["SkoposIDE_0.6.1_aarch64.AppImage", 94512640],
+  "arm64.deb": ["SkoposIDE_0.6.1_arm64.deb", 15990784],
+  "aarch64.rpm": ["SkoposIDE-0.6.1-1.aarch64.rpm", 16384000],
+  "arm64-setup.exe": ["SkoposIDE_0.6.1_arm64-setup.exe", 9437184],
+};
+
+function withArm64(json) {
+  for (const [name, size] of Object.values(ARM64)) {
+    json.assets.push({
+      name,
+      size,
+      browser_download_url: `${REPO_URL}/releases/download/v0.6.1/${name}`,
+    });
+  }
+  return json;
+}
+
 // Shaped like the answer of GET /repos/{owner}/{repo}/releases/latest.
 function releaseJson(overrides = {}) {
   const download = (name) => `${REPO_URL}/releases/download/v0.6.1/${name}`;
@@ -136,7 +155,18 @@ describe("parseRelease", () => {
       size: "17.0 MB",
     });
     assert.equal(Object.hasOwn(parseRelease(releaseJson()).assets, "x86_64.rpm"), false);
-    assert.deepEqual(Object.keys(OPTIONAL_ASSETS), ["x86_64.rpm"]);
+  });
+
+  test("reads the arm64 installers when the release has them, and leaves them out otherwise", () => {
+    const withThem = parseRelease(withArm64(releaseJson())).assets;
+    for (const [suffix, [name]] of Object.entries(ARM64)) {
+      assert.equal(withThem[suffix].name, name);
+      assert.equal(withThem[suffix].url, `${REPO_URL}/releases/download/v0.6.1/${name}`);
+    }
+    assert.equal(withThem["arm64-setup.exe"].size, "9.4 MB");
+    const without = parseRelease(releaseJson()).assets;
+    for (const suffix of Object.keys(ARM64)) assert.equal(Object.hasOwn(without, suffix), false);
+    assert.deepEqual(Object.keys(OPTIONAL_ASSETS), ["x86_64.rpm", ...Object.keys(ARM64)]);
   });
 
   test("names every missing installer", () => {
@@ -187,11 +217,18 @@ describe("parseRelease", () => {
   });
 });
 
-test("ASSET_SUFFIXES is the list the release workflow checks", () => {
+test("the release workflow checks every installer the site offers, the arm64 ones too", () => {
   const yml = fs.readFileSync(path.join(ROOT, ".github", "workflows", "release.yml"), "utf8");
   const match = /for suffix in ([^;]+); do/.exec(yml);
   assert.ok(match, "release.yml has no 'for suffix in …; do' loop");
-  assert.deepEqual(match[1].trim().split(/\s+/), ASSET_SUFFIXES);
+  // The arm64 installers stay optional on the site while the latest release predates them.
+  const arm64 = Object.keys(ARM64).filter((suffix) => !suffix.endsWith(".rpm"));
+  assert.deepEqual(match[1].trim().split(/\s+/).sort(), [...ASSET_SUFFIXES, ...arm64].sort());
+  for (const suffix of arm64) {
+    assert.equal(OPTIONAL_ASSETS[suffix]("1.2.3"), `SkoposIDE_1.2.3_${suffix}`, suffix);
+  }
+  assert.ok(yml.includes('"SkoposIDE-${version}-1.aarch64.rpm"'));
+  assert.equal(OPTIONAL_ASSETS["aarch64.rpm"]("1.2.3"), "SkoposIDE-1.2.3-1.aarch64.rpm");
 });
 
 describe("render", () => {
@@ -497,6 +534,27 @@ describe("build", () => {
     assert.ok(linux.includes(`href="${withIt.assets["x86_64.rpm"].url}"`), linux);
     assert.ok(linux.includes("Fedora and RHEL package"), linux);
     assert.ok(linux.includes("EPEL"), linux);
+  });
+
+  test("offers the arm64 installers in the Linux and Windows cards only once the release has them", (t) => {
+    for (const suffix of Object.keys(ARM64)) assert.ok(!html.includes(suffix), suffix);
+    const armOut = tempOut();
+    t.after(() => fs.rmSync(armOut, { recursive: true, force: true }));
+    const withThem = parseRelease(withArm64(withRpm(releaseJson())));
+    build({ release: withThem, out: armOut, root: ROOT });
+    const page = fs.readFileSync(path.join(armOut, "index.html"), "utf8");
+    const links = [...page.matchAll(/<a\s[^>]*data-asset="([^"]+)"[^>]*>/g)].map((m) => m[1]);
+    assert.deepEqual(links.sort(), [...ASSET_SUFFIXES, "x86_64.rpm", ...Object.keys(ARM64)].sort());
+    const card = (os) =>
+      new RegExp(`<article class="platform" data-os="${os}">[\\s\\S]*?</article>`).exec(page)[0];
+    const linux = card("linux");
+    for (const suffix of ["aarch64.AppImage", "arm64.deb", "aarch64.rpm"]) {
+      assert.ok(linux.includes(`href="${withThem.assets[suffix].url}"`), suffix);
+    }
+    assert.ok(linux.includes("Arm64 AppImage"), linux);
+    const windows = card("windows");
+    assert.ok(windows.includes(`href="${withThem.assets["arm64-setup.exe"].url}"`), windows);
+    assert.ok(windows.includes("Arm64 installer"), windows);
   });
 
   test("every image has alt text and the size of its file", () => {
