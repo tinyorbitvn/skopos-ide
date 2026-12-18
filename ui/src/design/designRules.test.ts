@@ -244,3 +244,17 @@ test("cells clip links, buttons and badges with an ellipsis", () => {
     "white-space": "nowrap",
   });
 });
+
+// macOS WebKit can leave a 0.001 ms keyframe animation on its first frame: with Reduce
+// motion on, the Add cluster dialog stayed at opacity 0 behind its scrim (the macOS smoke
+// runs). Reduce motion turns animations and transitions off rather than shortening them.
+test("reduce motion turns animations and transitions off", () => {
+  const css = CSS_FILES["/src/design/global.css"] ?? "";
+  const block =
+    css.match(
+      /@media \(prefers-reduced-motion: reduce\) \{([\s\S]*?)\n\}/,
+    )?.[1] ?? "";
+  expect(block).toMatch(/animation: none !important;/);
+  expect(block).toMatch(/transition: none !important;/);
+  expect(block).not.toMatch(/-duration:/);
+});
