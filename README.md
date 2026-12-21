@@ -5,8 +5,8 @@ Rust core and a React UI, free to use for people and companies alike. It reads
 your kubeconfig files, connects to several clusters at once and lets you switch
 between them from a hotbar.
 
-Project site, with downloads for Linux, macOS and Windows:
-https://skopos-ide.app/
+Project site, with downloads for macOS (Apple silicon and Intel), Windows and Linux (x64 and
+Arm64): https://skopos-ide.app/
 
 ![SkoposIDE with the Pods of the prod-eu-west cluster and the details drawer of a payments-api Pod](site/images/canvas-pods-drawer-dark.png)
 
@@ -140,12 +140,16 @@ make e2e-smoke  # smoke end-to-end tests, no Docker
 
 ## First run
 
-- **macOS**: builds are signed with a Developer ID certificate and notarized by Apple. Drag the app to Applications and open it.
+- **macOS**: there is a dmg for Apple silicon (`aarch64`) and one for Intel (`x64`). Both are
+  signed with a Developer ID certificate and notarized by Apple. Drag the app to Applications and open it.
 - **Windows**: install SkoposIDE from the [Microsoft Store](https://apps.microsoft.com/detail/9PC8GNRRQB5Q),
   which signs it, so Windows shows no warning. The installer from the releases page is not signed
   yet: in SmartScreen choose "More info", then "Run anyway". Install one of the two: the Store copy
-  keeps its own settings, apart from the installer's, and both use the same `~/.kube`.
-- **Linux**: mark the AppImage executable with `chmod +x` and run it, or install the deb on
+  keeps its own settings, apart from the installer's, and both use the same `~/.kube`. The
+  releases page has an x64 and an Arm64 installer; the Store copy is x64, which Windows 11 on
+  Arm runs under emulation.
+- **Linux**: each file comes for x64 (`amd64`, `x86_64`) and 64-bit Arm (`aarch64`, `arm64`).
+  Mark the AppImage executable with `chmod +x` and run it, or install the deb on
   Debian and Ubuntu, or the rpm on Fedora, RHEL 10, Rocky Linux 10 and AlmaLinux 10. On RHEL 10
   and its rebuilds, enable EPEL first: the rpm takes WebKitGTK 4.1 and the tray library from it.
   RHEL 9 is not supported: it has no WebKitGTK 4.1.

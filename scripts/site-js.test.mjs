@@ -13,6 +13,9 @@ const SIZES = {
   "x64-setup.exe": "9.8 MB",
   "amd64.AppImage": "93.9 MB",
   "amd64.deb": "16.6 MB",
+  "arm64-setup.exe": "9.4 MB",
+  "aarch64.AppImage": "94.5 MB",
+  "arm64.deb": "16.0 MB",
 };
 
 // site.js runs in its own context, with no document, so it does not start by itself.
@@ -134,6 +137,7 @@ const UA = {
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
   linuxFirefox: "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0",
   linuxArmFirefox: "Mozilla/5.0 (X11; Linux aarch64; rv:133.0) Gecko/20100101 Firefox/133.0",
+  linuxArm32Firefox: "Mozilla/5.0 (X11; Linux armv7l; rv:133.0) Gecko/20100101 Firefox/133.0",
   linuxChrome:
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
   android:
@@ -144,13 +148,13 @@ const UA = {
     "Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
 };
 
-function uaData(platform, architecture, { mobile = false, fails = false } = {}) {
+function uaData(platform, architecture, { mobile = false, fails = false, bitness = "64" } = {}) {
   return {
     platform,
     mobile,
     getHighEntropyValues: async () => {
       if (fails) throw new Error("denied");
-      return { architecture };
+      return { architecture, bitness };
     },
   };
 }
@@ -193,9 +197,9 @@ const CASES = [
     alt: null,
   },
   {
-    name: "Windows on arm, which runs the x64 installer",
+    name: "Windows on arm, Edge",
     nav: { userAgent: UA.windowsEdge, platform: "Win32", maxTouchPoints: 0, userAgentData: uaData("Windows", "arm") },
-    primary: "x64-setup.exe",
+    primary: "arm64-setup.exe",
     label: "Download for Windows",
     alt: null,
   },
@@ -213,6 +217,21 @@ const CASES = [
     label: "Download for Linux",
     alt: ["Debian or Ubuntu? ", "Download the .deb", "amd64.deb"],
   },
+  {
+    name: "Linux on arm64, Firefox",
+    nav: { userAgent: UA.linuxArmFirefox, platform: "Linux aarch64", maxTouchPoints: 0 },
+    primary: "aarch64.AppImage",
+    label: "Download for Linux",
+    alt: ["Debian or Ubuntu? ", "Download the .deb", "arm64.deb"],
+  },
+  {
+    // Chrome's user agent says x86_64 on every Linux; only userAgentData knows the truth.
+    name: "Linux on arm64, Chrome",
+    nav: { userAgent: UA.linuxChrome, platform: "Linux x86_64", maxTouchPoints: 0, userAgentData: uaData("Linux", "arm") },
+    primary: "aarch64.AppImage",
+    label: "Download for Linux",
+    alt: ["Debian or Ubuntu? ", "Download the .deb", "arm64.deb"],
+  },
 ];
 
 // The data-os of the card each label belongs to.
@@ -229,11 +248,14 @@ const NO_INSTALLER = [
     name: "ChromeOS",
     nav: { userAgent: UA.chromeos, platform: "Linux x86_64", maxTouchPoints: 0, userAgentData: uaData("Chrome OS", "x86") },
   },
-  { name: "Linux on arm64, Firefox", nav: { userAgent: UA.linuxArmFirefox, platform: "Linux aarch64", maxTouchPoints: 0 } },
+  // The arm64 builds do not run on a 32-bit Arm system, such as a Raspberry Pi with a 32-bit OS.
   {
-    // Chrome's user agent says x86_64 on every Linux; only userAgentData knows the truth.
-    name: "Linux on arm64, Chrome",
-    nav: { userAgent: UA.linuxChrome, platform: "Linux x86_64", maxTouchPoints: 0, userAgentData: uaData("Linux", "arm") },
+    name: "Linux on 32-bit Arm, Firefox",
+    nav: { userAgent: UA.linuxArm32Firefox, platform: "Linux armv7l", maxTouchPoints: 0 },
+  },
+  {
+    name: "Linux on 32-bit Arm, Chrome",
+    nav: { userAgent: UA.linuxChrome, platform: "Linux armv7l", maxTouchPoints: 0, userAgentData: uaData("Linux", "arm", { bitness: "32" }) },
   },
   { name: "an unknown system", nav: { userAgent: "curl/8.5.0", platform: "", maxTouchPoints: 0 } },
 ];
@@ -352,6 +374,28 @@ describe("site.js", () => {
     }
   });
 
+  test("Windows on arm gets the x64 installer while the release has no arm64 one", async () => {
+    const doc = page({ withoutAssets: ["arm64-setup.exe"] });
+    const arm = CASES.find((c) => c.primary === "arm64-setup.exe").nav;
+    await loadSite().init(doc, arm);
+    assert.equal(doc.button.getAttribute("href"), "https://downloads.test/x64-setup.exe");
+    assert.equal(doc.cta.getAttribute("href"), "https://downloads.test/x64-setup.exe");
+    assert.equal(doc.file.textContent, ` · SkoposIDE_0.6.1_x64-setup.exe · ${SIZES["x64-setup.exe"]}`);
+    assert.equal(doc.links["x64-setup.exe"].classList.contains("button--primary"), true);
+    assert.equal(doc.cards.windows.classList.contains("platform--mine"), true);
+  });
+
+  test("Linux on arm64 keeps the plain button while the release has no arm64 files", async () => {
+    const doc = page({ withoutAssets: ["aarch64.AppImage", "arm64.deb"] });
+    const arm = CASES.find((c) => c.primary === "aarch64.AppImage").nav;
+    assert.equal(await loadSite().init(doc, arm), null);
+    assert.equal(doc.button.getAttribute("href"), "#download");
+    assert.equal(doc.alt.hidden, true);
+    for (const card of Object.values(doc.cards)) {
+      assert.equal(card.classList.contains("platform--mine"), false);
+    }
+  });
+
   test("without the other installer's link the extra line stays hidden", async () => {
     const doc = page({ withoutAssets: ["x64.dmg"] });
     await loadSite().init(doc, CASES[0].nav);
@@ -363,6 +407,12 @@ describe("site.js", () => {
     const site = loadSite();
     assert.deepEqual(plain(site.pickDownload("windows", "arm")), {
       label: "Windows",
+      primary: "arm64-setup.exe",
+      fallback: "x64-setup.exe",
+      alt: null,
+    });
+    assert.deepEqual(plain(site.pickDownload("windows", null)), {
+      label: "Windows",
       primary: "x64-setup.exe",
       alt: null,
     });
@@ -371,7 +421,12 @@ describe("site.js", () => {
       primary: "aarch64.dmg",
       alt: { text: "Intel Mac? ", link: "Download the x64 dmg", asset: "x64.dmg" },
     });
-    assert.equal(site.pickDownload("linux", "arm"), null);
+    assert.equal(site.pickDownload("linux", "arm32"), null);
+    assert.deepEqual(plain(site.pickDownload("linux", "arm")), {
+      label: "Linux",
+      primary: "aarch64.AppImage",
+      alt: { text: "Debian or Ubuntu? ", link: "Download the .deb", asset: "arm64.deb" },
+    });
     assert.equal(site.pickDownload(null, "x86"), null);
   });
 

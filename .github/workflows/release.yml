@@ -1,7 +1,7 @@
 name: release
 
 # Pushing a v* tag (scripts/release.sh bump, then git push --atomic origin main <tag>) checks
-# the tag, runs the whole CI on it, drafts the release with its CHANGELOG notes, builds the four
+# the tag, runs the whole CI on it, drafts the release with its CHANGELOG notes, builds the six
 # targets into that draft, and publishes it with the updater's latest.json once every build has
 # passed. See docs/releasing.md.
 on:
@@ -84,6 +84,12 @@ jobs:
             target: linux
             rust-targets: ""
             args: ""
+          # The arm64 Linux and Windows builds run on arm64 runners, so their checks run the arm64
+          # files. Windows names its target: the runner's Rust may be the emulated x64 one.
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+            rust-targets: ""
+            args: ""
           - os: macos-15
             target: macos-arm64
             rust-targets: aarch64-apple-darwin
@@ -96,6 +102,10 @@ jobs:
             target: windows
             rust-targets: ""
             args: ""
+          - os: windows-11-arm
+            target: windows-arm64
+            rust-targets: aarch64-pc-windows-msvc
+            args: --target aarch64-pc-windows-msvc
     name: build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     # The Apple signing secrets live in this environment, which only v* tags may use.
@@ -187,17 +197,18 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           releaseId: ${{ needs.draft.outputs.release-id }}
-          # latest.json is built once, by the publish job, from all four builds.
+          # latest.json is built once, by the publish job, from all six builds.
           includeUpdaterJson: false
           # An RPM version cannot hold "-", so a pre-release builds no rpm.
-          args: ${{ matrix.args }} ${{ matrix.target == 'linux' && needs.verify.outputs.prerelease == 'true' && '--bundles appimage,deb' || '' }} --config crates/skopos-app/tauri.conf.json --config crates/skopos-app/tauri.updater.conf.json
+          args: ${{ matrix.args }} ${{ runner.os == 'Linux' && needs.verify.outputs.prerelease == 'true' && '--bundles appimage,deb' || '' }} --config crates/skopos-app/tauri.conf.json --config crates/skopos-app/tauri.updater.conf.json
       # Fedora has WebKitGTK 4.1; RHEL 10 and its rebuilds take it from EPEL (docs/releasing.md).
       - name: Install the rpm on Fedora and AlmaLinux
         if: runner.os == 'Linux' && needs.verify.outputs.prerelease != 'true'
         timeout-minutes: 15
         run: scripts/check-rpm.sh target/release/bundle/rpm/*.rpm
+      # The Store gets the x64 exe only; Windows 11 on Arm runs it under emulation.
       - name: Keep the exe for the Microsoft Store
-        if: runner.os == 'Windows'
+        if: matrix.target == 'windows'
         uses: actions/upload-artifact@v4
         with:
           name: windows-app
@@ -236,7 +247,7 @@ jobs:
             echo "APPLE_PASSWORD="
           } >> "$GITHUB_ENV"
 
-  # The SBOM of what the four builds ship (docs/releasing.md, "SBOM").
+  # The SBOM of what the six builds ship (docs/releasing.md, "SBOM").
   sbom:
     needs: draft
     runs-on: ubuntu-24.04
@@ -299,28 +310,33 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           names="$(gh api "$release" --jq '.assets[].name')"
           missing=()
-          for suffix in amd64.AppImage amd64.deb aarch64.dmg x64.dmg x64-setup.exe; do
+          for suffix in amd64.AppImage amd64.deb aarch64.AppImage arm64.deb aarch64.dmg x64.dmg x64-setup.exe arm64-setup.exe; do
             name="SkoposIDE_${version}_${suffix}"
             grep -qxF "$name" <<<"$names" || missing+=("$name")
           done
-          # Tauri names the rpm unlike the others.
-          rpm="SkoposIDE-${version}-1.x86_64.rpm"
+          # Tauri names the rpms unlike the others.
+          rpms=("SkoposIDE-${version}-1.x86_64.rpm" "SkoposIDE-${version}-1.aarch64.rpm")
           sbom="SkoposIDE_${version}.cdx.json"
           grep -qxF "$sbom" <<<"$names" || missing+=("$sbom")
           updater=(
             "SkoposIDE_${version}_amd64.AppImage.sig"
             "SkoposIDE_${version}_amd64.deb.sig"
+            "SkoposIDE_${version}_aarch64.AppImage.sig"
+            "SkoposIDE_${version}_arm64.deb.sig"
             "SkoposIDE_${version}_x64-setup.exe.sig"
+            "SkoposIDE_${version}_arm64-setup.exe.sig"
             "SkoposIDE_aarch64.app.tar.gz"
             "SkoposIDE_aarch64.app.tar.gz.sig"
             "SkoposIDE_x64.app.tar.gz"
             "SkoposIDE_x64.app.tar.gz.sig"
             "latest.json"
           )
-          # An RPM version cannot hold "-", so a pre-release has no rpm.
+          # An RPM version cannot hold "-", so a pre-release has no rpms.
           if [ "$PRERELEASE" != true ]; then
-            grep -qxF "$rpm" <<<"$names" || missing+=("$rpm")
-            updater+=("${rpm}.sig")
+            for rpm in "${rpms[@]}"; do
+              grep -qxF "$rpm" <<<"$names" || missing+=("$rpm")
+              updater+=("${rpm}.sig")
+            done
           fi
           for name in "${updater[@]}"; do
             grep -qxF "$name" <<<"$names" || missing+=("$name")

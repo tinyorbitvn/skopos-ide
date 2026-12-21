@@ -8,7 +8,7 @@ XVFB_SCREENS :=
 endif
 # The release SBOM (docs/releasing.md, "SBOM"). Both workflows install this version too.
 CARGO_CYCLONEDX_VERSION := 0.5.10
-SBOM_TARGETS := x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc
+SBOM_TARGETS := x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc aarch64-pc-windows-msvc
 ui-build:
 	pnpm install --frozen-lockfile
 	pnpm -C ui build

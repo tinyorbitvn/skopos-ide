@@ -105,6 +105,54 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
 
+  # The release builds for Intel Macs and arm64 Linux and Windows too (docs/releasing.md), so
+  # these runners run the smoke set on that arch before a release. Pull requests skip them:
+  # Intel Mac runners are few, and the release's own CI run still has them.
+  smoke-arch:
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, ubuntu-24.04-arm, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      # An emulated x64 Rust on an arm64 runner would build and test the x64 app instead.
+      - name: Rust builds for the runner's own arch
+        run: |
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          case "$RUNNER_ARCH" in
+            X64) want=x86_64 ;;
+            ARM64) want=aarch64 ;;
+            *) want="$RUNNER_ARCH" ;;
+          esac
+          if [[ "$host" != "$want"-* ]]; then
+            echo "::error::Rust's host is $host on this $RUNNER_ARCH runner"
+            exit 1
+          fi
+      # windows-2022 has GNU make; the windows-11-arm image may not.
+      - name: GNU make is installed
+        if: runner.os == 'Windows'
+        run: |
+          command -v make >/dev/null || choco install make --no-progress -y
+          make --version | head -n 1
+      - name: Smoke tests
+        run: make e2e-smoke
+      # As in smoke: only a failed run, or one that killed a stalled app, has logs.
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-logs-${{ matrix.os }}
+          path: e2e/.tmp/app-logs/
+          include-hidden-files: true
+          if-no-files-found: ignore
+
   # The release attaches this SBOM (docs/releasing.md); building it here catches a broken
   # generator before a tag.
   sbom:

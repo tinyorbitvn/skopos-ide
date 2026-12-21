@@ -171,14 +171,16 @@ input[type="checkbox"]:disabled {
   }
 }
 
+/* Off, not shortened: macOS WebKit can leave a 0.001 ms keyframe animation on its first
+   frame, and a dialog then stays at opacity 0 behind its scrim. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
     /* biome-ignore lint/complexity/noImportantStyles: the reduced-motion rule must beat every component rule */
-    animation-duration: 0.001ms !important;
+    animation: none !important;
     /* biome-ignore lint/complexity/noImportantStyles: same */
-    transition-duration: 0.001ms !important;
+    transition: none !important;
   }
 }
 

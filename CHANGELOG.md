@@ -12,6 +12,14 @@ release notes (see `docs/releasing.md`).
 - **Names stay readable while you search:** the label and column chips that a search adds to a list's Name cell no
   longer cut the name short. The name keeps its whole width and the chips take what is left. A narrow column shows one
   chip and a count of the others, and no chips when there is no room.
+- **Arm64 builds for Linux and Windows:** each release has an AppImage, a deb and an rpm for 64-bit Arm Linux and an
+  installer for Windows on Arm, beside the x64 files, and in-app updates keep each copy on its own arch. The project
+  site offers a visitor on Arm the arm64 files. The Microsoft Store copy stays x64, which Windows 11 on Arm runs
+  under emulation. The Intel Mac, arm64 Linux and arm64 Windows apps are now started by the tests before each
+  release.
+- **Dialogs with Reduce motion on macOS:** with Reduce motion on, a dialog such as Add cluster could open as a dimmed
+  window with no dialog on it until the next click. Reduce motion now turns the app's animations and transitions off,
+  so a dialog, menu or toast shows at once.
 
 ## [0.21.0] - 2026-12-15
 

@@ -11,7 +11,8 @@ export const REPO_URL = "https://github.com/tinyorbitvn/skopos-ide";
  * Each platform key of latest.json and the end of its file's name. The plugin looks up
  * `{os}-{arch}-{installer}` first, then `{os}-{arch}`, so a deb install gets the deb, an rpm
  * install the rpm and an AppImage the AppImage. Tauri names the rpm
- * `SkoposIDE-<version>-1.x86_64.rpm`, unlike the others.
+ * `SkoposIDE-<version>-1.x86_64.rpm`, unlike the others, and names each arch its own way: the
+ * arm64 builds make `_aarch64.AppImage`, `_arm64.deb`, `.aarch64.rpm` and `_arm64-setup.exe`.
  */
 export const PLATFORMS = [
   ["darwin-aarch64-app", "_aarch64.app.tar.gz"],
@@ -22,8 +23,14 @@ export const PLATFORMS = [
   ["linux-x86_64", "_amd64.AppImage"],
   ["linux-x86_64-deb", "_amd64.deb"],
   ["linux-x86_64-rpm", ".x86_64.rpm"],
+  ["linux-aarch64-appimage", "_aarch64.AppImage"],
+  ["linux-aarch64", "_aarch64.AppImage"],
+  ["linux-aarch64-deb", "_arm64.deb"],
+  ["linux-aarch64-rpm", ".aarch64.rpm"],
   ["windows-x86_64-nsis", "_x64-setup.exe"],
   ["windows-x86_64", "_x64-setup.exe"],
+  ["windows-aarch64-nsis", "_arm64-setup.exe"],
+  ["windows-aarch64", "_arm64-setup.exe"],
 ];
 
 const VERSION = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
@@ -45,7 +52,7 @@ export function rfc3339(date) {
 /**
  * latest.json for `version`. `assets` are the draft's file names; `signatures` maps a file
  * name to the content of its `.sig`. Throws, naming every problem, unless each platform has
- * exactly one file and a signature. A pre-release has no rpm: an RPM version cannot hold "-".
+ * exactly one file and a signature. A pre-release has no rpms: an RPM version cannot hold "-".
  */
 export function buildManifest({ version, notes, pubDate, assets, signatures }) {
   if (!VERSION.test(version)) {
@@ -55,7 +62,7 @@ export function buildManifest({ version, notes, pubDate, assets, signatures }) {
   const problems = [];
   const platforms = {};
   for (const [key, suffix] of PLATFORMS) {
-    if (prerelease && key === "linux-x86_64-rpm") continue;
+    if (prerelease && key.endsWith("-rpm")) continue;
     const found = assets.filter((name) => name.endsWith(suffix));
     if (found.length !== 1) {
       problems.push(

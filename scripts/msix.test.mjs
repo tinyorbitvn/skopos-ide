@@ -108,7 +108,7 @@ test("a pre-release version stops the script before it writes anything", () => {
 
 test("the Windows smoke job packs the e2e build and install-checks it", () => {
   const ci = fs.readFileSync(path.join(ROOT, ".github", "workflows", "ci.yml"), "utf8");
-  const smoke = ci.slice(ci.indexOf("\n  smoke:\n"), ci.indexOf("\n  sbom:\n"));
+  const smoke = ci.slice(ci.indexOf("\n  smoke:\n"), ci.indexOf("\n  smoke-arch:\n"));
   assert.match(smoke, /- name: Pack the MSIX\n {8}if: runner\.os == 'Windows'\n/);
   assert.match(smoke, /node scripts\/msix\.mjs --exe target\/debug\/skopos-app\.exe --identity test /);
   assert.match(smoke, /--version "\$\{version%%-\*\}"/);

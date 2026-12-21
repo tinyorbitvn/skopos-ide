@@ -11,9 +11,11 @@ import { parseArgs } from "node:util";
 /** The release targets, as in the build matrix of release.yml. */
 export const TARGETS = [
   "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
   "aarch64-apple-darwin",
   "x86_64-apple-darwin",
   "x86_64-pc-windows-msvc",
+  "aarch64-pc-windows-msvc",
 ];
 /** A crate carries this property once for each target that compiles it. */
 export const TARGET_PROPERTY = "skopos:target";
